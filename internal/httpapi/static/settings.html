@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>设置 · zb</title>
+<!-- 契约：本行是全文档首个 script 且 token 占位符唯一出现——serveSettings
+     服务端单次 Replace 仅替换首个命中，勿在本文件其他位置复写该占位符。 -->
+<script>const ZB_TOKEN = __ZB_TOKEN__;</script>
+<link rel="stylesheet" href="/static/theme.css">
+<!-- 本页专用控件样式（sb-* 前缀，2026-11-29 自 statusbar.html 迁入；色/字号/
+     间距全走 theme 令牌）。color/range 控件全站无既有形态，就近定义；通用卡壳/
+     按钮/pill 复用 theme.css。 -->
+<style>
+.sb-form { display: grid; grid-template-columns: 5.5rem 1fr; gap: 0.625rem 0.75rem; align-items: center; margin-top: 0.625rem; }
+.sb-lbl { color: var(--ink-2); font-size: 0.8125rem; text-align: right; }
+.sb-row { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; min-width: 0; }
+.sb-color { width: 2.75rem; height: 1.875rem; padding: 0.125rem; cursor: pointer; }
+.sb-color:disabled, .sb-num:disabled { opacity: .45; cursor: not-allowed; }
+.sb-auto { display: inline-flex; gap: 0.375rem; align-items: center; color: var(--ink-2); font-size: 0.8125rem; cursor: pointer; user-select: none; }
+.sb-range { width: 13rem; max-width: 38vw; accent-color: var(--cyan); }
+.sb-num { width: 4.5rem; }
+.sb-val { min-width: 3rem; color: var(--cyan-b); font-size: 0.8125rem; }
+.sb-actions { display: flex; gap: 0.625rem; align-items: center; flex-wrap: wrap; margin-top: 0.875rem; }
+.sb-ctxrow { display: flex; gap: 0.625rem; align-items: center; flex-wrap: wrap; margin-top: 0.5rem; min-width: 0; }
+.sb-ctxid { display: inline-flex; gap: 0.5rem; align-items: center; min-width: 9rem; max-width: 40%; flex-wrap: wrap; }
+.sb-ctxid .mono { font-weight: 600; }
+.sb-ctxwin { width: 8.5rem; }
+.sb-ctxcp { min-width: 7.5rem; }
+/* 分区左导航（2026-11-29）：左侧竖排 7 键 + 右侧只显示当前分区；窄屏
+   （<900px）退化为顶部分段按钮（换行纵向回退）。色/边/底光全走 theme.css
+   令牌，禁新增外部依赖。 */
+.set-shell { display: grid; grid-template-columns: 11.5rem minmax(0, 1fr); gap: 1rem; align-items: start; margin-top: 0.875rem; }
+.set-nav { display: flex; flex-direction: column; gap: 0.25rem; padding: 0.5rem; border: 1px solid rgba(var(--edge-rgb), .18); border-radius: 0.75rem; background: rgba(var(--glass-rgb), .55); }
+.set-nav-btn { font-family: inherit; font-size: 0.84375rem; text-align: left; color: var(--ink-2); background: transparent; border: 1px solid transparent; border-radius: 0.5rem; padding: 0.5rem 0.75rem; cursor: pointer; transition: color 160ms, background 160ms, border-color 160ms; }
+.set-nav-btn:hover { color: var(--cyan-b); background: rgba(var(--cyan-rgb), .10); }
+.set-nav-btn.active { color: var(--active-ink); border-color: rgba(var(--cyan-rgb), .28); background: linear-gradient(135deg, rgba(var(--cyan-rgb), .22), rgba(var(--indigo-rgb), .22)); font-weight: 600; }
+.set-panes { min-width: 0; }
+.set-sec[hidden] { display: none !important; }
+@media (max-width: 899px) {
+  .set-shell { grid-template-columns: minmax(0, 1fr); }
+  .set-nav { flex-direction: row; flex-wrap: wrap; }
+  .set-nav-btn { flex: 1 1 auto; text-align: center; }
+}
+</style>
+<script>/* T1a 防主题闪烁：渲染前读 zb-theme 设 data-theme（读失败或非法值走
+     :root 默认 night；auto 档按系统 prefers-color-scheme 解析为 night/day） */
+try{var zt=localStorage.getItem('zb-theme');if(['night','forest','plum','day','paper','sky'].indexOf(zt)<0)zt=(window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'day':'night';document.documentElement.dataset.theme=zt;}catch(e){}</script>
+<!-- mock 契约层仅 ?mock=1 脱机预览需要（document.write 同步注入先于 defer
+     的页面脚本；projects/review 同款机制） -->
+<script>if (location.search.indexOf('mock=1') >= 0) document.write('<script src="/static/mock.js"><\/script>')</script>
+<!-- settings.js 先于 app.js：app.js 入口按 data-page=settings 调
+     window.initSettingsPage（此时两文件 defer 均已执行完毕）；settings.js 只在
+     调用期访问 ZB，加载序反置不影响。 -->
+<script src="/static/settings.js" defer></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body data-page="settings">
+<main class="container">
+  <div class="pagehead">
+    <div>
+      <h1>设置</h1>
+      <div class="sub">定时任务 / Agent 与密钥 / 搜索 Key / 状态条与上下文 / 围栏 / 界面 / 子代理集中一页</div>
+    </div>
+  </div>
+
+  <!-- 页首重启横幅（计划领域致命项 5）：全部写 ZCode 配置的改动引擎启动时
+       才读取，须重启生效；即时生效项逐项注明，避免用户误以为样式类也没生效。 -->
+  <div class="card" id="settings-banner">
+    <div class="setrow" style="margin:0">
+      <span class="pill orange">需重启 ZCode</span>
+      <b>写 ZCode 配置的改动需重启 ZCode 生效</b>
+    </div>
+    <div class="sub" style="margin-bottom:0">即时生效项：每页条数（浏览器本地）；界面主题改由顶部主题按钮切换；状态条样式与模型上下文上限保存后 ≤10s 自动拉取；围栏规则与路径白名单即时生效（guard 每次读盘）；定时任务调度由调度器每分钟重读。</div>
+  </div>
+
+  <!-- 分区左导航（2026-11-29）：左侧 7 键切换分区、右侧只显示当前分区；URL
+       hash 用 replaceState 同步，进入页面按 hash 定位（statusbar.html/
+       review.html 的 /settings#statusbar、/settings#guard 跳转依赖）。默认
+       「定时任务」；只做容器显隐，各区控件 id 与绑定逻辑不变。 -->
+  <div class="set-shell">
+    <nav class="set-nav" id="set-nav" aria-label="设置分区">
+      <button type="button" class="set-nav-btn active" data-sec="schedule" aria-current="true">定时任务</button>
+      <button type="button" class="set-nav-btn" data-sec="agent">Agent 与密钥</button>
+      <button type="button" class="set-nav-btn" data-sec="search">搜索 Key</button>
+      <button type="button" class="set-nav-btn" data-sec="statusbar">状态条与上下文</button>
+      <button type="button" class="set-nav-btn" data-sec="guard">围栏</button>
+      <button type="button" class="set-nav-btn" data-sec="ui">界面</button>
+      <button type="button" class="set-nav-btn" data-sec="subagent">子代理</button>
+    </nav>
+    <div class="set-panes" id="set-panes">
+
+  <!-- 1. 定时任务：双任务 enabled/time + 立即运行（2026-11-29 自 topbar
+       齿轮浮窗迁入；渲染/绑定见 settings.js renderSchedule） -->
+  <section class="card set-sec" id="schedule">
+    <div class="card-head"><h2>定时任务</h2></div>
+    <div class="sub">每日整理（integrate）/ 每日调优（tune）双任务调度 · 保存后调度器每分钟重读</div>
+    <div id="schedule-body"><div class="skeleton" style="height:120px"></div></div>
+  </section>
+
+  <!-- 2. Agent 与密钥：impl 直连模型/网关/轮次/token 预算/禁用工具/zb 源码目录 -->
+  <section class="card set-sec" id="agent" hidden>
+    <div class="card-head"><h2>Agent 与密钥</h2></div>
+    <div class="sub">仅「采纳建议自动实现(impl)」的模型直连配置；整理/调优任务零模型零 key 照常运行</div>
+    <div id="agent-body"><div class="skeleton" style="height:160px"></div></div>
+  </section>
+
+  <!-- 3. 搜索 Key：Exa / Tavily 指纹回显（后端只回前 4+…+后 4，永不回 key） -->
+  <section class="card set-sec" id="search" hidden>
+    <div class="card-head"><h2>搜索 Key</h2></div>
+    <div class="sub">Exa / Tavily 凭据指纹回显；空框=该项不动，清除按钮单独移除；Exa 变更重启 ZCode 生效</div>
+    <div id="search-body"><div class="skeleton" style="height:120px"></div></div>
+  </section>
+
+  <!-- 4. 状态条与上下文（2026-11-29 M4 自 /statusbar 页迁入）：样式五组 +
+       侧栏打开方式 + 模型上下文上限。字段 id/请求体形状与原页逐字一致；
+       保存即落盘，状态条与 ZCode provider 配置均 ≤10s 自动生效（无需重启）。
+       控件绑定见 settings.js initStatusbarSettings / initCtxWindow。 -->
+  <section class="card set-sec" id="statusbar" hidden>
+    <div class="card-head"><h2>状态条与上下文</h2></div>
+    <div class="sub">状态条样式五组 / 侧栏打开方式 / 模型上下文上限 · 保存后 ≤10s 自动生效（无需重启 ZCode）</div>
+    <div id="statusbar-body">
+      <div class="setgroup">
+        <div class="setgroup-title">状态条样式</div>
+        <div class="sb-form">
+          <label class="sb-lbl" for="sb-color">颜色</label>
+          <div class="sb-row">
+            <label class="sb-auto" for="sb-autocolor" title="勾选后文字色继承 ZCode 界面，亮暗主题自动协调；取消勾选可自定义">
+              <input type="checkbox" id="sb-autocolor"> 自动跟随界面
+            </label>
+            <input type="color" id="sb-color" class="sb-color" value="#e8c878" title="取色器" disabled>
+            <input type="text" id="sb-colortext" class="sb-num mono" value="#e8c878" maxlength="40" spellcheck="false" title="#RGB 十六进制或 rgb()/rgba() 表达式；保存空串=自动跟随界面" disabled>
+          </div>
+          <label class="sb-lbl" for="sb-fontsel">字体</label>
+          <div class="sb-row">
+            <select id="sb-fontsel" class="sb-num" title="预设字体">
+              <option value="Consolas">Consolas</option>
+              <option value="'Cascadia Code'">Cascadia Code</option>
+              <option value="'JetBrains Mono'">JetBrains Mono</option>
+              <option value="'Courier New'">Courier New</option>
+              <option value="monospace">system monospace</option>
+              <option value="__custom__">自定义…</option>
+            </select>
+            <input type="text" id="sb-fontcustom" class="mono" style="flex:1;min-width:12rem" maxlength="80" spellcheck="false" placeholder="font-family 原值（≤80 字符）" title="实际保存值；选预设自动填充，手改即切自定义">
+          </div>
+          <label class="sb-lbl" for="sb-fs">大小（px）</label>
+          <div class="sb-row">
+            <input type="range" id="sb-fs" class="sb-range" min="8" max="20" step="1" value="16">
+            <span class="sb-val mono" id="sb-fsv">16</span>
+          </div>
+          <label class="sb-lbl" for="sb-gap">间隔（px）</label>
+          <div class="sb-row">
+            <input type="range" id="sb-gap" class="sb-range" min="0" max="40" step="1" value="10">
+            <span class="sb-val mono" id="sb-gapv">10</span>
+          </div>
+          <label class="sb-lbl" for="sb-ls">字距（px）</label>
+          <div class="sb-row">
+            <input type="range" id="sb-ls" class="sb-range" min="-2" max="10" step="1" value="1">
+            <span class="sb-val mono" id="sb-lsv">1</span>
+          </div>
+          <!-- 侧栏按钮打开方式：非样式键，不参与预览；值域与后端 side_open
+               契约同（overlay=独占右侧内容区·会话完全让位（缺省，推荐）｜
+               fullscreen=ZCode 全幅·会话缩右下角浮动卡片｜embedded=与内置浏览器
+               并列｜external=系统默认浏览器），随「保存」全量写入 -->
+          <label class="sb-lbl" for="sb-sideopen">打开方式</label>
+          <div class="sb-row">
+            <select id="sb-sideopen" style="width:auto;min-width:14rem" title="侧栏「zb 后台」按钮点击后页面的打开方式">
+              <option value="overlay" selected>独占 · 右侧内容区（会话完全让位）</option>
+              <option value="fullscreen">ZCode 全幅（会话缩右下角浮动卡片）</option>
+              <option value="embedded">与内置浏览器并列</option>
+              <option value="external">系统默认浏览器</option>
+            </select>
+            <span class="sub" style="margin:0">侧栏「zb 后台」按钮的打开方式</span>
+          </div>
+        </div>
+        <div class="sb-actions">
+          <button type="button" class="btn" id="sb-save" disabled>保存</button>
+          <button type="button" class="btn ghost" id="sb-reset">恢复默认</button>
+          <span class="sub" id="sb-notice" style="margin:0"></span>
+        </div>
+      </div>
+      <div class="setgroup" style="margin-top:14px">
+        <div class="setgroup-title">模型上下文上限</div>
+        <div class="sub">ZCode 自动压缩点 = 上限 − min(maxOutputTokens（缺省 32000）, max(21000, 8%·上限)) − 13000。
+          改动写 <span class="mono">~/.zcode/v2/provider_config.json</span>（写前自动备份，保留最近 3 份），
+          ZCode 端 1s 轮询、≤10s 生效</div>
+        <div id="sb-ctx-list"><div class="skeleton" style="height:80px"></div></div>
+        <div class="sb-actions" id="sb-ctx-addrow">
+          <input type="text" id="sb-ctx-model" class="mono" maxlength="200" spellcheck="false" placeholder="新模型 id" title="providerModelRules 里的 modelId（≤200 字符）" style="width:14rem">
+          <select id="sb-ctx-provider" style="width:auto;min-width:12rem" title="providerId（可选；同名模型按 provider 区分）">
+            <option value="">（不指定 provider）</option>
+          </select>
+          <input type="number" id="sb-ctx-win" class="sb-num mono" min="48000" max="10000000" step="1000" placeholder="上限" title="contextWindow（48000~10000000 整数）">
+          <button type="button" class="btn" id="sb-ctx-add" disabled>新增</button>
+          <span class="sub" id="sb-ctx-notice" style="margin:0"></span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5. 围栏规则与白名单（2026-11-29 M4 自 /review#guard 迁入）：内置规则
+       开关 / 用户正则规则 / hint 签名 / 路径白名单。改动即时生效（guard 每次
+       读盘），无需重启 ZCode。容器 id 与原 review 页一致，绑定见 settings.js
+       initGuardSettings。 -->
+  <section class="card set-sec" id="guard" hidden>
+    <div class="card-head"><h2>围栏规则与白名单</h2></div>
+    <div class="sub">内置结构化规则开关 + 用户正则规则（deny/ask）+ hint 签名 · 命中数为全量累计 · 写操作需 token · 改动即时生效（guard 每次读盘）</div>
+    <div id="guard-rules-content"><div class="skeleton" style="height:120px"></div></div>
+    <h3 style="margin:16px 0 4px;font-size:0.875rem">路径白名单</h3>
+    <div class="sub">豁免「项目外写入/删除」的确认弹窗 · 条目以 \ 或 / 结尾=目录前缀，否则=文件精确 · deny 硬拦截不受影响 · 增删需 token</div>
+    <div id="guard-allow"><div class="skeleton" style="height:120px"></div></div>
+  </section>
+
+  <!-- 6. 界面：全局每页条数（浏览器本地即时生效）；主题入口在 topbar
+       #theme-btn（2026-11-29 起设置页不再重复主题卡） -->
+  <section class="card set-sec" id="ui" hidden>
+    <div class="card-head"><h2>界面</h2></div>
+    <div class="sub">列表每页条数（浏览器本地存储，即时生效，无需重启 ZCode；主题由顶部主题按钮切换）</div>
+    <div id="ui-body"><div class="skeleton" style="height:60px"></div></div>
+  </section>
+
+  <!-- 7. 子代理：toolConcurrency.maxConcurrency / agentAlwaysBackgroundEnabled /
+       agent 模型钉扎（写 ~/.zcode/cli/config.json、~/.zcode/v2/setting.json、
+       ~/.zcode/agents/*.md；全部重启 ZCode 生效） -->
+  <section class="card set-sec" id="subagent" hidden>
+    <div class="card-head"><h2>子代理</h2></div>
+    <div class="sub">同轮工具并发上限 · 子代理总是后台运行 · agent 模型钉扎（frontmatter model/thoughtLevel 成对写入）</div>
+    <div id="subagent-body"><div class="skeleton" style="height:160px"></div></div>
+    <div id="subagent-models"><div class="skeleton" style="height:160px"></div></div>
+  </section>
+
+    </div><!-- /#set-panes -->
+  </div><!-- /.set-shell -->
+</main>
+</body>
+</html>

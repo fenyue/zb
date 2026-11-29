@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>整理统计 · zb</title>
+<!-- 契约：本行是全文档首个 script 且下方 token 占位符唯一出现——
+     serveReview 服务端单次 Replace 仅替换首个命中，勿在本文件其他
+     位置复写该占位符。 -->
+<script>const ZB_TOKEN = __ZB_TOKEN__;</script>
+<link rel="stylesheet" href="/static/theme.css">
+<script>/* T1a 防主题闪烁：渲染前读 zb-theme 设 data-theme（读失败或非法值走
+     :root 默认 night；auto 档按系统 prefers-color-scheme 解析为 night/day） */
+try{var zt=localStorage.getItem('zb-theme');if(['night','forest','plum','day','paper','sky'].indexOf(zt)<0)zt=(window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'day':'night';document.documentElement.dataset.theme=zt;}catch(e){}</script>
+<script>/* mock 契约层仅 ?mock=1 脱机预览需要（83KB）：document.write 同步
+     注入保持在原 mock.js 标签位置，解析期执行先于 defer 的 app.js，mock
+     层就位时机与原标签一致；<\/script> 反斜杠防内联脚本被提前闭合。 */
+if (location.search.indexOf('mock=1') >= 0) document.write('<script src="/static/mock.js"><\/script>')</script>
+<script src="/static/vendor/echarts.min.js"></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body data-page="review">
+<main class="container">
+  <div class="pagehead">
+    <div>
+      <h1>整理统计</h1>
+      <div class="sub">代理定时整理任务：统计视图 / 报告列表（会话统计已迁「会话」页；定时任务/围栏等设置收进 /settings）</div>
+    </div>
+  </div>
+  <!-- 统计页一级分组 tab（2026-09-22）：三组卡片 data-rgroup 标注，切换只做
+       display 切换（.rg-hidden），DOM 顺序与卡内静态容器一律不动（trend/perf
+       卡 echarts 实例纪律 + TestUIPages 结构断言）。选择持久化 localStorage
+       键 zb-review-group（app.js applyRGroup 读写，非法值回落 g1）。tab 条
+       本体静态存在，不进任何 render 重建路径。 -->
+  <div class="seg" id="rgrouptabs" style="margin:0 0 14px">
+    <button type="button" data-rgroup="g1" class="active">围栏配置</button>
+    <button type="button" data-rgroup="g2">数据统计</button>
+    <button type="button" data-rgroup="g3">整理调优</button>
+  </div>
+  <!-- 围栏卡（B1 拦截统计；2026-11-29 M4 规则管理/路径白名单两子区迁
+       /settings#guard）：本卡只留拦截统计（#guard-content 渲染目标）。
+       数据源 GET /api/guard/hits（guard-hits.jsonl 只读聚合，PreToolUse
+       deny/ask + PostToolUse hint 留痕）。 -->
+  <div class="card" id="guard-card" data-rgroup="g1">
+    <div class="card-head">
+      <h2>围栏</h2>
+      <div class="seg" id="guarddays">
+        <button type="button" data-days="7" class="active">近7天</button>
+        <button type="button" data-days="30">近30天</button>
+      </div>
+    </div>
+    <div class="trend-sub">拦截与注入留痕聚合 · ask=需确认 琥珀 · deny=已拦截 红 · hint=恰时注入 青 · allow=白名单放行 绿</div>
+    <div class="trend-sub">ask 弹窗无超时，无人值守场景请对确定禁改路径配置 deny 规则（deny 不经弹窗直接拦截）</div>
+    <div id="guard-content">
+      <div class="skeleton" style="height:120px"></div>
+    </div>
+    <div class="setrow" style="margin:14px 0 0">
+      <a class="btn ghost" href="/settings#guard">打开 /settings#guard</a>
+      <span class="hint">规则管理（内置开关/用户正则/hint 签名）与路径白名单已迁设置页；改动即时生效（guard 每次读盘）</span>
+    </div>
+  </div>
+  <!-- 异常趋势卡（v5：usage 页引入→sessions 中转→最终落位本「统计」页）：
+       7/30/全部范围档。v5 曾拆「数量/占比」双视图 tab（禁双 Y 轴），
+       v15 用户主动反转该决策——单图双 yAxis 合并（左=错误数整数轴、
+       右=占比百分比轴同屏同显，tab 退役）。卡在 #stats-content 之外静态存在：
+       renderStats() 重建 #stats-content innerHTML，放内部 echarts 实例会
+       随每次统计刷新丢失。 -->
+  <div class="card trend-card" id="trend-card" data-rgroup="g2">
+    <div class="card-head">
+      <h2>异常趋势</h2>
+      <div class="seg" id="trendbtns">
+        <button type="button" data-days="7" class="active">近7天</button>
+        <button type="button" data-days="30">近30天</button>
+        <button type="button" data-days="0">全部</button>
+      </div>
+    </div>
+    <div class="trend-sub">自愈 = 同会话 300 秒内重试成功 · 竖虚线 = 重大调整节点</div>
+    <div id="trendchart"></div>
+  </div>
+  <!-- 性能面板卡（v5 双视图拆分+落位本页）：「耗时/缓存命中率」双视图 tab
+       （毫秒与百分比不同数字体系禁同轴）；三档范围 tab 与异常趋势卡档位
+       互相独立。同上置 #stats-content 外静态存在。 -->
+  <div class="card perf-card" id="perf-card" data-rgroup="g2">
+    <div class="card-head">
+      <h2>性能面板</h2>
+      <div class="seg charttabs" id="perfviews">
+        <button type="button" data-view="ms" class="active">耗时</button>
+        <button type="button" data-view="cache">缓存命中率</button>
+      </div>
+      <div class="seg" id="perfbtns">
+        <button type="button" data-days="7" class="active">近7天</button>
+        <button type="button" data-days="30">近30天</button>
+        <button type="button" data-days="0">全部</button>
+      </div>
+    </div>
+    <div class="trend-sub" id="perf-sub">中位耗时（P50）= 一半请求快于此值 · 90分位耗时（P90）= 九成请求快于此值 · 首字耗时（TTFT）= 等到首个回复字的时长 · 零样本日断线</div>
+    <div id="perfchart"></div>
+  </div>
+  <!-- 会话统计卡（D1：scopetabs 自 pagehead 迁入卡头——本卡是 scope 唯一
+       受控窗格，异常趋势/性能面板 API 无 scope 维度、各有独立 days 档）。
+       卡体静态包裹 #stats-content：renderStats 只重建后者 innerHTML，
+       scopetabs 事件绑定一次不随重建丢失（同趋势卡防重建丢实例纪律）。 -->
+  <div class="card" id="stats-card" data-rgroup="g2">
+    <div class="card-head">
+      <h2>会话统计</h2>
+      <div class="seg" id="scopetabs">
+        <button type="button" data-scope="day" class="active">每天</button>
+        <button type="button" data-scope="all">全部</button>
+      </div>
+    </div>
+    <div id="stats-content">
+      <div class="skeleton" style="height:220px"></div>
+    </div>
+  </div>
+  <div class="card" data-rgroup="g3" style="margin-top:14px">
+    <h2>整理报告</h2>
+    <div class="sub">点击展开内嵌报告（数据根 reports/ 目录缓存 HTML；调优报告下方附结构化建议，可采纳/忽略）</div>
+    <div class="seg" id="reporttabs" style="margin:10px 0 12px">
+      <button type="button" data-rtask="" class="active">全部</button>
+      <button type="button" data-rtask="integrate">每日整理</button>
+      <button type="button" data-rtask="tune">每日调优</button>
+    </div>
+    <div id="report-list">
+      <div class="skeleton" style="height:56px"></div>
+    </div>
+  </div>
+</main>
+</body>
+</html>

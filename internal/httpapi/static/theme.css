@@ -1,0 +1,2468 @@
+/* theme.css — zb Web UI v4 主题层（纯样式，可整体替换；数据/结构在 app.js）。
+   深色玻璃 HUD：深蓝黑渐变 + 微蓝网格底 + 角落极光、半透明玻璃卡 + 渐变描边 +
+   四角 HUD 发光角线、青/靛 accent、悬停辉光与扫描线、全页星空夜空
+   （v4.4：app.js 注入 .skybox，纯 CSS 合成器动画，已替换 canvas 粒子标头）。
+   （v5：星空三重视差+双星云+边缘暗角；渐变字带 @supports 实色降级、brand 纯实色）。
+   零外部资源（无 CDN/字体）。无障碍：prefers-reduced-motion 时星空/动画/
+   扫描线全部停用（文件末尾）。
+
+   解耦不变量：
+   - 本文件不出现任何数据绑定；类名由 app.js 模板串与各页骨架引用。
+   - 图表已迁移 ECharts（T3）：柱/条/图例由 echarts 渲染，本文件只保留
+     图表容器尺寸类（#trendchart 与 #chartbody）与 tip 契约类
+     （.tip-date 与 .kv 与 .dot.d-* 与 .dot.c*；注释内禁出现连续星杠，
+     否则注释提前终止、泄漏文本会吞掉后续规则——v5 排障实证）。
+   - .card 不再使用 clip-path（HUD 四角角线替代 v3 切角装饰）：任何含悬浮层
+     （echarts tooltip 等）的容器禁 clip-path——它是真实裁剪窗口，z-index
+     救不了几何裁剪（lessons #177）；.card.chart-box { clip-path:none }
+     作为 tooltip 修复一部分显式保留。 */
+
+/* ===================== design tokens ===================== */
+:root {
+  /* 背景与纹理（v4 深色 HUD：深蓝黑双景 + 微蓝网格 + 角落极光） */
+  --bg-0: #04060f;                       /* 顶部深空黑（v5 深空三停渐变起点，禁纯黑） */
+  --bg-1: #0a1228;                       /* 中段深蓝 */
+  --bg-2: #0d1a36;                       /* 页底深蓝（v5 新增第三停） */
+  --grid-line: rgba(56, 130, 246, .05);  /* 微蓝网格线（深底） */
+  --glow-cyan: rgba(34, 211, 238, .22);  /* 青色环境光晕（加强档） */
+  --glow-indigo: rgba(99, 102, 241, .18);/* 紫蓝环境光晕 */
+  --glow-violet: rgba(167, 139, 250, .14);/* 右下紫色极光 */
+  --glow-teal: rgba(45, 212, 191, .10);  /* 左下青绿极光 */
+
+  /* 语义色（深底提亮档：原 600/700 级在深底发闷，统一上移到 300/400 级） */
+  --cyan: #22d3ee;        /* 主电光青 */
+  --cyan-b: #67e8f9;      /* 亮青（特效/高亮用） */
+  --indigo: #818cf8;      /* 辅紫蓝 */
+  --violet: #a78bfa;      /* 图表第三色 */
+  --teal: #2dd4bf;        /* 成功青绿 */
+  --amber: #fbbf24;       /* 警示琥珀 */
+  --rose: #fb7185;        /* 危险玫红 */
+
+  /* 数据可视化 6 色序列（stat 区分条循环用；2026-09-20 高对比重排：
+     相邻序号冷暖交替，柱状图短段可辨——ΔE2000 相邻对≥35 红线见
+     tmp/chart-palette-de.py；c1/c3/c4 兼作数据类型色 青/亮紫/玫红） */
+  --chart-1: #22d3ee;     /* 青 */
+  --chart-2: #fbbf24;     /* 琥珀 */
+  --chart-3: #c4b5fd;     /* 亮紫 */
+  --chart-4: #f43f5e;     /* 玫红 */
+  --chart-5: #34d399;     /* 翠 */
+  --chart-6: #e879f9;     /* 品红 */
+
+  /* 文本五档（v4 深底层次：hi 标题亮白 → mute 最弱表头/单位/刻度） */
+  --ink-hi: #f4f8ff;      /* T0 标题/数值亮白 */
+  --ink: #e6edf9;         /* T1 行主文本 */
+  --ink-2: #a8b8d8;       /* T2 次文本蓝灰 */
+  --ink-dim: #8b9cc0;     /* T3 弱化说明 */
+  --ink-mute: #64748b;    /* T4 最弱（表头/刻度/单位） */
+
+  /* 玻璃卡（深色：半透明深蓝底 + blur；渐变描边在 .card 双 background 层实现） */
+  --card-bg: rgba(13, 25, 48, .82);        /* v5.1 提不透明度：星云不得透过卡面 */
+  --card-bg-solid: #0d1930;
+  --card-border: rgba(125, 211, 252, .25);       /* v5 提亮：卡与页底可辨区分 */
+  --card-border-hover: rgba(34, 211, 238, .55);  /* v5：hover 边框 ≥.55 */
+  /* 多层阴影（v4 深色系：纯黑投影；hover 态由 .card:hover 再叠青色 glow 递进） */
+  --shadow: 0 1px 2px rgba(0, 0, 0, .35), 0 4px 14px rgba(0, 0, 0, .30), 0 14px 36px rgba(0, 0, 0, .28);
+  --shadow-hover: 0 2px 6px rgba(0, 0, 0, .40), 0 8px 22px rgba(0, 0, 0, .34), 0 12px 40px rgba(0, 0, 0, .32);
+
+  /* 渐变与动效 */
+  --accent-grad: linear-gradient(120deg, #22d3ee, #818cf8);
+  --ease-out: cubic-bezier(.22, 1, .36, 1);
+  --radius: 0.75rem;      /* v10 布局 rem 化：圆角 token 随根字号档位缩放 */
+  --notch: 14px;          /* HUD 四角角线臂长（v3 右下切角尺寸语义延用；装饰几何恒 px） */
+
+  /* 字体 */
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Consolas, "Courier New", monospace;
+
+  /* ============ 换肤扩展令牌（T1a 主题收编） ============
+     RGB 三元组（--x-rgb）供 rgba(var(--x-rgb), α) 组合整族 alpha 层次，
+     与上方同名 hex 语义令牌一一对应（--cyan-rgb ↔ --cyan），主题变体
+     （html[data-theme] 块）内成对覆盖、缺一即混搭。表达式键（值内含
+     var() 引用）在级联中动态求值，主题块照抄表达式即自动跟随基色。 */
+  --cyan-rgb: 34, 211, 238;         /* 主青基色（hover 底光/边框/辉光整族） */
+  --cyan-b-rgb: 103, 232, 249;      /* 亮青基色（描边首档/微光） */
+  --sky-rgb: 125, 211, 252;         /* 天青（描边中档/input hover/组头箭头） */
+  --indigo-rgb: 129, 140, 248;      /* 辅靛蓝（active 渐变/badge-ops） */
+  --indigo-deep-rgb: 99, 102, 241;  /* 深靛（topbar 分割线阴影/mark 渐变） */
+  --violet-rgb: 167, 139, 250;      /* 紫罗兰（phantom 徽标/d-cache 辉光） */
+  --teal-rgb: 45, 212, 191;         /* 成功青绿（pulse/pill.green） */
+  --amber-rgb: 251, 191, 36;        /* 警示琥珀 */
+  --rose-rgb: 251, 113, 133;        /* 危险玫红 */
+  --slate-rgb: 148, 163, 184;       /* 中性石板灰（pill.gray/skeleton/开关轨） */
+  --slate-deep-rgb: 100, 116, 139;  /* 深石板（pill.gray 底/cother） */
+  --edge-rgb: 94, 140, 255;         /* 靛蓝边线基色（表格/tabs/输入/分割线族） */
+  --sheen-rgb: 244, 248, 255;       /* 扫描线亮带与 inset 上缘高光 */
+  --star-rgb: 220, 235, 255;        /* 星点基色（各层 alpha 不同） */
+  --meteor-core-rgb: 234, 250, 255; /* 流星/彗星亮核 */
+  --meteor-glow-rgb: 160, 225, 255; /* 流星/彗星辉光与彗尾 */
+  --nebula-1-rgb: 34, 211, 238;     /* 星云青 */
+  --nebula-2-rgb: 99, 102, 241;     /* 星云靛 */
+  --nebula-3-rgb: 167, 139, 250;    /* 星云紫 */
+  --vignette-mid-rgb: 3, 6, 15;     /* 边缘暗角中停 */
+  --vignette-edge-rgb: 2, 4, 11;    /* 暗角最外 */
+  --glass-rgb: 8, 15, 30;           /* 玻璃深底（topbar/徽标/tabs/backtop/modal） */
+  --glass-deep-rgb: 6, 11, 24;      /* 输入控件底 */
+  --glass-panel-rgb: 10, 18, 36;    /* 面板底（kb-item/report-item） */
+  --glass-well-rgb: 4, 8, 18;       /* 正文井底（pre 代码块） */
+  --chart-1-rgb: 34, 211, 238;      /* 序列色三元组（与 --chart-n 成对） */
+  --chart-2-rgb: 251, 191, 36;
+  --chart-3-rgb: 196, 181, 253;
+  --chart-4-rgb: 244, 63, 94;
+  --chart-5-rgb: 52, 211, 153;
+  --chart-6-rgb: 232, 121, 249;
+  --err-rgb: 255, 92, 122;          /* 异常趋势红（app.js errChart 镜像源） */
+  --rate-rgb: 255, 194, 61;         /* 错误占比黄 */
+  --heal-rgb: 77, 163, 255;         /* 自愈蓝 */
+  --p90-rgb: 14, 116, 144;          /* P90 深青（性能面板） */
+  --chart-ink: #c3d3ee;             /* 图表正文/刻度/图例文字（app.js PALETTE 唯一源，T1b 起 7 处齐备缺一即该主题图表字变空） */
+  --val-total: #f0f6ff;             /* total 语义数值色（亮色主题换深） */
+  --warn-hi: #fcd34d;               /* 警示亮字（warnv/c-warn/pill.orange） */
+  --cache-hi: #c4b5fd;              /* 缓存读副字色（sid.c-cache） */
+  --out-hi: #6ee7b7;                /* 输出副字色（sid.c-out） */
+  --rose-hi: #fda4af;               /* 危险徽标亮字（pill.red） */
+  --teal-hi: #5eead4;               /* 成功徽标亮字（pill.green） */
+  --cyan-hi: #a5f3fc;               /* ghost 按钮 hover 亮字 */
+  --active-ink: #eafcff;            /* tab/导航选中态亮字 */
+  --btn-ink: #04202b;               /* 主按钮深字（压亮渐变） */
+  --btn-grad: linear-gradient(120deg, rgb(var(--cyan-b-rgb)), rgb(var(--cyan-rgb)) 50%, rgb(var(--sky-rgb))) 0% 0% / 170% 100%;
+  --frame-grad: linear-gradient(170deg, rgba(var(--cyan-b-rgb), .32), rgba(var(--sky-rgb), .22) 55%, rgba(var(--cyan-rgb), .20));
+  --frame-grad-col: linear-gradient(170deg, rgba(var(--sky-rgb), .34), rgba(var(--indigo-rgb), .24) 55%, rgba(var(--cyan-rgb), .28));
+  --zebra: rgba(var(--edge-rgb), .045);        /* 表格斑马纹 */
+  --row-hover: rgba(var(--cyan-rgb), .08);     /* 行 hover 底光 */
+  --edge-line: rgba(var(--edge-rgb), .10);     /* 表格底边线 */
+  --scrim: rgba(2, 6, 16, .6);                 /* modal 遮罩幕布 */
+  --mask-grid: linear-gradient(180deg, rgba(0,0,0,.9), rgba(0,0,0,.35) 40%, rgba(0,0,0,.55));
+  --placeholder: rgba(139, 156, 192, .55);     /* 输入占位字 */
+}
+
+/* ===================== 主题变体（T1a 七档：night/forest/plum/day/paper/sky） =====================
+   每套 = html[data-theme="x"] 覆盖 :root 全量令牌（缺键即混搭事故，复制
+   全量再改值，禁增量差异写法——领域致命项 3）。值内含 var() 引用的
+   表达式键（btn-grad/frame-grad/zebra 等）在所有块中字符串相同：级联
+   自定义属性动态求值，基色三元组变则表达式自动跟随。
+   data-theme 由 index 等各页 head 内联防闪脚本与 app.js ZB.applyTheme
+   写入 html 元素；缺省（无属性）= night 默认值。
+   亮色三套（day/paper/sky）追加 color-scheme:light 与星空层隐藏规则
+   （见下方主题特效分节）。对比度行 = --ink-hi/--cyan 对 --bg-1 的
+   WCAG 比率（tmp/t1a-contrast.js 程序化核，全部 >= 4.5:1）。 */
+
+/* —— night 深空夜（= :root 默认值的显式全量复制；自动档暗色侧落点） ——
+   ink-hi #f4f8ff on bg-1 #0a1228 = 17.45:1 · cyan #22d3ee on bg-1 #0a1228 = 10.28:1 */
+html[data-theme="night"] {
+  --bg-0: #04060f; --bg-1: #0a1228; --bg-2: #0d1a36;
+  --grid-line: rgba(56, 130, 246, .05);
+  --glow-cyan: rgba(34, 211, 238, .22);
+  --glow-indigo: rgba(99, 102, 241, .18);
+  --glow-violet: rgba(167, 139, 250, .14);
+  --glow-teal: rgba(45, 212, 191, .10);
+  --cyan: #22d3ee; --cyan-b: #67e8f9; --indigo: #818cf8; --violet: #a78bfa;
+  --teal: #2dd4bf; --amber: #fbbf24; --rose: #fb7185;
+  --chart-1: #22d3ee; --chart-2: #fbbf24; --chart-3: #c4b5fd;
+  --chart-4: #f43f5e; --chart-5: #34d399; --chart-6: #e879f9;
+  --ink-hi: #f4f8ff; --ink: #e6edf9; --ink-2: #a8b8d8; --ink-dim: #8b9cc0; --ink-mute: #64748b;
+  --card-bg: rgba(13, 25, 48, .82); --card-bg-solid: #0d1930;
+  --card-border: rgba(125, 211, 252, .25); --card-border-hover: rgba(34, 211, 238, .55);
+  --shadow: 0 1px 2px rgba(0, 0, 0, .35), 0 4px 14px rgba(0, 0, 0, .30), 0 14px 36px rgba(0, 0, 0, .28);
+  --shadow-hover: 0 2px 6px rgba(0, 0, 0, .40), 0 8px 22px rgba(0, 0, 0, .34), 0 12px 40px rgba(0, 0, 0, .32);
+  --accent-grad: linear-gradient(120deg, #22d3ee, #818cf8);
+  --ease-out: cubic-bezier(.22, 1, .36, 1); --radius: 0.75rem; --notch: 14px;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Consolas, "Courier New", monospace;
+  --cyan-rgb: 34, 211, 238; --cyan-b-rgb: 103, 232, 249; --sky-rgb: 125, 211, 252;
+  --indigo-rgb: 129, 140, 248; --indigo-deep-rgb: 99, 102, 241; --violet-rgb: 167, 139, 250;
+  --teal-rgb: 45, 212, 191; --amber-rgb: 251, 191, 36; --rose-rgb: 251, 113, 133;
+  --slate-rgb: 148, 163, 184; --slate-deep-rgb: 100, 116, 139;
+  --edge-rgb: 94, 140, 255; --sheen-rgb: 244, 248, 255;
+  --star-rgb: 220, 235, 255; --meteor-core-rgb: 234, 250, 255; --meteor-glow-rgb: 160, 225, 255;
+  --nebula-1-rgb: 34, 211, 238; --nebula-2-rgb: 99, 102, 241; --nebula-3-rgb: 167, 139, 250;
+  --vignette-mid-rgb: 3, 6, 15; --vignette-edge-rgb: 2, 4, 11;
+  --glass-rgb: 8, 15, 30; --glass-deep-rgb: 6, 11, 24;
+  --glass-panel-rgb: 10, 18, 36; --glass-well-rgb: 4, 8, 18;
+  --chart-1-rgb: 34, 211, 238; --chart-2-rgb: 251, 191, 36; --chart-3-rgb: 196, 181, 253;
+  --chart-4-rgb: 244, 63, 94; --chart-5-rgb: 52, 211, 153; --chart-6-rgb: 232, 121, 249;
+  --err-rgb: 255, 92, 122; --rate-rgb: 255, 194, 61; --heal-rgb: 77, 163, 255; --p90-rgb: 14, 116, 144;
+  --chart-ink: #c3d3ee; /* 图表文字 12.28:1 on bg-1（tmp/t1b-contrast.js 核） */
+  --val-total: #f0f6ff; --warn-hi: #fcd34d; --cache-hi: #c4b5fd; --out-hi: #6ee7b7;
+  --rose-hi: #fda4af; --teal-hi: #5eead4; --cyan-hi: #a5f3fc; --active-ink: #eafcff; --btn-ink: #04202b;
+  --btn-grad: linear-gradient(120deg, rgb(var(--cyan-b-rgb)), rgb(var(--cyan-rgb)) 50%, rgb(var(--sky-rgb))) 0% 0% / 170% 100%;
+  --frame-grad: linear-gradient(170deg, rgba(var(--cyan-b-rgb), .32), rgba(var(--sky-rgb), .22) 55%, rgba(var(--cyan-rgb), .20));
+  --frame-grad-col: linear-gradient(170deg, rgba(var(--sky-rgb), .34), rgba(var(--indigo-rgb), .24) 55%, rgba(var(--cyan-rgb), .28));
+  --zebra: rgba(var(--edge-rgb), .045); --row-hover: rgba(var(--cyan-rgb), .08);
+  --edge-line: rgba(var(--edge-rgb), .10); --scrim: rgba(2, 6, 16, .6);
+  --mask-grid: linear-gradient(180deg, rgba(0,0,0,.9), rgba(0,0,0,.35) 40%, rgba(0,0,0,.55));
+  --placeholder: rgba(139, 156, 192, .55);
+}
+
+/* —— forest 墨渊绿（深绿夜：翡翠数据高亮 + teal/薄荷辅助） ——
+   ink-hi #f4f8ff on bg-1 #0a1f16 = 16.16:1 · cyan #34d399 on bg-1 #0a1f16 = 8.95:1 */
+html[data-theme="forest"] {
+  --bg-0: #04120c; --bg-1: #0a1f16; --bg-2: #0d2b1e;
+  --grid-line: rgba(52, 197, 146, .05);
+  --glow-cyan: rgba(52, 211, 153, .22);
+  --glow-indigo: rgba(45, 212, 191, .18);
+  --glow-violet: rgba(167, 243, 208, .14);
+  --glow-teal: rgba(45, 212, 191, .10);
+  --cyan: #34d399; --cyan-b: #6ee7b7; --indigo: #2dd4bf; --violet: #a7f3d0;
+  --teal: #2dd4bf; --amber: #fbbf24; --rose: #fb7185;
+  --chart-1: #34d399; --chart-2: #60a5fa; --chart-3: #a7f3d0;
+  --chart-4: #fbbf24; --chart-5: #fb7185; --chart-6: #67e8f9;
+  --ink-hi: #f4f8ff; --ink: #e4f2ea; --ink-2: #a3c0b0; --ink-dim: #88a695; --ink-mute: #5c7d6d;
+  --card-bg: rgba(10, 31, 22, .82); --card-bg-solid: #0a1f16;
+  --card-border: rgba(110, 231, 183, .25); --card-border-hover: rgba(52, 211, 153, .55);
+  --shadow: 0 1px 2px rgba(0, 0, 0, .35), 0 4px 14px rgba(0, 0, 0, .30), 0 14px 36px rgba(0, 0, 0, .28);
+  --shadow-hover: 0 2px 6px rgba(0, 0, 0, .40), 0 8px 22px rgba(0, 0, 0, .34), 0 12px 40px rgba(0, 0, 0, .32);
+  --accent-grad: linear-gradient(120deg, #34d399, #2dd4bf);
+  --ease-out: cubic-bezier(.22, 1, .36, 1); --radius: 0.75rem; --notch: 14px;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Consolas, "Courier New", monospace;
+  --cyan-rgb: 52, 211, 153; --cyan-b-rgb: 110, 231, 183; --sky-rgb: 167, 243, 208;
+  --indigo-rgb: 45, 212, 191; --indigo-deep-rgb: 20, 184, 166; --violet-rgb: 167, 243, 208;
+  --teal-rgb: 45, 212, 191; --amber-rgb: 251, 191, 36; --rose-rgb: 251, 113, 133;
+  --slate-rgb: 148, 184, 170; --slate-deep-rgb: 100, 128, 115;
+  --edge-rgb: 52, 197, 146; --sheen-rgb: 236, 253, 245;
+  --star-rgb: 220, 245, 232; --meteor-core-rgb: 234, 255, 244; --meteor-glow-rgb: 160, 255, 208;
+  --nebula-1-rgb: 52, 211, 153; --nebula-2-rgb: 45, 212, 191; --nebula-3-rgb: 167, 243, 208;
+  --vignette-mid-rgb: 3, 15, 10; --vignette-edge-rgb: 2, 11, 8;
+  --glass-rgb: 8, 30, 20; --glass-deep-rgb: 6, 24, 16;
+  --glass-panel-rgb: 10, 36, 26; --glass-well-rgb: 4, 18, 12;
+  --chart-1-rgb: 52, 211, 153; --chart-2-rgb: 96, 165, 250; --chart-3-rgb: 167, 243, 208;
+  --chart-4-rgb: 251, 191, 36; --chart-5-rgb: 251, 113, 133; --chart-6-rgb: 103, 232, 249;
+  --err-rgb: 255, 92, 122; --rate-rgb: 255, 194, 61; --heal-rgb: 77, 163, 255; --p90-rgb: 14, 116, 144;
+  --chart-ink: #c3e0d4; /* 图表文字 12.24:1 on bg-1（tmp/t1b-contrast.js 核） */
+  --val-total: #f0fff6; --warn-hi: #fcd34d; --cache-hi: #c4b5fd; --out-hi: #6ee7b7;
+  --rose-hi: #fda4af; --teal-hi: #5eead4; --cyan-hi: #a7f3d0; --active-ink: #eafff5; --btn-ink: #032018;
+  --btn-grad: linear-gradient(120deg, rgb(var(--cyan-b-rgb)), rgb(var(--cyan-rgb)) 50%, rgb(var(--sky-rgb))) 0% 0% / 170% 100%;
+  --frame-grad: linear-gradient(170deg, rgba(var(--cyan-b-rgb), .32), rgba(var(--sky-rgb), .22) 55%, rgba(var(--cyan-rgb), .20));
+  --frame-grad-col: linear-gradient(170deg, rgba(var(--sky-rgb), .34), rgba(var(--indigo-rgb), .24) 55%, rgba(var(--cyan-rgb), .28));
+  --zebra: rgba(var(--edge-rgb), .045); --row-hover: rgba(var(--cyan-rgb), .08);
+  --edge-line: rgba(var(--edge-rgb), .10); --scrim: rgba(4, 12, 9, .6);
+  --mask-grid: linear-gradient(180deg, rgba(0,0,0,.9), rgba(0,0,0,.35) 40%, rgba(0,0,0,.55));
+  --placeholder: rgba(138, 166, 149, .55);
+}
+
+/* —— plum 绛紫夜（深紫底：亮紫数据高亮 + 粉/冷青辅助） ——
+   ink-hi #faf4ff on bg-1 #1d0a2e = 17.13:1 · cyan #c084fc on bg-1 #1d0a2e = 7.00:1 */
+html[data-theme="plum"] {
+  --bg-0: #0f0418; --bg-1: #1d0a2e; --bg-2: #2a1040;
+  --grid-line: rgba(216, 180, 254, .05);
+  --glow-cyan: rgba(192, 132, 252, .22);
+  --glow-indigo: rgba(244, 114, 182, .18);
+  --glow-violet: rgba(103, 232, 249, .14);
+  --glow-teal: rgba(103, 232, 249, .10);
+  --cyan: #c084fc; --cyan-b: #d8b4fe; --indigo: #f472b6; --violet: #67e8f9;
+  --teal: #2dd4bf; --amber: #fbbf24; --rose: #fb7185;
+  --chart-1: #c084fc; --chart-2: #4ade80; --chart-3: #fb923c;
+  --chart-4: #67e8f9; --chart-5: #fde047; --chart-6: #60a5fa;
+  --ink-hi: #faf4ff; --ink: #eee4f9; --ink-2: #c3aed8; --ink-dim: #a58cc0; --ink-mute: #705c8a;
+  --card-bg: rgba(40, 16, 60, .82); --card-bg-solid: #28103c;
+  --card-border: rgba(216, 180, 254, .25); --card-border-hover: rgba(192, 132, 252, .55);
+  --shadow: 0 1px 2px rgba(0, 0, 0, .35), 0 4px 14px rgba(0, 0, 0, .30), 0 14px 36px rgba(0, 0, 0, .28);
+  --shadow-hover: 0 2px 6px rgba(0, 0, 0, .40), 0 8px 22px rgba(0, 0, 0, .34), 0 12px 40px rgba(0, 0, 0, .32);
+  --accent-grad: linear-gradient(120deg, #c084fc, #f472b6);
+  --ease-out: cubic-bezier(.22, 1, .36, 1); --radius: 0.75rem; --notch: 14px;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Consolas, "Courier New", monospace;
+  --cyan-rgb: 192, 132, 252; --cyan-b-rgb: 216, 180, 254; --sky-rgb: 240, 171, 252;
+  --indigo-rgb: 244, 114, 182; --indigo-deep-rgb: 219, 39, 119; --violet-rgb: 103, 232, 249;
+  --teal-rgb: 45, 212, 191; --amber-rgb: 251, 191, 36; --rose-rgb: 251, 113, 133;
+  --slate-rgb: 178, 168, 192; --slate-deep-rgb: 122, 108, 140;
+  --edge-rgb: 165, 120, 235; --sheen-rgb: 250, 240, 255;
+  --star-rgb: 235, 225, 255; --meteor-core-rgb: 244, 234, 255; --meteor-glow-rgb: 216, 180, 254;
+  --nebula-1-rgb: 192, 132, 252; --nebula-2-rgb: 244, 114, 182; --nebula-3-rgb: 103, 232, 249;
+  --vignette-mid-rgb: 15, 6, 22; --vignette-edge-rgb: 11, 4, 17;
+  --glass-rgb: 26, 12, 40; --glass-deep-rgb: 20, 9, 32;
+  --glass-panel-rgb: 34, 16, 52; --glass-well-rgb: 14, 6, 22;
+  --chart-1-rgb: 192, 132, 252; --chart-2-rgb: 74, 222, 128; --chart-3-rgb: 251, 146, 60;
+  --chart-4-rgb: 103, 232, 249; --chart-5-rgb: 253, 224, 71; --chart-6-rgb: 96, 165, 250;
+  --err-rgb: 255, 92, 122; --rate-rgb: 255, 194, 61; --heal-rgb: 77, 163, 255; --p90-rgb: 14, 116, 144;
+  --chart-ink: #d2c6ec; /* 图表文字 11.48:1 on bg-1（tmp/t1b-contrast.js 核） */
+  --val-total: #f5edff; --warn-hi: #fcd34d; --cache-hi: #c4b5fd; --out-hi: #6ee7b7;
+  --rose-hi: #fda4af; --teal-hi: #5eead4; --cyan-hi: #f0abfc; --active-ink: #faf0ff; --btn-ink: #231033;
+  --btn-grad: linear-gradient(120deg, rgb(var(--cyan-b-rgb)), rgb(var(--cyan-rgb)) 50%, rgb(var(--sky-rgb))) 0% 0% / 170% 100%;
+  --frame-grad: linear-gradient(170deg, rgba(var(--cyan-b-rgb), .32), rgba(var(--sky-rgb), .22) 55%, rgba(var(--cyan-rgb), .20));
+  --frame-grad-col: linear-gradient(170deg, rgba(var(--sky-rgb), .34), rgba(var(--indigo-rgb), .24) 55%, rgba(var(--cyan-rgb), .28));
+  --zebra: rgba(var(--edge-rgb), .045); --row-hover: rgba(var(--cyan-rgb), .08);
+  --edge-line: rgba(var(--edge-rgb), .10); --scrim: rgba(16, 6, 26, .6);
+  --mask-grid: linear-gradient(180deg, rgba(0,0,0,.9), rgba(0,0,0,.35) 40%, rgba(0,0,0,.55));
+  --placeholder: rgba(190, 168, 214, .55);
+}
+
+/* —— day 晨曦白（亮色：表单控件原生态 light；星空层隐藏；v10 主高亮提饱和换靛蓝、青挪 chart-2） ——
+   ink-hi #0f1b2d on bg-1 #ffffff = 17.28:1 · cyan #1d4ed8 on bg-1 #ffffff = 6.70:1 */
+html[data-theme="day"] {
+  --bg-0: #f5f8ff; --bg-1: #ffffff; --bg-2: #eef3fb;
+  --grid-line: rgba(59, 130, 246, .06);
+  --glow-cyan: rgba(29, 78, 216, .05);
+  --glow-indigo: rgba(29, 78, 216, .05);
+  --glow-violet: rgba(29, 78, 216, .04);
+  --glow-teal: rgba(15, 118, 110, .04);
+  --cyan: #1d4ed8; --cyan-b: #1e40af; --indigo: #1d4ed8; --violet: #7c3aed;
+  --teal: #0f766e; --amber: #b45309; --rose: #be123c;
+  --chart-1: #1d4ed8; --chart-2: #b45309; --chart-3: #86198f;
+  --chart-4: #0f766e; --chart-5: #be123c; --chart-6: #3f6212;
+  --ink-hi: #0f1b2d; --ink: #1e293b; --ink-2: #475569; --ink-dim: #64748b; --ink-mute: #94a3b8;
+  --card-bg: rgba(255, 255, 255, .86); --card-bg-solid: #ffffff;
+  --card-border: rgba(29, 78, 216, .40); --card-border-hover: rgba(29, 78, 216, .55);
+  --shadow: 0 1px 2px rgba(15, 23, 42, .08), 0 4px 14px rgba(15, 23, 42, .08), 0 14px 36px rgba(15, 23, 42, .10);
+  --shadow-hover: 0 2px 6px rgba(15, 23, 42, .10), 0 8px 22px rgba(15, 23, 42, .10), 0 12px 40px rgba(15, 23, 42, .12);
+  --accent-grad: linear-gradient(120deg, #1d4ed8, #1e40af);
+  --ease-out: cubic-bezier(.22, 1, .36, 1); --radius: 0.75rem; --notch: 14px;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Consolas, "Courier New", monospace;
+  --cyan-rgb: 29, 78, 216; --cyan-b-rgb: 30, 64, 175; --sky-rgb: 29, 78, 216; /* 按钮渐变三停白字 8.72/6.70/6.70:1（tmp/t-fix-contrast.js 核） */
+  --indigo-rgb: 29, 78, 216; --indigo-deep-rgb: 30, 64, 175; --violet-rgb: 124, 58, 237;
+  --teal-rgb: 15, 118, 110; --amber-rgb: 180, 83, 9; --rose-rgb: 190, 18, 60;
+  --slate-rgb: 100, 116, 139; --slate-deep-rgb: 71, 85, 105;
+  --edge-rgb: 59, 130, 246; --sheen-rgb: 15, 23, 42;
+  --star-rgb: 220, 235, 255; --meteor-core-rgb: 234, 250, 255; --meteor-glow-rgb: 160, 225, 255;
+  --nebula-1-rgb: 34, 211, 238; --nebula-2-rgb: 99, 102, 241; --nebula-3-rgb: 167, 139, 250;
+  --vignette-mid-rgb: 203, 213, 225; --vignette-edge-rgb: 148, 163, 184;
+  --glass-rgb: 255, 255, 255; --glass-deep-rgb: 241, 245, 249;
+  --glass-panel-rgb: 248, 250, 252; --glass-well-rgb: 241, 245, 249;
+  --chart-1-rgb: 29, 78, 216; --chart-2-rgb: 180, 83, 9; --chart-3-rgb: 134, 25, 143;
+  --chart-4-rgb: 15, 118, 110; --chart-5-rgb: 190, 18, 60; --chart-6-rgb: 63, 98, 18;
+  --err-rgb: 190, 18, 60; --rate-rgb: 180, 83, 9; --heal-rgb: 29, 78, 216; --p90-rgb: 14, 116, 144;
+  --chart-ink: #3a4a61; /* 图表文字 9.01:1 on bg-1（tmp/t1b-contrast.js 核） */
+  --val-total: #0f1b2d; --warn-hi: #b45309; --cache-hi: #6d28d9; --out-hi: #0f766e;
+  --rose-hi: #be123c; --teal-hi: #0f766e; --cyan-hi: #1d4ed8; --active-ink: #172554; --btn-ink: #ffffff;
+  --btn-grad: linear-gradient(120deg, rgb(var(--cyan-b-rgb)), rgb(var(--cyan-rgb)) 50%, rgb(var(--sky-rgb))) 0% 0% / 170% 100%;
+  --frame-grad: linear-gradient(170deg, rgba(var(--cyan-b-rgb), .32), rgba(var(--sky-rgb), .22) 55%, rgba(var(--cyan-rgb), .20));
+  --frame-grad-col: linear-gradient(170deg, rgba(var(--sky-rgb), .34), rgba(var(--indigo-rgb), .24) 55%, rgba(var(--cyan-rgb), .28));
+  --zebra: rgba(var(--edge-rgb), .045); --row-hover: rgba(var(--cyan-rgb), .08);
+  --edge-line: rgba(var(--edge-rgb), .10); --scrim: rgba(15, 23, 42, .32);
+  --mask-grid: linear-gradient(180deg, rgba(0,0,0,.9), rgba(0,0,0,.35) 40%, rgba(0,0,0,.55));
+  --placeholder: rgba(100, 116, 139, .75);
+}
+
+/* —— paper 暖米纸（亮色：v10 主高亮暖橙→青绿纸墨风，警示琥珀口径不变 + 深墨文本） ——
+   ink-hi #292018 on bg-1 #fffdf8 = 15.72:1 · cyan #115e59 on bg-1 #fffdf8 = 7.46:1 */
+html[data-theme="paper"] {
+  --bg-0: #faf6ef; --bg-1: #fffdf8; --bg-2: #f3ecdf;
+  --grid-line: rgba(17, 94, 89, .05);
+  --glow-cyan: rgba(17, 94, 89, .05);
+  --glow-indigo: rgba(15, 118, 110, .05);
+  --glow-violet: rgba(15, 118, 110, .04);
+  --glow-teal: rgba(146, 64, 14, .04);
+  --cyan: #115e59; --cyan-b: #134e4a; --indigo: #0f766e; --violet: #6d28d9;
+  --teal: #0f766e; --amber: #92400e; --rose: #be123c;
+  --chart-1: #115e59; --chart-2: #b45309; --chart-3: #7c3aed;
+  --chart-4: #be123c; --chart-5: #1d4ed8; --chart-6: #15803d;
+  --ink-hi: #292018; --ink: #3f3428; --ink-2: #6b5d4a; --ink-dim: #857763; --ink-mute: #8d7d68;
+  --card-bg: rgba(255, 253, 248, .88); --card-bg-solid: #fffdf8;
+  --card-border: rgba(17, 94, 89, .36); --card-border-hover: rgba(17, 94, 89, .50);
+  --shadow: 0 1px 2px rgba(41, 32, 24, .08), 0 4px 14px rgba(41, 32, 24, .08), 0 14px 36px rgba(41, 32, 24, .10);
+  --shadow-hover: 0 2px 6px rgba(41, 32, 24, .10), 0 8px 22px rgba(41, 32, 24, .10), 0 12px 40px rgba(41, 32, 24, .12);
+  --accent-grad: linear-gradient(120deg, #115e59, #0f766e);
+  --ease-out: cubic-bezier(.22, 1, .36, 1); --radius: 0.75rem; --notch: 14px;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Consolas, "Courier New", monospace;
+  --cyan-rgb: 17, 94, 89; --cyan-b-rgb: 19, 78, 74; --sky-rgb: 15, 118, 110; /* 按钮渐变三停白字 9.48/7.58/5.47:1（tmp/t-fix-contrast.js 核） */
+  --indigo-rgb: 15, 118, 110; --indigo-deep-rgb: 13, 148, 136; --violet-rgb: 109, 40, 217;
+  --teal-rgb: 15, 118, 110; --amber-rgb: 146, 64, 14; --rose-rgb: 190, 18, 60;
+  --slate-rgb: 130, 118, 102; --slate-deep-rgb: 92, 82, 68;
+  --edge-rgb: 17, 94, 89; --sheen-rgb: 41, 32, 24;
+  --star-rgb: 220, 235, 255; --meteor-core-rgb: 234, 250, 255; --meteor-glow-rgb: 160, 225, 255;
+  --nebula-1-rgb: 34, 211, 238; --nebula-2-rgb: 99, 102, 241; --nebula-3-rgb: 167, 139, 250;
+  --vignette-mid-rgb: 222, 214, 200; --vignette-edge-rgb: 202, 192, 174;
+  --glass-rgb: 255, 253, 248; --glass-deep-rgb: 247, 242, 232;
+  --glass-panel-rgb: 250, 246, 238; --glass-well-rgb: 243, 236, 223;
+  --chart-1-rgb: 17, 94, 89; --chart-2-rgb: 180, 83, 9; --chart-3-rgb: 124, 58, 237;
+  --chart-4-rgb: 190, 18, 60; --chart-5-rgb: 29, 78, 216; --chart-6-rgb: 21, 128, 61;
+  --err-rgb: 190, 18, 60; --rate-rgb: 146, 64, 14; --heal-rgb: 15, 118, 110; --p90-rgb: 124, 45, 18;
+  --chart-ink: #5c5040; /* 图表文字 7.72:1 on bg-1（tmp/t1b-contrast.js 核） */
+  --val-total: #292018; --warn-hi: #92400e; --cache-hi: #6d28d9; --out-hi: #0f766e;
+  --rose-hi: #be123c; --teal-hi: #0f766e; --cyan-hi: #0f766e; --active-ink: #042f2e; --btn-ink: #ffffff;
+  --btn-grad: linear-gradient(120deg, rgb(var(--cyan-b-rgb)), rgb(var(--cyan-rgb)) 50%, rgb(var(--sky-rgb))) 0% 0% / 170% 100%;
+  --frame-grad: linear-gradient(170deg, rgba(var(--cyan-b-rgb), .32), rgba(var(--sky-rgb), .22) 55%, rgba(var(--cyan-rgb), .20));
+  --frame-grad-col: linear-gradient(170deg, rgba(var(--sky-rgb), .34), rgba(var(--indigo-rgb), .24) 55%, rgba(var(--cyan-rgb), .28));
+  --zebra: rgba(var(--edge-rgb), .045); --row-hover: rgba(var(--cyan-rgb), .08);
+  --edge-line: rgba(var(--edge-rgb), .10); --scrim: rgba(41, 32, 24, .32);
+  --mask-grid: linear-gradient(180deg, rgba(0,0,0,.9), rgba(0,0,0,.35) 40%, rgba(0,0,0,.55));
+  --placeholder: rgba(107, 93, 74, .75);
+}
+
+/* —— sky 淡青空（亮色：v10 主高亮换深天蓝、深 teal 挪 chart-2） ——
+   ink-hi #0c2434 on bg-1 #f8fcfd = 15.43:1 · cyan #0369a1 on bg-1 #f8fcfd = 5.75:1 */
+html[data-theme="sky"] {
+  --bg-0: #eef6f8; --bg-1: #f8fcfd; --bg-2: #e2eff2;
+  --grid-line: rgba(3, 105, 161, .05);
+  --glow-cyan: rgba(3, 105, 161, .05);
+  --glow-indigo: rgba(3, 105, 161, .05);
+  --glow-violet: rgba(3, 105, 161, .04);
+  --glow-teal: rgba(15, 118, 110, .04);
+  --cyan: #0369a1; --cyan-b: #075985; --indigo: #0369a1; --violet: #6d28d9;
+  --teal: #0f766e; --amber: #b45309; --rose: #be123c;
+  --chart-1: #0369a1; --chart-2: #b45309; --chart-3: #6d28d9;
+  --chart-4: #3f6212; --chart-5: #be123c; --chart-6: #15803d;
+  --ink-hi: #0c2434; --ink: #1e3a4c; --ink-2: #436072; --ink-dim: #5f7d8e; --ink-mute: #8aa3b2;
+  --card-bg: rgba(248, 252, 253, .88); --card-bg-solid: #f8fcfd;
+  --card-border: rgba(3, 105, 161, .38); --card-border-hover: rgba(3, 105, 161, .55);
+  --shadow: 0 1px 2px rgba(12, 36, 52, .08), 0 4px 14px rgba(12, 36, 52, .08), 0 14px 36px rgba(12, 36, 52, .10);
+  --shadow-hover: 0 2px 6px rgba(12, 36, 52, .10), 0 8px 22px rgba(12, 36, 52, .10), 0 12px 40px rgba(12, 36, 52, .12);
+  --accent-grad: linear-gradient(120deg, #0369a1, #075985);
+  --ease-out: cubic-bezier(.22, 1, .36, 1); --radius: 0.75rem; --notch: 14px;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Consolas, "Courier New", monospace;
+  --cyan-rgb: 3, 105, 161; --cyan-b-rgb: 7, 89, 133; --sky-rgb: 14, 116, 144; /* 按钮渐变三停白字 7.56/5.93/5.36:1（tmp/t-fix-contrast.js 核） */
+  --indigo-rgb: 3, 105, 161; --indigo-deep-rgb: 7, 89, 133; --violet-rgb: 109, 40, 217;
+  --teal-rgb: 15, 118, 110; --amber-rgb: 180, 83, 9; --rose-rgb: 190, 18, 60;
+  --slate-rgb: 116, 134, 146; --slate-deep-rgb: 82, 99, 111;
+  --edge-rgb: 3, 105, 161; --sheen-rgb: 12, 36, 52;
+  --star-rgb: 220, 235, 255; --meteor-core-rgb: 234, 250, 255; --meteor-glow-rgb: 160, 225, 255;
+  --nebula-1-rgb: 34, 211, 238; --nebula-2-rgb: 99, 102, 241; --nebula-3-rgb: 167, 139, 250;
+  --vignette-mid-rgb: 211, 224, 230; --vignette-edge-rgb: 190, 206, 214;
+  --glass-rgb: 248, 252, 253; --glass-deep-rgb: 236, 244, 247;
+  --glass-panel-rgb: 242, 249, 251; --glass-well-rgb: 233, 241, 245;
+  --chart-1-rgb: 3, 105, 161; --chart-2-rgb: 180, 83, 9; --chart-3-rgb: 109, 40, 217;
+  --chart-4-rgb: 63, 98, 18; --chart-5-rgb: 190, 18, 60; --chart-6-rgb: 21, 128, 61;
+  --err-rgb: 190, 18, 60; --rate-rgb: 180, 83, 9; --heal-rgb: 3, 105, 161; --p90-rgb: 14, 116, 144;
+  --chart-ink: #3a5566; /* 图表文字 7.61:1 on bg-1（tmp/t1b-contrast.js 核） */
+  --val-total: #0c2434; --warn-hi: #b45309; --cache-hi: #6d28d9; --out-hi: #0f766e;
+  --rose-hi: #be123c; --teal-hi: #0f766e; --cyan-hi: #0369a1; --active-ink: #082f49; --btn-ink: #ffffff;
+  --btn-grad: linear-gradient(120deg, rgb(var(--cyan-b-rgb)), rgb(var(--cyan-rgb)) 50%, rgb(var(--sky-rgb))) 0% 0% / 170% 100%;
+  --frame-grad: linear-gradient(170deg, rgba(var(--cyan-b-rgb), .32), rgba(var(--sky-rgb), .22) 55%, rgba(var(--cyan-rgb), .20));
+  --frame-grad-col: linear-gradient(170deg, rgba(var(--sky-rgb), .34), rgba(var(--indigo-rgb), .24) 55%, rgba(var(--cyan-rgb), .28));
+  --zebra: rgba(var(--edge-rgb), .045); --row-hover: rgba(var(--cyan-rgb), .08);
+  --edge-line: rgba(var(--edge-rgb), .10); --scrim: rgba(12, 36, 52, .32);
+  --mask-grid: linear-gradient(180deg, rgba(0,0,0,.9), rgba(0,0,0,.35) 40%, rgba(0,0,0,.55));
+  --placeholder: rgba(95, 125, 142, .75);
+}
+
+/* —— 亮色主题特效分节（领域致命项 6）：亮底星点/星云变脏 → 星空层整体
+   隐藏（skybox display:none 连同星点/流星/彗星子层），背景退化为淡网格
+   （body 渐变三停已是各主题浅色，网格线/暗角走令牌自动变浅）；
+   color-scheme:light 让表单控件（滚动条/输入/下拉）原生态浅色渲染。 —— */
+html[data-theme="day"], html[data-theme="paper"], html[data-theme="sky"] { color-scheme: light; }
+html[data-theme="day"] .skybox,
+html[data-theme="paper"] .skybox,
+html[data-theme="sky"] .skybox { display: none; }
+
+* { box-sizing: border-box; }
+html { color-scheme: dark; }
+
+/* ===================== 全局背景：深蓝黑渐变 + 细网格 + 顶部青光晕 ===================== */
+body {
+  margin: 0;
+  font-family: var(--font);
+  color: var(--ink);
+  /* 全局行距基准（v4.3 用户反馈"多行文本太挤"）：默认 normal(~1.2) 偏紧 */
+  line-height: 1.65;
+  background:
+    radial-gradient(1400px 620px at 50% -16%, rgba(var(--cyan-rgb), .08), transparent 62%),
+    radial-gradient(1100px 520px at 88% -12%, var(--glow-indigo), transparent 60%),
+    radial-gradient(900px 460px at -12% 6%, var(--glow-cyan), transparent 55%),
+    radial-gradient(1000px 560px at 108% 106%, var(--glow-violet), transparent 58%),
+    radial-gradient(820px 460px at 2% 104%, var(--glow-teal), transparent 55%),
+    linear-gradient(180deg, var(--bg-0), var(--bg-1) 52%, var(--bg-2));
+  min-height: 100vh;
+  background-attachment: fixed;
+}
+/* 细网格纹理层（科幻 HUD 感；两层 1px 线正交，32px 间距） */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background-image:
+    linear-gradient(var(--grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+  background-size: 32px 32px;
+  mask-image: var(--mask-grid);
+  -webkit-mask-image: var(--mask-grid);
+}
+/* 边缘暗角 vignette（v5 星空升级）：z-index:-1 与 .skybox 同层但树序在其后
+   （skybox 为 body 首子、伪元素殿后）→ 绘于星层之上、网格与内容之下，
+   四角压暗聚焦中央内容；纯 radial-gradient 静态层，无 filter 无动画。
+   v13 暗三套减弱（night 星空被压没的根因）：mid .40→.30、edge .74→.58
+   ——本条通用值即 :root 与 night/forest/plum 的生效值（暗三套无覆盖块，
+   走默认）；亮色三套由下一条显式恢复 v5 原值，渲染结果与改前一致。 */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: radial-gradient(140% 120% at 50% 42%, transparent 45%, rgba(var(--vignette-mid-rgb), .30) 70%, rgba(var(--vignette-edge-rgb), .58) 100%);
+}
+/* 亮色三套 vignette 恢复 v5 原值（领域致命项：通用值减弱后不显式覆盖，
+   亮底暗角会被连带减弱——亮色无星空，暗角承担纸面边缘收敛，强度须原档） */
+html[data-theme="day"] body::after,
+html[data-theme="paper"] body::after,
+html[data-theme="sky"] body::after {
+  background: radial-gradient(140% 120% at 50% 42%, transparent 45%, rgba(var(--vignette-mid-rgb), .40) 70%, rgba(var(--vignette-edge-rgb), .74) 100%);
+}
+/* 弹窗打开锁背景滚动（v4.4）：modal-open 由 app.js ZB.modal.open/close
+   单点增删（所有关闭路径——按钮/遮罩/ESC——都汇入 close） */
+body.modal-open { overflow: hidden; }
+
+/* ===================== 全页星空夜空（v5：三重星层视差 + 双星云 + 亮流星） =====================
+   纯 CSS 合成器动画（transform/opacity 专属），不依赖 rAF：IAB 节流态
+   仅装饰停摆不破坏功能（canvas 粒子引擎被移除的原因）。
+   层级不变量：z-index:-1 的 fixed 层沉在 body 背景之上、非定位内容
+   （.container，禁加 z-index 见布局区注释）之下；pointer-events:none
+   永不遮交互。DOM 由 app.js mountSkybox 注入（skybox 为 body 首子），
+   v5 全部用伪元素与既有类扩展、不改 DOM：
+   - .skybox::before/::after = 双星云（青/靛/紫 radial-gradient 多 stop，
+     z-index:-1 沉到星层之下；220/240s 慢漂移 + 40s 级缓呼吸）。
+   - .stars-a 远层（密而暗）→ .stars-b 中层 → .stars-b::after 近层
+     （疏而亮的青白大星）；平移周期递减构成视差。
+   - 光晕一律 radial-gradient 模拟，禁 filter:blur 大元素（IAB 性能）。
+   星点 alpha 上限（v13 增亮档）：远层 ≤.42、中层 ≤.60、近层 ≤.78（配合
+   暗角减弱令 night 星点肉眼可辨；稀疏亮星仍不糊前景表格）。 */
+.skybox {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  overflow: hidden; /* 200% 星层溢出不产生任何滚动（fixed 本不参与，双保险 */
+}
+/* 双星云（v5.1 vision 复验降亮：原 .08~.13 叠加峰值压白字笔画+dither 网点
+   噪感）→ 每团减至 2 stop、最亮 stop ≤.10（上限 .16~.20 取保守值），纯氛围级；
+   呼吸峰值同步压低（≤.80）。z-index:-1 在 .skybox 上下文内沉到星层之下；
+   transform 慢漂移（220/240s alternate）+ opacity 缓呼吸，全合成器属性 */
+.skybox::before, .skybox::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  opacity: .7;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+.skybox::before {
+  top: -36vmax; left: -32vmax;
+  width: 110vmax; height: 86vmax;
+  background:
+    radial-gradient(44% 40% at 55% 45%, rgba(var(--nebula-1-rgb), .10), rgba(var(--nebula-1-rgb), .04) 42%, transparent 70%),
+    radial-gradient(36% 46% at 32% 64%, rgba(var(--nebula-2-rgb), .08), transparent 64%);
+  animation: nebula-drift-a 220s ease-in-out infinite alternate,
+             nebula-breathe-a 44s ease-in-out infinite alternate;
+}
+.skybox::after {
+  right: -38vmax; bottom: -40vmax;
+  width: 118vmax; height: 92vmax;
+  background:
+    radial-gradient(46% 42% at 42% 46%, rgba(var(--nebula-2-rgb), .09), rgba(var(--nebula-2-rgb), .03) 45%, transparent 72%),
+    radial-gradient(32% 34% at 66% 62%, rgba(var(--nebula-3-rgb), .07), transparent 64%);
+  animation: nebula-drift-b 240s ease-in-out infinite alternate,
+             nebula-breathe-b 52s ease-in-out infinite alternate;
+}
+@keyframes nebula-drift-a {
+  from { transform: translate3d(-4vmax, 2vmax, 0); }
+  to   { transform: translate3d(5vmax, -3vmax, 0); }
+}
+@keyframes nebula-drift-b {
+  from { transform: translate3d(3vmax, -2vmax, 0); }
+  to   { transform: translate3d(-5vmax, 3vmax, 0); }
+}
+@keyframes nebula-breathe-a { from { opacity: .45; } to { opacity: .80; } }
+@keyframes nebula-breathe-b { from { opacity: .75; } to { opacity: .45; } }
+/* 星点层：radial-gradient 点阵图案 + background-repeat 平铺（元素 200%
+   尺寸留平移余量）；平移动画位移量必须是图案周期 240px 的整数倍（480px）
+   才无缝循环——background-position 动画被禁用（走 paint 不走合成器）。
+   图案内手写散布（坐标刻意避开格点感），生成方式即字面书写；v13 增密：
+   远层 14 颗 / 中层 13 颗 / 近层 8 颗，新增坐标同样手工排布（非 8px 倍数、
+   同层非等差、不与既有坐标重叠）。
+   v5 三层视差：远 .stars-a（密暗 380s）→ 中 .stars-b（300s）→
+   近 .stars-b::after（亮星 240s，子层 transform 与父层复合叠加，
+   父/子各自回绕点位移均为 240px 周期整数倍，复合循环仍无缝）。 */
+.stars-a, .stars-b {
+  position: absolute;
+  top: 0; left: 0;
+  width: 200%; height: 200%;
+  background-repeat: repeat;
+  background-size: 240px 240px;
+  will-change: transform;
+}
+.stars-a {
+  background-image:
+    radial-gradient(1px 1px at 37px 43px,  rgba(var(--star-rgb), .36) 50%, transparent 51%),
+    radial-gradient(1px 1px at 141px 97px, rgba(var(--star-rgb), .25) 50%, transparent 51%),
+    radial-gradient(1px 1px at 89px 179px, rgba(var(--star-rgb), .31) 50%, transparent 51%),
+    radial-gradient(1px 1px at 205px 61px, rgba(var(--star-rgb), .24) 50%, transparent 51%),
+    radial-gradient(1px 1px at 173px 151px, rgba(var(--star-rgb), .40) 50%, transparent 51%),
+    radial-gradient(1px 1px at 23px 221px, rgba(var(--star-rgb), .23) 50%, transparent 51%),
+    radial-gradient(1px 1px at 229px 211px, rgba(var(--star-rgb), .29) 50%, transparent 51%),
+    radial-gradient(1px 1px at 71px 109px, rgba(var(--star-rgb), .22) 50%, transparent 51%),
+    radial-gradient(1px 1px at 47px 131px, rgba(var(--star-rgb), .26) 50%, transparent 51%),
+    radial-gradient(1px 1px at 109px 53px, rgba(var(--star-rgb), .38) 50%, transparent 51%),
+    radial-gradient(1px 1px at 163px 199px, rgba(var(--star-rgb), .27) 50%, transparent 51%),
+    radial-gradient(1px 1px at 191px 103px, rgba(var(--star-rgb), .41) 50%, transparent 51%),
+    radial-gradient(1px 1px at 7px 173px, rgba(var(--star-rgb), .23) 50%, transparent 51%),
+    radial-gradient(1px 1px at 137px 29px, rgba(var(--star-rgb), .35) 50%, transparent 51%);
+  /* 远层视差（v5 密而暗；v13 增亮）：最慢 380s */
+  animation: skypan 380s linear infinite;
+}
+.stars-b {
+  background-image:
+    radial-gradient(1px 1px at 13px 71px,  rgba(var(--star-rgb), .42) 50%, transparent 51%),
+    radial-gradient(1px 1px at 117px 13px, rgba(var(--star-rgb), .34) 50%, transparent 51%),
+    radial-gradient(1px 1px at 199px 127px, rgba(var(--star-rgb), .48) 50%, transparent 51%),
+    radial-gradient(1px 1px at 53px 157px, rgba(var(--star-rgb), .32) 50%, transparent 51%),
+    radial-gradient(2px 2px at 227px 193px, rgba(var(--star-rgb), .58) 50%, transparent 51%),
+    radial-gradient(1px 1px at 157px 227px, rgba(var(--star-rgb), .38) 50%, transparent 51%),
+    radial-gradient(1px 1px at 97px 199px, rgba(var(--star-rgb), .30) 50%, transparent 51%),
+    radial-gradient(1px 1px at 211px 37px, rgba(var(--star-rgb), .40) 50%, transparent 51%),
+    radial-gradient(1px 1px at 31px 23px,  rgba(var(--star-rgb), .44) 50%, transparent 51%),
+    radial-gradient(2px 2px at 83px 89px,  rgba(var(--star-rgb), .58) 50%, transparent 51%),
+    radial-gradient(1px 1px at 149px 173px, rgba(var(--star-rgb), .33) 50%, transparent 51%),
+    radial-gradient(1px 1px at 223px 101px, rgba(var(--star-rgb), .51) 50%, transparent 51%),
+    radial-gradient(2px 2px at 61px 41px,  rgba(var(--star-rgb), .60) 50%, transparent 51%);
+  /* 平移 + 闪烁两动画并列（单元素逗号并列互不覆盖）；中层视差：300s */
+  animation: skypan 300s linear infinite, twinkle 12s ease-in-out infinite alternate;
+}
+/* 近层亮星（v5 视差第三层）：疏而亮（青白 2~3px，v13 alpha ≤.78），挂 .stars-b
+   伪元素随父层平移再叠加自身更快 skypan（240s）→ 净速最快；闪烁周期 9s
+   与中层 12s 错相（父/子 opacity 复合相乘，去同步成有机明暗） */
+.stars-b::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image:
+    radial-gradient(2px 2px at 37px 59px,   rgba(var(--star-rgb), .70) 50%, transparent 51%),
+    radial-gradient(3px 3px at 149px 121px, rgba(var(--star-rgb), .78) 50%, transparent 51%),
+    radial-gradient(2px 2px at 213px 31px,  rgba(var(--star-rgb), .64) 50%, transparent 51%),
+    radial-gradient(3px 3px at 79px 199px,  rgba(var(--star-rgb), .68) 50%, transparent 51%),
+    radial-gradient(2px 2px at 181px 227px, rgba(var(--star-rgb), .58) 50%, transparent 51%),
+    radial-gradient(2px 2px at 11px 137px,  rgba(var(--star-rgb), .63) 50%, transparent 51%),
+    radial-gradient(3px 3px at 121px 19px,  rgba(var(--star-rgb), .74) 50%, transparent 51%),
+    radial-gradient(2px 2px at 197px 167px, rgba(var(--star-rgb), .59) 50%, transparent 51%);
+  background-repeat: repeat;
+  background-size: 240px 240px;
+  will-change: transform, opacity;
+  animation: skypan 240s linear infinite, twinkle-near 9s ease-in-out infinite alternate;
+}
+@keyframes twinkle-near {
+  from { opacity: .55; }
+  to   { opacity: 1; }
+}
+@keyframes skypan {
+  from { transform: translate3d(0, 0, 0); }
+  to   { transform: translate3d(-480px, -480px, 0); } /* 2×240px 周期，无缝回绕 */
+}
+@keyframes twinkle {
+  from { opacity: .6; }
+  to   { opacity: 1; }
+}
+/* 流星（v5 加亮加长尾；v13 提频）：亮头渐变条（白亮核首 stop + 青蓝中段），双层
+   box-shadow 外辉替代 filter 柔光；rotate(-32deg) 对齐左下运动方向；
+   keyframes 大部分时间隐没（22% 后停在落点透明），三枚各自 delay
+   错开——11s 周期内实际划过约 2.4s；delay 2/5.5/9 循环相位间隔
+   3.5/3.5/4s 非均匀（周期回绕打破机械等差），约每 3.7s 一枚 */
+.meteor {
+  position: absolute;
+  top: 8vh;
+  right: -260px; /* 右上视野外出发（尾长 240px，出发点同步外移） */
+  width: 240px;
+  height: 2px;
+  background: linear-gradient(90deg, rgb(var(--meteor-core-rgb)), rgba(var(--meteor-glow-rgb), .55) 32%, transparent 88%);
+  border-radius: 2px;
+  box-shadow: 0 0 10px rgba(var(--meteor-glow-rgb), .55), 0 0 24px rgba(var(--meteor-glow-rgb), .28);
+  opacity: 0;
+  animation: meteor 11s linear infinite;
+  will-change: transform, opacity;
+}
+.meteor.m1 { animation-delay: 2s; }
+.meteor.m2 { animation-delay: 5.5s; }
+.meteor.m3 { animation-delay: 9s; }
+@keyframes meteor {
+  0%   { transform: translate3d(0, 0, 0) rotate(-32deg); opacity: 0; }
+  3%   { opacity: 1; }
+  22%  { transform: translate3d(-130vw, 80vh, 0) rotate(-32deg); opacity: 0; }
+  100% { transform: translate3d(-130vw, 80vh, 0) rotate(-32deg); opacity: 0; }
+}
+/* 彗星：亮核光点 + ::after 长尾（绕尾根 origin 旋转 -45° 指向运动反方向），
+   110s 一轮缓慢斜穿全屏，首尾 10% 淡入淡出 */
+.comet {
+  position: absolute;
+  top: -30px;
+  left: -60px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(var(--meteor-core-rgb), .95) 0 22%, rgba(var(--meteor-glow-rgb), .4) 55%, transparent 72%);
+  opacity: 0;
+  animation: comet 110s linear infinite;
+  will-change: transform, opacity;
+}
+.comet::after {
+  content: "";
+  position: absolute;
+  right: 100%;
+  top: 50%;
+  width: 180px;
+  height: 2px;
+  margin-top: -1px;
+  transform-origin: right center; /* 绕头部端点旋转，尾梢翘向左上（运动反向） */
+  transform: rotate(-45deg);
+  background: linear-gradient(90deg, transparent, rgba(var(--meteor-glow-rgb), .5));
+}
+@keyframes comet {
+  0%   { transform: translate3d(0, 0, 0); opacity: 0; }
+  10%  { opacity: .8; }
+  90%  { opacity: .8; }
+  100% { transform: translate3d(130vw, 90vh, 0); opacity: 0; }
+}
+
+/* ===================== 大气标头 topbar（app.js 注入 DOM） ===================== */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  height: 5.25rem;
+  background: rgba(var(--glass-rgb), .72);
+  backdrop-filter: blur(28px);
+  -webkit-backdrop-filter: blur(28px);
+  overflow: hidden;
+}
+/* 底缘渐变发光分割线（transparent→青→紫蓝→transparent + 柔光；
+   7s 极慢亮度脉动；reduced-motion 区显式停） */
+.topbar-glow {
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(var(--cyan-rgb), .45) 32%, rgba(var(--indigo-rgb), .5) 68%, transparent);
+  box-shadow: 0 0 16px rgba(var(--cyan-rgb), .55), 0 1px 28px rgba(var(--indigo-deep-rgb), .4);
+  pointer-events: none;
+  animation: topbar-pulse 7s ease-in-out infinite;
+}
+@keyframes topbar-pulse {
+  0%, 100% { opacity: .75; }
+  50% { opacity: 1; }
+}
+.topbar-inner {
+  position: relative;
+  z-index: 1;
+  max-width: 73.75rem;
+  height: 100%;
+  margin: 0 auto;
+  padding: 0 1.25rem;
+  display: flex;
+  align-items: center;
+  gap: 1.375rem;
+}
+.brand {
+  font-weight: 800;
+  font-size: 1.5rem;
+  letter-spacing: .5px;
+  /* v5.1 vision 复验（"模糊暗斑"）：彻底弃用 background-clip 渐变字——
+     24px/800 在 IAB 渲染下渐变裁剪发糊，改纯实色小字号锐利可读 */
+  color: var(--cyan-b);
+  text-decoration: none;
+  margin-right: 0.25rem;
+  text-shadow: 0 0 10px rgba(var(--cyan-rgb), .22); /* ≤10px/α≤.25 微光轮廓 */
+}
+.brand small {
+  display: block;
+  /* 原 9.5px 提至 10.5px 基准再转 rem：sm 档（×.875）最低 9.19px，
+     保住全站最小字号 ≥9px 可读底线（T3 逐档核查） */
+  font-size: 0.65625rem;
+  font-weight: 600;
+  letter-spacing: 2.5px;
+  color: var(--ink-2);
+  -webkit-text-fill-color: var(--ink-2);
+  margin-top: -0.1875rem;
+}
+
+/* 导航：hover 辉光 + active 青色底光 + 扫描线 */
+.nav { display: flex; gap: 0.375rem; }
+.nav a {
+  position: relative;
+  overflow: hidden;
+  color: var(--ink-2);
+  text-decoration: none;
+  font-size: 0.90625rem;
+  padding: 0.4375rem 0.875rem;
+  border-radius: 0.5625rem;
+  border: 1px solid transparent;
+  transition: color 180ms, border-color 180ms, background 180ms, box-shadow 180ms;
+}
+.nav a:hover {
+  color: var(--cyan-b);
+  border-color: rgba(var(--cyan-rgb), .35);
+  background: rgba(var(--cyan-rgb), .10);
+  box-shadow: 0 0 16px rgba(var(--cyan-rgb), .28);
+}
+.nav a.active {
+  color: var(--active-ink);
+  font-weight: 600;
+  background: linear-gradient(135deg, rgba(var(--cyan-rgb), .28), rgba(var(--indigo-rgb), .30));
+  box-shadow: inset 0 0 16px rgba(var(--cyan-rgb), .16), 0 0 18px rgba(var(--cyan-rgb), .24), 0 0 0 1px rgba(var(--cyan-rgb), .32);
+}
+/* 扫描线：active/hover 时一道亮光横向扫过 */
+.nav a::after {
+  content: "";
+  position: absolute;
+  top: 0; bottom: 0; left: -60%;
+  width: 40%;
+  background: linear-gradient(100deg, transparent, rgba(var(--sheen-rgb), .5), transparent);
+  transform: skewX(-18deg);
+  opacity: 0;
+  pointer-events: none;
+}
+.nav a:hover::after { animation: scanline 900ms ease; }
+@keyframes scanline {
+  0% { left: -60%; opacity: 0; }
+  25% { opacity: 1; }
+  100% { left: 120%; opacity: 0; }
+}
+
+/* 消耗徽标（/api/ops/summary；「总消耗 · 运维」两枚） */
+.badges { margin-left: auto; display: flex; gap: 0.5rem; }
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.71875rem;
+  color: var(--ink-2);
+  padding: 0.25rem 0.6875rem;
+  border-radius: 999px;
+  background: rgba(var(--glass-rgb), .6);
+  border: 1px solid rgba(var(--cyan-rgb), .25);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.badge b {
+  font-family: var(--mono);
+  font-weight: 600;
+  font-size: 0.75rem;
+  color: var(--cyan-b);
+}
+.badge.badge-ops { border-color: rgba(var(--indigo-rgb), .35); }
+.badge.badge-ops b { color: var(--indigo); }
+.badge.loading b { opacity: .35; }
+
+/* 右侧健康状态点 */
+.nav-right {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  font-size: 0.78125rem;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.dot {
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: var(--ink-dim);
+  display: inline-block;
+}
+.dot.ok { background: var(--teal); animation: pulse 2.2s ease-out infinite; }
+.dot.bad { background: var(--rose); }
+@keyframes pulse {
+  0% { box-shadow: 0 0 0 0 rgba(var(--teal-rgb), .4); }
+  70% { box-shadow: 0 0 0 7px rgba(var(--teal-rgb), 0); }
+  100% { box-shadow: 0 0 0 0 rgba(var(--teal-rgb), 0); }
+}
+
+/* 设置齿轮按钮（v7）：topbar 常驻全局入口（定时任务设置浮窗），线框风与
+   zoom seg / 健康点同族；hover 纯辉光零位移（禁 transform / 位置变化）。
+   色系随 --cyan（与 modal 边框光同源）。 */
+.gearbtn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 1.625rem; height: 1.625rem; padding: 0;
+  background: none; border: 1px solid rgba(var(--edge-rgb), .22); border-radius: 0.5rem;
+  color: var(--ink-2); cursor: pointer;
+  transition: color 160ms, border-color 160ms, box-shadow 160ms;
+}
+.gearbtn:hover {
+  color: var(--cyan-b); border-color: rgba(var(--cyan-rgb), .45);
+  box-shadow: 0 0 12px rgba(var(--cyan-rgb), .25);
+}
+.gearbtn svg { display: block; }
+
+/* ===================== 布局 =====================
+   注意：.container 禁加 z-index（会形成层叠上下文把 echarts tooltip
+   困在卡内，永远压不过 sticky topbar 的 z-index:20）；靠 DOM 顺序保证
+   内容绘制在 body::before 网格纹理之上。 */
+.container {
+  position: relative;
+  max-width: 73.75rem;
+  margin: 0 auto;
+  padding: 1.625rem 1.25rem 4rem;
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16.25rem, 1fr));
+  gap: 0.875rem;
+}
+.pagehead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-bottom: 1.125rem;
+  /* v13 Hero 入场：整段一次性 fade-rise（复用 rise keyframes 快版；both
+     填充；reduced-motion 由文件末尾通配停摆压 .01ms 直达终态） */
+  animation: rise 300ms var(--ease-out) both;
+}
+.pagehead h1 {
+  font-size: 1.625rem; /* v13 Hero：与 kb .hero h1 对齐，首屏视觉锤 */
+  margin: 0;
+  font-weight: 700;
+  letter-spacing: .5px;
+}
+.pagehead .sub { color: var(--ink-2); font-size: 0.8125rem; margin-top: 0.25rem; }
+/* v13 Hero 装饰线：h1 下方一条青色渐隐 2px 线（纯 CSS 伪元素零 HTML 改动；
+   装饰几何恒 px 红线） */
+.pagehead h1::after {
+  content: "";
+  display: block;
+  width: min(100%, 220px);
+  height: 2px;
+  margin-top: 0.375rem;
+  border-radius: 1px;
+  background: linear-gradient(90deg, var(--cyan), transparent);
+  opacity: .85;
+}
+/* 主标题渐变文字（青→靛→紫 135deg）；@supports 降级：不支持 background-clip:text
+   的环境不设 transparent，保持 --ink 深色可读（先色后覆盖策略） */
+.pagehead h1, .hero h1 {
+  background: linear-gradient(135deg, var(--cyan), var(--indigo) 55%, var(--violet));
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+@supports ((-webkit-background-clip: text) or (background-clip: text)) {
+  /* v13 渐变字辉光加强：仅 @supports 分支内（降级实色字不发光）；透明字 +
+     模糊 text-shadow 透出青色光晕，pagehead 专属（hero 已有 colbtns 装饰） */
+  .pagehead h1, .hero h1 { color: transparent; }
+  .pagehead h1 { text-shadow: 0 0 18px rgba(var(--cyan-rgb), .25); }
+}
+
+/* ===================== 玻璃卡 + HUD 四角角线（v4 深色） =====================
+   渐变描边（上亮下暗）用双 background 层实现：padding-box 层=卡底填充、
+   border-box 层=描边渐变（border 置 transparent 让渐变透出）；有 border-radius
+   时 border-image 不可用（直角裁切），双 background 是圆角渐变描边的唯一方案。
+   v3 的 clip-path 切角废弃（含悬浮层的容器禁 clip-path，lessons #177），
+   装饰改四角 HUD 角线（::before 左上 L + 顶部高光、::after 右下 L）。 */
+.card {
+  position: relative;
+  border: 1px solid transparent;
+  background:
+    linear-gradient(var(--card-bg), var(--card-bg)) padding-box,
+    var(--frame-grad) border-box;
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  border-radius: var(--radius);
+  /* inset 高光=玻璃上缘反光 + 深色投影 + 常驻青色环境辉光 */
+  box-shadow:
+    inset 0 1px 0 rgba(var(--sheen-rgb), .05),
+    var(--shadow),
+    0 0 32px rgba(var(--cyan-rgb), .07);
+  padding: 1rem 1.125rem;
+  transition: box-shadow 200ms ease;
+}
+/* 左上 L 形青色角线 + 顶部渐变高光线（多层背景零额外元素；hover 全亮） */
+.card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(90deg, rgba(var(--cyan-rgb), .65), transparent) top left / var(--notch) 1px,
+    linear-gradient(180deg, rgba(var(--cyan-rgb), .65), transparent) top left / 1px var(--notch),
+    linear-gradient(90deg, transparent, rgba(var(--cyan-b-rgb), .35) 50%, transparent) top / 100% 1px;
+  background-repeat: no-repeat;
+  opacity: .55;
+  transition: opacity 200ms ease;
+  pointer-events: none;
+}
+/* 右下 L 形青色角线（与左上呼应成对角构图） */
+.card::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: var(--notch);
+  height: var(--notch);
+  background:
+    linear-gradient(270deg, rgba(var(--cyan-rgb), .65), transparent) bottom right / var(--notch) 1px,
+    linear-gradient(0deg, rgba(var(--cyan-rgb), .65), transparent) bottom right / 1px var(--notch);
+  background-repeat: no-repeat;
+  opacity: .55;
+  transition: opacity 200ms ease;
+  pointer-events: none;
+}
+/* 悬停零位移（用户红线：文字与卡片不动）：边框亮化（0 0 0 1px 青，叠在渐变
+   描边外圈）+ 外发光 32px→48px 增强 + 角线全亮，全部合成友好属性 */
+.card:hover {
+  box-shadow:
+    inset 0 1px 0 rgba(var(--sheen-rgb), .09),
+    var(--shadow-hover),
+    0 0 0 1px rgba(var(--cyan-rgb), .30),
+    0 0 48px rgba(var(--cyan-rgb), .20);
+}
+.card:hover::before, .card:hover::after { opacity: 1; }
+/* 入场动画仅限静态首屏卡（HTML 显式标注 .enter）：动态插入的卡直接终态
+   opacity:1（动画随 innerHTML 重渲染反复排队 → 终态低透明度的历史教训）。 */
+.card.enter { animation: rise 480ms var(--ease-out) both; }
+.card.enter:nth-child(1) { animation-delay: 0ms; }
+.card.enter:nth-child(2) { animation-delay: 60ms; }
+.card.enter:nth-child(3) { animation-delay: 120ms; }
+.card.enter:nth-child(4) { animation-delay: 180ms; }
+.card.enter:nth-child(5) { animation-delay: 240ms; }
+.card.enter:nth-child(6) { animation-delay: 300ms; }
+.card.enter:nth-child(7) { animation-delay: 360ms; }
+.card.enter:nth-child(8) { animation-delay: 420ms; }
+.card.enter:nth-child(n+9) { animation-delay: 480ms; }
+@keyframes rise {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* v5 标题层级：h2/h3 加 --ink-hi（既有）+ 左侧 3px 渐变竖条（静态装饰，
+   padding-left 给竖条让位）；正文 --ink 不动，h1 渐变保持 */
+.card h2, .card h3 {
+  position: relative;
+  margin: 0 0 0.625rem;
+  font-size: 0.96875rem;
+  font-weight: 600;
+  color: var(--ink-hi);
+  padding-left: 0.625rem;
+}
+.card h2::before, .card h3::before {
+  content: "";
+  position: absolute;
+  left: 0; top: 3px; bottom: 3px;
+  width: 3px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--cyan), var(--indigo));
+  box-shadow: 0 0 8px rgba(var(--cyan-rgb), .35);
+}
+.card .sub { color: var(--ink-2); font-size: 0.78125rem; margin: 0.25rem 0 0.75rem; }
+
+/* 数字卡（count-up 目标容器；等宽数字 + 青色微光） */
+/* 顶部 3px 区分条：第 n 张卡循环 --chart-n。.card 的渐变描边是 background 层，
+   stat 卡须整体重申三层 background（accent 条 + 填充 + 描边渐变）逐层带
+   origin/clip，否则任一分量简写会整层覆盖另一层 */
+.card.stat {
+  background:
+    linear-gradient(90deg, rgba(var(--stat-accent-rgb, var(--chart-1-rgb)), .55), transparent 78%) 0 0 / 100% 3px padding-box no-repeat,
+    linear-gradient(var(--card-bg), var(--card-bg)) padding-box,
+    var(--frame-grad) border-box;
+}
+.card.stat:nth-child(6n+2) { --stat-accent-rgb: var(--chart-2-rgb); }
+.card.stat:nth-child(6n+3) { --stat-accent-rgb: var(--chart-3-rgb); }
+.card.stat:nth-child(6n+4) { --stat-accent-rgb: var(--chart-4-rgb); }
+.card.stat:nth-child(6n+5) { --stat-accent-rgb: var(--chart-5-rgb); }
+.card.stat:nth-child(6n+6) { --stat-accent-rgb: var(--chart-6-rgb); }
+.stat .lbl { color: var(--ink-2); font-size: 0.78125rem; letter-spacing: .3px; }
+.stat .val {
+  font-family: var(--mono);
+  font-size: 1.375rem;
+  font-weight: 700;
+  margin-top: 0.375rem;
+  font-variant-numeric: tabular-nums;
+  /* v5 恢复渐变彩字（用户反馈"数字无色"）；先实色后覆盖（brand 事故同型
+     防线）：不支持 background-clip:text 的环境降级 var(--cyan) 实色可读 */
+  color: var(--cyan);
+  background: var(--accent-grad);
+  -webkit-background-clip: text;
+  background-clip: text;
+  /* 类型分色仍由契约 .v-* 类在 kv 行负责；val 本体统一青→靛渐变 */
+  /* v5.1 vision 复验（"胶囊叠影"）：18px/.30 大辉光叠渐变字糊成胶囊 →
+     压至 6px/α.15（≤6px 且 α≤.18 红线内），渐变彩字保留 */
+  text-shadow: 0 0 6px rgba(var(--cyan-rgb), .15);
+}
+@supports ((-webkit-background-clip: text) or (background-clip: text)) {
+  .stat .val { color: transparent; }
+}
+.stat .extra { color: var(--ink-dim); font-size: 0.75rem; margin-top: 0.25rem; }
+
+/* ===================== stat 卡 sparkline（v13 T4） =====================
+   纯静态 SVG 终态直渲染（零动画零 rAF——IAB 节流态可见性优先，countUp
+   前科）；高度恒 px（viewBox 高 28 契约，同图表容器高度红线）。颜色按
+   卡序循环 --chart-1..6：nth-child 序与 .card.stat 顶部区分条同款（免 JS
+   传色号，七主题令牌自动适配）；polyline 用 non-scaling-stroke 防
+   preserveAspectRatio=none 拉伸描边变形；线底同色 12% polygon 补 area 感。
+   HTML 由 app.js statCard/costCard 的 sparkHTML 产出（序列 <2 或全 0 不渲染）。 */
+.spark { height: 28px; margin-top: .5rem; opacity: .8; }
+.spark svg { display: block; width: 100%; height: 100%; }
+.spark polygon { fill: rgba(var(--chart-1-rgb), .12); }
+.spark polyline {
+  fill: none;
+  stroke: rgba(var(--chart-1-rgb), .9);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+.card.stat:nth-child(6n+2) .spark polygon { fill: rgba(var(--chart-2-rgb), .12); }
+.card.stat:nth-child(6n+2) .spark polyline { stroke: rgba(var(--chart-2-rgb), .9); }
+.card.stat:nth-child(6n+3) .spark polygon { fill: rgba(var(--chart-3-rgb), .12); }
+.card.stat:nth-child(6n+3) .spark polyline { stroke: rgba(var(--chart-3-rgb), .9); }
+.card.stat:nth-child(6n+4) .spark polygon { fill: rgba(var(--chart-4-rgb), .12); }
+.card.stat:nth-child(6n+4) .spark polyline { stroke: rgba(var(--chart-4-rgb), .9); }
+.card.stat:nth-child(6n+5) .spark polygon { fill: rgba(var(--chart-5-rgb), .12); }
+.card.stat:nth-child(6n+5) .spark polyline { stroke: rgba(var(--chart-5-rgb), .9); }
+.card.stat:nth-child(6n+6) .spark polygon { fill: rgba(var(--chart-6-rgb), .12); }
+.card.stat:nth-child(6n+6) .spark polyline { stroke: rgba(var(--chart-6-rgb), .9); }
+
+/* ===================== 表格 ===================== */
+table { width: 100%; border-collapse: collapse; font-size: 0.84375rem; }
+th, td {
+  text-align: left;
+  padding: 0.8125rem 0.875rem; /* v4.3 行距放宽；v4.4 左右 12→14px 列距再松一档 */
+  border-bottom: 1px solid var(--edge-line);
+  vertical-align: top;
+}
+/* 表头禁折行（2026-09-19）：窄列 CJK 表头逐字竖排治理，对齐 modal 表先例；
+   td 不加——长内容单元格仍需自然换行 */
+th { white-space: nowrap; }
+th { padding: 0.625rem 0.875rem; }
+th {
+  color: var(--ink-mute);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+}
+tbody tr { transition: background 160ms, box-shadow 160ms; }
+/* 交替行底色（v4.4 长表扫读辅助；必须排在 :hover 之前——同级同特异性时
+   后者胜，保证 hover 青色底光仍能覆盖偶数行）。T1a 起 :not(.sess-group)
+   排除组头行并同步提档 hover 选择器特异性（斑马 (0,2,2) 压过裸 hover，
+   hover 需同级后写才能胜出——组头有自己的 hover 规则不参与此竞争） */
+tbody tr:not(.sess-group):nth-child(even) { background: var(--zebra); }
+/* 行 hover：青色底光 + 左缘 2px 内发光条 + 18px 外辉（v5 发光增强）+ 主文本提亮（全部零位移属性） */
+tbody tr:not(.sess-group):hover { background: var(--row-hover); box-shadow: inset 2px 0 0 rgba(var(--cyan-rgb), .5), 0 0 18px rgba(var(--cyan-rgb), .10); }
+tbody tr:not(.sess-group):hover td { color: var(--ink-hi); }
+/* 可点击行（v4.4 review 统计 session 行开异常详情，data-sid 由 app.js 注入） */
+tbody tr[data-sid] { cursor: pointer; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* 数值单元格 mono（v4.4 数字排版：右对齐数字列全站统一等宽字符；th.num
+   是中文表头不套 mono） */
+td.num { font-family: var(--mono); }
+/* 警示数值（v4.4 约定类）：错误数/错误率/超限输入 >0 时由 app.js 拼入；
+   琥珀与 .sid.c-warn 同色；0 值/常规值不套用 */
+.warnv { color: var(--warn-hi); font-weight: 600; }
+.sid { color: var(--ink-2); font-size: 0.71875rem; word-break: break-all; }
+/* 小字语义分色覆盖类（v4 契约：token 数按数据类型着色） */
+.sid.c-in { color: var(--cyan-b); }
+.sid.c-cache { color: var(--cache-hi); }
+.sid.c-out { color: var(--out-hi); }
+.sid.c-warn { color: var(--warn-hi); }
+/* .sid.mline：长模型名单行省略号（echarts 图例接管模型切换后仅列表列使用；
+   session id 等可断词串仍用裸 .sid 多行换行） */
+.sid.mline { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; word-break: normal; }
+td.mono, .mono { font-family: var(--mono); font-size: 0.78125rem; }
+
+/* ===================== 徽标 pill ===================== */
+.pill {
+  display: inline-block;
+  border-radius: 999px;
+  padding: 0.125rem 0.625rem;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  margin: 0.0625rem 0.25rem 0.0625rem 0;
+  white-space: nowrap;
+  border: 1px solid;
+  cursor: default;
+}
+.pill.click { cursor: pointer; transition: box-shadow 160ms, border-color 160ms; }
+.pill.click:hover {
+  box-shadow: 0 0 14px rgba(var(--rose-rgb), .40), 0 0 0 1px rgba(var(--rose-rgb), .25);
+  border-color: rgba(var(--rose-rgb), .60);
+}
+/* 深底玻璃化：半透明同色底 + 提亮同色文字 + 同色 1px 边框 */
+.pill.red    { background: rgba(var(--rose-rgb), .14); color: var(--rose-hi); border-color: rgba(var(--rose-rgb), .38); }
+.pill.orange { background: rgba(var(--amber-rgb), .13); color: var(--warn-hi); border-color: rgba(var(--amber-rgb), .38); }
+.pill.gray   { background: rgba(var(--slate-deep-rgb), .16); color: rgb(var(--slate-rgb)); border-color: rgba(var(--slate-rgb), .32); }
+.pill.green  { background: rgba(var(--teal-rgb), .13); color: var(--teal-hi); border-color: rgba(var(--teal-rgb), .38); }
+.pill.cyan   { background: rgba(var(--cyan-rgb), .12); color: var(--cyan-b); border-color: rgba(var(--cyan-rgb), .38); }
+/* 疑似重复计费标注（虚化样式；类名 .phantom 对应数据值不改）：缓存双计
+   伪峰——虚线边+降不透明度，与实异常区分 */
+.pill.phantom {
+  background: rgba(var(--violet-rgb), .10);
+  color: var(--ink-dim);
+  border-color: rgba(var(--violet-rgb), .42);
+  border-style: dashed;
+  opacity: .78;
+}
+
+/* 徽标行容器：flex-wrap + 间距，多徽标换行成排不挤压破碎（vision P2） */
+.pillrow { display: inline-flex; flex-wrap: wrap; gap: 0.25rem; max-width: 18.75rem; }
+.pillrow .pill { margin: 0; white-space: normal; overflow-wrap: anywhere; }
+
+/* ===================== 输入控件 ===================== */
+input, select, textarea {
+  font-family: inherit;
+  font-size: 0.875rem;
+  color: var(--ink);
+  background: rgba(var(--glass-deep-rgb), .6);
+  border: 1px solid rgba(var(--edge-rgb), .22);
+  border-radius: 0.5625rem;
+  padding: 0.5rem 0.75rem;
+  outline: none;
+  transition: border-color 180ms, box-shadow 180ms, background 180ms;
+}
+/* v5 交互态补齐：hover 边框先微提亮（focus 态在其上再加强） */
+input:hover, select:hover, textarea:hover { border-color: rgba(var(--sky-rgb), .38); }
+/* focus：青色发光边框（3px 光环），深底加浓 */
+input:focus, select:focus, textarea:focus {
+  border-color: rgba(var(--cyan-rgb), .60);
+  box-shadow: 0 0 0 3px rgba(var(--cyan-rgb), .15);
+  background: rgba(var(--glass-deep-rgb), .85);
+}
+input::placeholder, textarea::placeholder { color: var(--placeholder); }
+textarea { resize: vertical; }
+
+/* ===================== 按钮：亮青渐变 + hover 辉光 + 扫描线 ===================== */
+.btn {
+  position: relative;
+  overflow: hidden;
+  font-family: inherit;
+  font-size: 0.84375rem;
+  font-weight: 700;
+  color: var(--btn-ink);   /* 深字压亮青渐变（白字对比不足 2:1，对比度优先） */
+  border: none;
+  border-radius: 0.5625rem;
+  padding: 0.5rem 1.125rem;
+  cursor: pointer;
+  background: var(--btn-grad);
+  transition: background-position 220ms ease, transform 120ms ease, box-shadow 180ms ease;
+}
+/* hover：内渐变亮化（background-position 平移）+ 外发光（零位移） */
+.btn:hover {
+  background-position: 92% 0%;
+  box-shadow: 0 4px 22px rgba(var(--cyan-rgb), .45), 0 0 0 1px rgba(var(--cyan-rgb), .35), 0 0 32px rgba(var(--cyan-rgb), .25);
+}
+.btn:active { transform: scale(.97); }
+.btn::after {
+  content: "";
+  position: absolute;
+  top: 0; bottom: 0; left: -60%;
+  width: 40%;
+  background: linear-gradient(100deg, transparent, rgba(var(--sheen-rgb), .5), transparent);
+  transform: skewX(-18deg);
+  opacity: 0;
+  pointer-events: none;
+}
+.btn:hover::after { animation: scanline 800ms ease; }
+/* 玻璃次级按钮：半透明青底 + 青边框（整体重申 background 简写以覆盖主按钮渐变） */
+.btn.ghost {
+  background: rgba(var(--cyan-rgb), .10);
+  border: 1px solid rgba(var(--cyan-rgb), .32);
+  color: var(--cyan-b);
+  font-weight: 500;
+}
+.btn.ghost:hover {
+  color: var(--cyan-hi);
+  border-color: rgba(var(--cyan-rgb), .55);
+  background: rgba(var(--cyan-rgb), .18);
+  box-shadow: 0 0 18px rgba(var(--cyan-rgb), .25);
+}
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+/* 小号（分页条/收起按钮等次级操作） */
+.btn.sm { padding: 0.25rem 0.75rem; font-size: 0.78125rem; font-weight: 500; border-radius: 0.5rem; }
+
+/* ===================== 搜索框组 ===================== */
+.searchbar { display: flex; gap: 0.625rem; }
+.searchwrap { position: relative; flex: 1; }
+.searchwrap svg {
+  position: absolute; left: 12px; top: 50%;
+  transform: translateY(-50%);
+  width: 16px; height: 16px;
+  color: var(--ink-dim);
+  transition: color 180ms;
+  pointer-events: none;
+}
+.searchwrap input { width: 100%; padding-left: 36px; }
+.searchwrap:focus-within svg { color: var(--cyan); }
+
+/* ===================== kb 排序条（v12 T2） =====================
+   lessons=日期/频次两键、knowledge=入库时间单键（app.js 按栏填充，review
+   隐藏）。方向指示复用 sessions th[data-sort] 的 border 三角思路：右侧指示
+   位常驻预留（未激活零箭头但占位，方向切换零位移）；hover 纯辉光零位移
+   （v5 纪律）。 */
+.kb-sortbar { display: flex; align-items: center; justify-content: center; gap: 0.5rem; margin-top: 0.875rem; }
+.kb-sort-label { font-size: 0.75rem; color: var(--ink-mute); }
+.kb-sort {
+  position: relative;
+  background: none;
+  border: 1px solid rgba(var(--edge-rgb), .22);
+  border-radius: 0.5rem;
+  color: var(--ink-2);
+  font-family: inherit; font-size: 0.78125rem;
+  padding: 0.3125rem 1.25rem 0.3125rem 0.75rem; /* 右侧常驻让位指示位 */
+  cursor: pointer; user-select: none;
+  transition: color 160ms, border-color 160ms, box-shadow 160ms;
+}
+.kb-sort:hover { color: var(--ink-hi); border-color: rgba(var(--cyan-rgb), .35); box-shadow: 0 0 10px rgba(var(--cyan-rgb), .18); }
+.kb-sort.active { color: var(--cyan); border-color: rgba(var(--cyan-rgb), .45); }
+.kb-sort-arrow {
+  position: absolute; right: 6px; top: 50%;
+  width: 0; height: 0;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+}
+.kb-sort.sort-asc .kb-sort-arrow { border-bottom: 5px solid var(--cyan); margin-top: -8px; }
+.kb-sort.sort-desc .kb-sort-arrow { border-top: 5px solid var(--cyan); margin-top: 3px; }
+
+/* ===================== 知识入库通道（T3） =====================
+   know-add=排序条尾的新增知识入口（仅知识方案栏渲染，app.js 注入）；
+   hover 纯辉光零位移（v5 纪律）；知识候选 pill 用辅靛蓝，与 lesson 候选
+   的青色系区分。表单复用 .cand-form 布局，此处只补错误行/提示行/正文域。 */
+.kb-know-add {
+  background: rgba(var(--cyan-rgb), .10);
+  border: 1px solid rgba(var(--cyan-rgb), .38);
+  border-radius: 0.5rem;
+  color: var(--cyan-b);
+  font-family: inherit; font-size: 0.78125rem; font-weight: 500;
+  padding: 0.3125rem 0.875rem;
+  margin-left: 0.75rem;
+  cursor: pointer; user-select: none;
+  transition: color 160ms, border-color 160ms, box-shadow 160ms, background 160ms;
+}
+.kb-know-add:hover {
+  color: var(--cyan-hi);
+  border-color: rgba(var(--cyan-rgb), .60);
+  background: rgba(var(--cyan-rgb), .18);
+  box-shadow: 0 0 14px rgba(var(--cyan-rgb), .25);
+}
+.pill.know {
+  background: rgba(var(--indigo-rgb), .14);
+  color: var(--indigo);
+  border-color: rgba(var(--indigo-rgb), .40);
+}
+.kf-err { color: var(--rose-hi); font-size: 0.78125rem; margin-top: 0.5rem; white-space: pre-wrap; }
+.kf-note { font-size: 0.75rem; margin-top: 0.25rem; }
+/* v14 F3 弹窗一屏化：9.375→6rem（textarea rows 12→7 在 app.js 同步） */
+.know-form .kf-body { min-height: 6rem; line-height: 1.6; }
+
+/* ===================== 状态/杂项 ===================== */
+.hidden { display: none; } /* JS 状态切换（如 kb 首次检索后收起空态区） */
+.status { color: var(--ink-dim); font-size: 0.84375rem; margin: 0 0 0.875rem; min-height: 1.125rem; }
+.muted { color: var(--ink-dim); }
+.num { font-variant-numeric: tabular-nums; }
+mark {
+  background: linear-gradient(120deg, rgba(var(--cyan-rgb), .30), rgba(var(--indigo-rgb), .28));
+  color: var(--ink-hi);
+  border-radius: 0.1875rem;
+  padding: 0 0.125rem;
+}
+.fade-in { animation: fadein 200ms ease both; }
+@keyframes fadein {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* ===================== 骨架屏 shimmer（深色） ===================== */
+.skeleton {
+  border-radius: 0.5rem;
+  background: rgba(var(--slate-rgb), .08);
+  background-image: linear-gradient(100deg, transparent 30%, rgba(var(--cyan-b-rgb), .12) 50%, transparent 70%);
+  background-size: 220% 100%;
+  animation: shimmer 1.4s linear infinite;
+  min-height: 0.875rem;
+}
+@keyframes shimmer {
+  from { background-position: 130% 0; }
+  to { background-position: -90% 0; }
+}
+
+/* ===================== 空态 ===================== */
+.empty { text-align: center; padding: 2.875rem 1.25rem; color: var(--ink-2); }
+.empty svg { width: 4rem; height: 4rem; opacity: .7; }
+.empty p { margin: 0.875rem 0 0; font-size: 0.875rem; line-height: 1.7; }
+
+/* ===================== tab 组（检索/视图切换） ===================== */
+.tabs, .seg {
+  display: inline-flex;
+  border: 1px solid rgba(var(--edge-rgb), .18);
+  border-radius: 0.625rem;
+  overflow: hidden;
+  background: rgba(var(--glass-rgb), .55);
+}
+.tabs button, .seg button {
+  font-family: inherit;
+  font-size: 0.84375rem;
+  color: var(--ink-2);
+  background: transparent;
+  border: none;
+  padding: 0.5rem 1.25rem;
+  cursor: pointer;
+  transition: color 160ms, background 160ms, box-shadow 160ms;
+}
+.tabs button + button, .seg button + button { border-left: 1px solid rgba(var(--edge-rgb), .14); }
+/* v5：hover 除提字外加青色底光（纯色变化不够可察） */
+.tabs button:hover, .seg button:hover { color: var(--cyan-b); background: rgba(var(--cyan-rgb), .10); }
+/* 选中态：青色底光（半透明渐变 + inset 光晕）+ 文字亮白 + 外辉光 */
+.tabs button.active, .seg button.active {
+  color: var(--active-ink);
+  background: linear-gradient(135deg, rgba(var(--cyan-rgb), .24), rgba(var(--indigo-rgb), .26));
+  box-shadow: inset 0 0 18px rgba(var(--cyan-rgb), .18), 0 0 14px rgba(var(--cyan-rgb), .20);
+  font-weight: 600;
+}
+
+/* ===================== kb 页专属（v3 三分栏） ===================== */
+.hero { max-width: 56.25rem; margin: 1.375rem auto 1.25rem; text-align: center; }
+.hero h1 { font-size: 1.625rem; margin: 0 0 0.375rem; font-weight: 700; }
+.hero p { color: var(--ink-2); font-size: 0.84375rem; margin: 0 0 1.125rem; }
+
+.body, details pre {
+  margin: 0.625rem 0 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font: 0.78125rem/1.7 var(--mono);
+  background: rgba(var(--glass-well-rgb), .55);
+  padding: 0.625rem 0.75rem;
+  border-radius: 0.5625rem;
+  border: 1px solid rgba(var(--edge-rgb), .12);
+  color: var(--ink-2);
+}
+details { margin-top: 0.625rem; }
+summary { cursor: pointer; color: var(--cyan); font-size: 0.8125rem; user-select: none; }
+summary:hover { color: var(--cyan-b); text-shadow: 0 0 12px rgba(var(--cyan-rgb), .45); }
+/* stale 建议命中明细（/review suggest-item 折叠证据，2026-11-18）：逐行
+   ellipsis 截断（CSS ellipsis 不变量），完整文本走 title 悬浮提示。 */
+.sug-hits { margin-top: 4px; }
+.sug-hit {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-size: 0.8125rem; color: var(--ink-2); padding: 1px 0;
+}
+
+/* —— 三分栏大按钮（卡片式：icon+栏名+副注+条数徽标；选中=主青描边+辉光+顶部彩条） —— */
+.colbtns { display: flex; gap: 0.75rem; justify-content: center; flex-wrap: wrap; margin: 0 0 1rem; }
+.colbtn {
+  position: relative;
+  flex: 1 1 0; min-width: 11.25rem; max-width: 16.5rem;
+  display: flex; flex-direction: column; align-items: flex-start; gap: 0.1875rem;
+  font-family: inherit; text-align: left; cursor: pointer;
+  color: var(--ink);
+  border: 1px solid transparent;
+  background:
+    linear-gradient(var(--card-bg), var(--card-bg)) padding-box,
+    var(--frame-grad-col) border-box;
+  /* v5.1：radius 18 毛玻璃圆角；未选中基态边框主档 α≥.30（背景亮带穿过
+     仍可辨），底色随 --card-bg(.82) 加深一档不透星云 */
+  border-radius: 1.125rem;
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  padding: 0.75rem 0.875rem 0.6875rem;
+  box-shadow: inset 0 1px 0 rgba(var(--sheen-rgb), .05), var(--shadow);
+  transition: box-shadow 180ms;
+  overflow: hidden;
+}
+/* 选中态顶部彩条（青→靛渐变；未选中透明度 0 不占渲染层） */
+.colbtn::before {
+  content: "";
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  height: 3px;
+  background: linear-gradient(90deg, var(--cyan), var(--indigo));
+  opacity: 0;
+  transition: opacity 180ms;
+}
+/* 悬停零位移（P1 红线）：描边亮化（0 0 0 1px 叠加，border 恒透明让渐变透出）
+   + 主青辉光（v5 未选中态提亮：边环 .28→.45 + 双层外辉） */
+.colbtn:hover {
+  box-shadow: inset 0 1px 0 rgba(var(--sheen-rgb), .08),
+    0 0 0 1px rgba(var(--cyan-rgb), .45), 0 6px 26px rgba(var(--cyan-rgb), .22), 0 0 34px rgba(var(--cyan-rgb), .10);
+}
+.colbtn.active {
+  box-shadow: inset 0 1px 0 rgba(var(--sheen-rgb), .08),
+    0 0 0 1px rgba(var(--cyan-rgb), .42), 0 6px 28px rgba(var(--cyan-rgb), .28), 0 0 32px rgba(var(--cyan-rgb), .14);
+}
+.colbtn.active:hover {
+  box-shadow: inset 0 1px 0 rgba(var(--sheen-rgb), .10),
+    0 0 0 1px rgba(var(--cyan-rgb), .58), 0 6px 30px rgba(var(--cyan-rgb), .32), 0 0 40px rgba(var(--cyan-rgb), .18);
+}
+.colbtn.active::before { opacity: 1; }
+.colrow { display: flex; align-items: center; justify-content: space-between; width: 100%; }
+.colicon { width: 1.3125rem; height: 1.3125rem; color: var(--cyan); flex: 0 0 auto; }
+.colbtn.active .colicon { filter: drop-shadow(0 0 5px rgba(var(--cyan-rgb), .55)); }
+/* v13 图标描画（T5）：三栏 feather 图标 stroke 路径入场描画一次——
+   index.html 图标内 path/polyline/line 均带 pathLength="100" 归一化路径
+   长，此处 dasharray/offset 统一 100 语义；三栏按钮 120ms 级差错相；
+   reduced-motion 由文件末尾通配停摆（duration 压 .01ms）+ forwards 填充
+   直达描完终态，图标不缺失 */
+.colbtn svg * {
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: draw 900ms var(--ease-out) forwards;
+}
+.colbtns .colbtn:nth-child(1) svg * { animation-delay: 0ms; }
+.colbtns .colbtn:nth-child(2) svg * { animation-delay: 120ms; }
+.colbtns .colbtn:nth-child(3) svg * { animation-delay: 240ms; }
+@keyframes draw { to { stroke-dashoffset: 0; } }
+.colcount {
+  font-size: 0.75rem;
+  font-family: var(--mono);
+  color: var(--cyan-b);
+  background: rgba(var(--cyan-rgb), .12);
+  border: 1px solid rgba(var(--cyan-rgb), .32);
+  border-radius: 999px;
+  padding: 0.0625rem 0.5625rem;
+  min-width: 2.25rem;
+  text-align: center;
+}
+.colname { font-size: 0.9375rem; font-weight: 700; margin-top: 0.3125rem; color: var(--ink-hi); }
+.colsub { font-size: 0.71875rem; color: var(--ink-2); line-height: 1.5; }
+
+/* —— 数据块（每条一卡：头部点击展开，展开态右上「收起」；手风琴同栏单开） —— */
+.kb-item {
+  background: rgba(var(--glass-panel-rgb), .60);
+  border: 1px solid var(--card-border);
+  border-radius: 0.6875rem;
+  margin-top: 0.625rem;
+  box-shadow: inset 0 1px 0 rgba(var(--sheen-rgb), .05); /* v5 内缘高光 */
+  transition: border-color 160ms, box-shadow 160ms;
+}
+/* v5 hover 发光增强：边框 ≥.55（token）+ 28px 外辉叠 56px 漫射 + inset 微光，零位移 */
+.kb-item:hover {
+  border-color: var(--card-border-hover);
+  box-shadow: inset 0 1px 0 rgba(var(--sheen-rgb), .07),
+    0 0 28px rgba(var(--cyan-rgb), .20), 0 0 56px rgba(var(--cyan-rgb), .10);
+}
+.kb-item.open { border-color: rgba(var(--cyan-rgb), .5); box-shadow: 0 0 16px rgba(var(--cyan-rgb), .16), 0 0 32px rgba(var(--cyan-rgb), .08); }
+.kb-item-head {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  flex-wrap: wrap;
+  padding: 0.875rem 0.8125rem 0.9375rem; /* v4.3 条目行距放宽（原 11px） */
+  cursor: pointer;
+  user-select: none;
+}
+.kb-item-main { flex: 1 1 13.75rem; min-width: 0; }
+.kb-item-title {
+  font-size: 0.875rem;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-item-sub {
+  font-size: 0.78125rem;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 0.25rem;
+}
+/* v5.1 vision 复验：各行竖线随文字长度浮动 30-40px → 改固定宽列
+   flex-basis 190px（margin-left:auto 右贴），各行 border-left 纵向对齐成
+   整齐小列、列内左对齐；窄屏 wrap 成第二行仍带分隔线，<780px 仍隐藏 */
+.kb-item-meta {
+  font-size: 0.75rem; color: var(--ink-dim); font-family: var(--mono);
+  flex: 0 0 11.875rem;
+  margin-left: auto;
+  text-align: left;
+  padding-left: 0.75rem;
+  border-left: 1px solid rgba(var(--sky-rgb), .18);
+}
+.kb-item-body {
+  display: none;
+  padding: 0.25rem 0.8125rem 0.8125rem;
+  border-top: 1px dashed rgba(var(--edge-rgb), .14);
+}
+.kb-item.open .kb-item-body { display: block; }
+/* kb 详情行键列归位（2026-09-19）：kb 的 kv 行只有 .k+值两元素（无色点 dot），
+   .k 按自动放置落进 8px 色点列被逐字竖排（"摘要/别名"一字一行）——显式归位
+   第 2 列（键列）；pillrow 同理归位 1fr 值列并放开 18.75rem 上限，长别名铺满
+   列宽换行，pill 断词防单串溢出边框 */
+.kb-item-body .kv .k { grid-column: 2; }
+.kb-item-body .kv .pillrow { grid-column: 3 / -1; max-width: 100%; }
+.kb-item-body .kv pre.v { grid-column: 2 / -1; }
+.kb-collapse { display: none; flex: 0 0 auto; }
+.kb-item.open .kb-collapse { display: inline-block; }
+/* v14 F2：候选 head「忽略」小按钮（lesson 候选专属）：hover 零位移（色/边/
+   辉光渐变）；窄屏随 flex-wrap 落次行 */
+.cand-mini-btn {
+  flex: 0 0 auto;
+  font-family: inherit;
+  font-size: 0.71875rem;
+  color: var(--ink-2);
+  background: transparent;
+  border: 1px solid rgba(var(--edge-rgb), .35);
+  border-radius: 0.375rem;
+  padding: 0.125rem 0.5rem;
+  cursor: pointer;
+  transition: color 160ms, border-color 160ms, box-shadow 160ms;
+}
+.cand-mini-btn:hover {
+  color: var(--rose);
+  border-color: rgba(var(--rose-rgb), .45);
+  box-shadow: 0 0 10px rgba(var(--rose-rgb), .22);
+}
+.cand-mini-btn:disabled { opacity: .55; cursor: default; box-shadow: none; }
+
+/* ===================== /kb 已忽略列表卡（T3，2026-09-20） =====================
+   #ignoredlist 折叠卡展开体内的条目行（makeIgnoredRow 产出）：签名+元信息
+   左、取消忽略右；行间虚线分隔（与 kb-item-body 顶边框同族），宽间距对齐
+   kb-item-head 的 v4.3 放宽节奏；行本身无 hover 特效（非可点实体，hover 零
+   位移纪律天然满足）。 */
+.ignored-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.5625rem 0.25rem;
+  border-bottom: 1px dashed rgba(var(--edge-rgb), .12);
+}
+.ignored-row:last-child { border-bottom: none; }
+.ignored-row-main { flex: 1 1 12.5rem; min-width: 0; }
+.ignored-sig {
+  font-size: 0.78125rem;
+  color: var(--ink-2);
+  word-break: break-all;
+}
+
+/* ===================== /kb 正文 Markdown 渲染（.md-body，2026-09-19） =====================
+   app.js ZB.md 产出（输入前置 esc → marked.parse），kv(md=true) 值容器与
+   knowledge 全文容器换型为 div.v.md-body。样式全走 :root 令牌——七套主题
+   块全量覆盖即自动适配（禁字面量色值）；rem 尺寸与 1px 边框属 px 红线
+   允许项（blockquote 2px 左缘为设计规格）。 */
+/* 本体加边框（2026-09-20 反馈：无边框时正文区与周围键值行混在一起看不出
+   起止）；v14 反馈再提档：中性 edge 边框不够醒目 → 琥珀警示令牌 .55 透明
+   + 2px 粗描边（px 豁免同 blockquote 2px 左缘=设计规格）+ 外辉光 .18——
+   复用现有令牌七主题自适应（暗三套亮琥珀辉光、亮三套深橙，零新增令牌）；
+   首/末子元素 margin 已归零（下方规则），padding 不会与内部 spacing 叠加 */
+.md-body {
+  font-family: var(--font);
+  font-size: 0.8125rem;
+  line-height: 1.6;
+  color: var(--ink);
+  overflow-wrap: break-word;
+  border: 2px solid rgba(var(--amber-rgb), .55);
+  box-shadow: 0 0 14px rgba(var(--amber-rgb), .18);
+  border-radius: var(--radius);
+  padding: 0.75rem 0.9rem;
+}
+.md-body h1, .md-body h2, .md-body h3, .md-body h4 {
+  color: var(--ink-hi); font-weight: 600; margin: 0.75rem 0 0.375rem; line-height: 1.3;
+}
+.md-body h1 { font-size: 1.125rem; }
+.md-body h2 { font-size: 1.0625rem; }
+.md-body h3 { font-size: 0.9375rem; }
+.md-body h4 { font-size: 0.875rem; }
+.md-body p { color: var(--ink-2); margin: 0.375rem 0; }
+.md-body ul, .md-body ol { margin: 0.375rem 0; padding-left: 1.375rem; }
+.md-body ul { list-style: disc; }
+.md-body ol { list-style: decimal; }
+.md-body li { margin: 0.125rem 0; color: var(--ink-2); }
+.md-body li::marker { color: var(--cyan); }
+.md-body blockquote {
+  margin: 0.5rem 0; padding: 0.375rem 0.75rem;
+  border-left: 2px solid var(--cyan);
+  background: rgba(var(--glass-well-rgb), .45);
+  border-radius: var(--radius); color: var(--ink-2);
+}
+.md-body pre {
+  margin: 0.5rem 0; padding: 0.625rem 0.75rem; overflow-x: auto;
+  background: rgba(var(--glass-well-rgb), .6);
+  border: 1px solid rgba(var(--edge-rgb), .18);
+  border-radius: var(--radius);
+  font-family: var(--mono); font-size: 0.8125rem; line-height: 1.55;
+}
+/* 代码块内 code 复位（marked 嵌套输出）：底/内边距/圆角由外层 pre 承担 */
+.md-body pre code { background: none; padding: 0; border-radius: 0; color: inherit; font-size: inherit; }
+/* 行内 code：:not(pre)> 只命中行内，代码块不重复装饰（底色 .7→.85：
+   亮色主题下井底与卡面对比不足，vision 深水区反馈） */
+.md-body :not(pre) > code {
+  background: rgba(var(--glass-well-rgb), .85); color: var(--cyan);
+  border-radius: 0.25rem; padding: 0.0625rem 0.3125rem;
+  font-family: var(--mono); font-size: 0.875em;
+}
+.md-body table { border-collapse: collapse; margin: 0.5rem 0; width: 100%; }
+.md-body th, .md-body td {
+  border: 1px solid rgba(var(--edge-rgb), .22);
+  padding: 0.25rem 0.5rem; text-align: left; color: var(--ink-2);
+}
+/* th 底色提档 .45→.65：暗色主题表头与玻璃卡面区分度弱（vision 反馈）；
+   font-weight:600/color:var(--ink-hi) 既有规则保留 */
+.md-body th { background: rgba(var(--glass-well-rgb), .65); color: var(--ink-hi); font-weight: 600; }
+.md-body a { color: var(--cyan); text-decoration: underline; }
+.md-body a:hover { text-shadow: 0 0 6px rgba(var(--cyan-rgb), .45); } /* hover 零位移：纯辉光 */
+.md-body hr { border: none; border-top: 1px solid rgba(var(--edge-rgb), .25); margin: 0.75rem 0; }
+.md-body strong { color: var(--ink-hi); font-weight: 600; }
+.md-body img { max-width: 100%; } /* 防御性：外部 md 引图不撑破手风琴 */
+.md-body > *:first-child { margin-top: 0; }
+.md-body > *:last-child { margin-bottom: 0; }
+/* kv 值列换型（div.v.md-body 替 pre.v）：跨键值两列铺满并对齐起点，压过
+   .kv .v 面向 v4 数字行的 mono/右对齐/数值色三连 */
+.kv .v.md-body {
+  grid-column: 2 / -1; justify-self: stretch;
+  font-family: var(--font); color: var(--ink); font-size: 0.8125rem;
+}
+
+/* ===================== 键值分色行（v4 并行契约结构） =====================
+   app.js 注入结构：<div class="kv"><i class="dot d-*"></i><span class="k">键</span><b class="v v-*">值</b></div>
+   grid 四列：色点 8px / 键 auto / 弹性 1fr / 数值 auto（右对齐 tabular-nums）。
+   类名与结构是 app.js 侧契约，禁改；色板可微调。
+   kb 页旧结构（.k 标签 + pre.v 正文块）由 .kv pre.v 特化兼容：pre 跨全宽
+   成块级 mono 阅读区，不受四列 grid 影响。 */
+.kv {
+  display: grid;
+  grid-template-columns: 8px auto 1fr auto;
+  align-items: baseline;
+  column-gap: 0.375rem;
+}
+.kv .dot { width: 6px; height: 6px; border-radius: 50%; align-self: center; }
+.dot.d-in    { background: var(--chart-1); box-shadow: 0 0 6px rgba(var(--chart-1-rgb), .8); }
+.dot.d-cache { background: var(--chart-3); box-shadow: 0 0 6px rgba(var(--chart-3-rgb), .8); }
+.dot.d-out   { background: var(--chart-4); box-shadow: 0 0 6px rgba(var(--chart-4-rgb), .8); }
+.dot.d-total { background: var(--val-total); box-shadow: 0 0 6px rgba(var(--sheen-rgb), .6); }
+.dot.d-warn  { background: var(--chart-5); box-shadow: 0 0 6px rgba(var(--chart-5-rgb), .8); }
+.kv .k { color: var(--ink-2); font-size: 0.75rem; }
+/* v4.4 数字排版：数值统一 mono（tip/手风琴内 token 数等宽对齐） */
+.kv .v { color: var(--ink-hi); font-variant-numeric: tabular-nums; font-size: 0.75rem; justify-self: end; font-family: var(--mono); }
+/* echarts tip 内键值间距：值右对齐贴 1fr 列，左垫 6px 与键留白（仅图表
+   tooltip，手风琴 kv 有自己的网格节奏不套用） */
+.echarts-tip .kv .v { padding-left: 0.375rem; }
+/* 数值类型分色（契约类；!important 压过 .kv .v 中性白） */
+.v-in    { color: var(--chart-1) !important; }
+.v-cache { color: var(--chart-3) !important; }
+.v-out   { color: var(--chart-4) !important; }
+.v-total { color: var(--val-total) !important; }
+.v-warn  { color: var(--chart-5) !important; }
+/* v15 条6：围栏描述关键字高亮（app.js guardHL 在 esc 后包 <b class="hl">）。
+   --cyan-b 是全站链接/强调令牌（七主题各自调档，对比度随主题保障）；
+   只加粗着色不加底色（hover 零位移纪律+底色对比度风险）。 */
+b.hl { color: var(--cyan-b); font-weight: 600; }
+/* tip 头部日期行（v4 契约：按日/按模型 tip 首行） */
+.tip-date {
+  color: var(--ink-hi); font-weight: 600; font-size: 0.75rem; margin-bottom: 0.375rem;
+  padding-bottom: 0.3125rem; border-bottom: 1px solid rgba(var(--edge-rgb), .2);
+}
+/* kb 详情字段行间距（旧结构在 kb-item-body 内逐段展开） */
+.kb-item-body .kv { margin-top: 0.5625rem; }
+/* kb 旧结构正文块：跨全宽块级 mono（k 在 row1，pre 在 row2 起铺满） */
+.kv pre.v {
+  grid-column: 2 / -1;
+  font: 0.78125rem/1.7 var(--mono);
+  color: var(--ink-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: rgba(var(--glass-well-rgb), .55);
+  border: 1px solid rgba(var(--edge-rgb), .12);
+  border-radius: 0.5625rem;
+  padding: 0.5625rem 0.6875rem;
+  margin: 0;
+  justify-self: stretch;
+}
+
+/* —— 分页条（前端分页，全局每页 10 或 20 条由选择器切换） —— */
+.pager { display: flex; justify-content: center; align-items: center; gap: 0.875rem; margin: 1.125rem 0 0.375rem; flex-wrap: wrap; }
+/* v15 条9：sessions 页 pager 行外扩容器（.listpager 加此类）——makePager
+   挂 .pager-slot 槽（render 重建只清槽），分组复选框静态常驻槽后=同行
+   靠后；槽内 .pager 自身 margin 收敛（外层行统一居中节奏）。 */
+.sess-pager-row { display: flex; justify-content: center; align-items: center; gap: 0.875rem; margin: 1.125rem 0 0.375rem; flex-wrap: wrap; }
+.sess-pager-row .pager { margin: 0; }
+.pager .pagenum { font-family: var(--mono); font-size: 0.8125rem; color: var(--ink-2); }
+/* 每页条数选择器：原生 select 小控件（暗玻璃底+青边框，对齐 ghost sm 按钮量级）；
+   hover 零位移纯辉光（边框提亮+辉光，禁 transform）；数字等宽 mono。 */
+.pager .ps-wrap { display: inline-flex; align-items: center; gap: 0.3125rem; margin-left: 0.75rem; font-size: 0.78125rem; color: var(--ink-2); }
+.pagesize-sel {
+  font: 500 0.78125rem/1 var(--mono);
+  color: var(--cyan-b);
+  background: rgba(var(--cyan-rgb), .10);
+  border: 1px solid rgba(var(--cyan-rgb), .32);
+  border-radius: 0.5rem;
+  padding: 0.25rem 0.5rem;
+  cursor: pointer;
+  transition: border-color 180ms, box-shadow 180ms, background 180ms;
+}
+.pagesize-sel:hover {
+  border-color: rgba(var(--cyan-rgb), .55);
+  background: rgba(var(--cyan-rgb), .18);
+  box-shadow: 0 0 18px rgba(var(--cyan-rgb), .25);
+}
+.pagesize-sel:focus {
+  outline: none;
+  border-color: rgba(var(--cyan-rgb), .60);
+  box-shadow: 0 0 0 3px rgba(var(--cyan-rgb), .15);
+}
+
+/* 候选入库/忽略表单（v2 沿用，迁移至 kb-item-body 内） */
+.cand-form { margin-top: 0.625rem; }
+.cand-form label { display: block; font-size: 0.78125rem; color: var(--ink-2); margin-top: 0.375rem; } /* v14 F3 行距收紧（新增知识弹窗一屏化） */
+.cand-form input[type=text], .cand-form textarea, .cand-form select {
+  display: block; width: 100%; margin-top: 0.25rem;
+}
+.cand-form input[type=date] { margin-top: 0.25rem; width: auto; }
+.cand-form input[type=time] { margin-top: 0; width: auto; }
+.cand-actions { margin-top: 0.75rem; display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+.cand-detail { margin: 0.5rem 0 0.25rem; }
+
+/* ===================== 返回顶部（四页公共：app.js 注入，scrollY>600 渐显） =====================
+   玻璃底+青色描边+悬停辉光；仅 opacity/visibility 过渡（GPU 合成友好，禁 transform 位移）。
+   T3 根字号方案下无几何缩放：fixed 定位/44px 尺寸跨档恒定（原 body
+   zoom 档位整体缩放的补偿前提已随 zoom 废除而不复存在）。 */
+.backtop {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  z-index: 40;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: inherit;
+  background: rgba(var(--glass-rgb), .82);
+  border: 1px solid rgba(var(--cyan-rgb), .42);
+  color: var(--cyan-b);
+  cursor: pointer;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, .45), 0 0 0 1px rgba(var(--cyan-rgb), .12), 0 0 18px rgba(var(--cyan-rgb), .18);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 220ms ease, visibility 220ms, box-shadow 180ms, border-color 180ms;
+}
+.backtop.show { opacity: 1; visibility: visible; }
+.backtop:hover {
+  border-color: rgba(var(--cyan-rgb), .8);
+  box-shadow: 0 4px 20px rgba(0, 0, 0, .5), 0 0 24px rgba(var(--cyan-rgb), .40);
+}
+.backtop svg { width: 18px; height: 18px; }
+
+/* ===================== 异常趋势卡（T2 ECharts，usage 页顶） =====================
+   卡片在 #content 之外静态存在（pages.usage 的 render() 整体重建 #content
+   innerHTML，不触及本卡）；图表容器高度显式 260px——echarts init 需要确定
+   尺寸（本卡位于页面顶部首屏天然可见；改 auto 会得到 0 高空画布）。 */
+.trend-card { margin-bottom: 0.875rem; }
+.trend-card .trend-sub { color: var(--ink-2); font-size: 0.78125rem; margin: 0.125rem 0 0.625rem; }
+#trendchart { height: 260px; }
+/* echarts tooltip（className 由 ZB.chartOpts 统一注入）：复用柱图 tip 的
+   .tip-date/.kv 键值行契约，行距在此叠加（echarts tooltip DOM 挂在图表
+   容器内，页面样式可作用）；玻璃底/mono 数值分别由 chartOpts 与 .kv .v 契约负责。
+   v15 条8：字号随 option 侧 12.5→14 升档（.k/.v/.tip-date 在此覆盖加大，
+   选择器带 .echarts-tip 前缀不碰 kb 手风琴同名契约类）+user-select/
+   pointer-events 放开选中复制（enterable:true 后鼠标可移入；tooltip DOM
+   只覆盖自身矩形，图例/轴交互在其外不受影响）。 */
+.echarts-tip { user-select: text; -webkit-user-select: text; pointer-events: auto; }
+.echarts-tip .tip-date { font-size: 0.84375rem; }
+.echarts-tip .kv .k, .echarts-tip .kv .v { font-size: 0.8125rem; }
+.echarts-tip .kv + .kv, .echarts-tip .kv { margin: 0.375rem 0; }
+/* 趋势三色点（错误/占请求比例/自愈比例；对齐 .dot.d-* 契约族的补充三色） */
+.dot.d-err  { background: rgb(var(--err-rgb)); box-shadow: 0 0 6px rgba(var(--err-rgb), .8); }
+.dot.d-rate { background: rgb(var(--rate-rgb)); box-shadow: 0 0 6px rgba(var(--rate-rgb), .8); }
+.dot.d-heal { background: rgb(var(--heal-rgb)); box-shadow: 0 0 6px rgba(var(--heal-rgb), .8); }
+
+/* ===================== usage 页图表（T3 ECharts：按日/按模型双 tab） =====================
+   卡片在 #content 之外静态存在（usage.html，同 trend-card 先例——render()
+   重建 #content 不触及本卡）；柱/图例由 echarts 渲染（app.js
+   dayOption/modelOption 纯函数），本文件只管容器尺寸与 tip 契约类。
+   容器显式 300px：echarts init 需确定尺寸，auto 会得到 0 高空画布。 */
+.chart-box { margin-top: 0.875rem; }
+#chartbody { height: 300px; }
+/* v3.1 教训保留（lessons #177）：.card 的 clip-path 是真实裁剪窗口（非仅
+   层叠上下文），echarts tooltip DOM 挂在图表容器内，向上弹出超卡片上缘的
+   部分会被物理剪掉——z-index 救不了几何裁剪。图表卡豁免 clip-path。 */
+.card.chart-box { clip-path: none; }
+/* v13 图表卡视觉权重（T3）：角线常驻 .55→.80（数据主卡比普通卡醒目）；
+   hover 全亮须显式重申——.card.chart-box::before 与 .card:hover::before
+   特异度同为两类，本块源序在后会反杀通用 hover 规则 */
+.card.chart-box::before, .card.chart-box::after,
+.card.perf-card::before, .card.perf-card::after,
+.card.dirs-card::before, .card.dirs-card::after { opacity: .80; }
+.card.chart-box:hover::before, .card.chart-box:hover::after,
+.card.perf-card:hover::before, .card.perf-card:hover::after,
+.card.dirs-card:hover::before, .card.dirs-card:hover::after { opacity: 1; }
+/* tip/图例色点（.dot.c1..c6/cother）：echarts tooltip formatter 产出的
+   .kv 行色点与柱/图例同色序（app.js segDotCls；终值=--chart-1..6） */
+.dot.c1 { background: var(--chart-1); }
+.dot.c2 { background: var(--chart-2); }
+.dot.c3 { background: var(--chart-3); }
+.dot.c4 { background: var(--chart-4); }
+.dot.c5 { background: var(--chart-5); }
+.dot.c6 { background: var(--chart-6); }
+.dot.cother { background: rgb(var(--slate-deep-rgb)); }
+
+/* 合并图表卡头（v3）：标题 + 右侧双 tab（按日用量 / 按模型） */
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 0.625rem; }
+.card-head h2 { margin: 0; }
+/* v13 图表卡标题指示条（T3）：card-head h2 竖条改定高 14px 的 cyan→violet
+   双色渐变、垂直居中——覆盖 .card h2::before 的随行高拉伸与单档渐变；
+   几何恒 px（装饰红线），box-shadow 辉光沿用通用规则未重设 */
+.card-head h2::before {
+  top: 50%;
+  bottom: auto;
+  height: 14px;
+  margin-top: -7px;
+  background: linear-gradient(180deg, var(--cyan), var(--violet));
+}
+.charttabs button { padding: 0.3125rem 0.875rem; font-size: 0.78125rem; }
+
+/* usage 统计卡 6 张同行等宽（v3 删缓存写/推理后收窄列宽） */
+.grid.statgrid { grid-template-columns: repeat(auto-fit, minmax(11.25rem, 1fr)); }
+
+/* ===================== 性能面板卡（v4.5，usage 页：异常趋势卡下方） =====================
+   同 trend-card 先例置 #content 外静态存在（pages.usage 的 render() 重建
+   #content 不触及本卡）；容器显式 220px——echarts init 需确定尺寸
+   （auto 会得到 0 高空画布）。tip 色点复用 .dot.d-in/d-cache/d-out/d-total
+   契约族，仅补 P90 深青一档。 */
+.perf-card { margin-bottom: 0.875rem; }
+.perf-card .trend-sub { color: var(--ink-2); font-size: 0.78125rem; margin: 0.125rem 0 0.625rem; }
+#perfchart { height: 220px; }
+.dot.d-p90 { background: rgb(var(--p90-rgb)); box-shadow: 0 0 6px rgba(var(--p90-rgb), .8); }
+
+/* ===================== 按项目消耗卡（v4.5，usage 页底部） =====================
+   窗口跟随主范围四档联动；容器显式 300px（top10 横条，echarts init 需
+   确定尺寸）。图表卡同 chart-box 豁免 clip-path（lessons #177：
+   tooltip 弹出超卡上缘会被物理剪掉，z-index 救不了几何裁剪）。 */
+.dirs-card { margin-top: 0.875rem; }
+#dirschart { height: 300px; }
+
+/* ===================== 请求速度卡（v19，usage 页：逐请求 tok/s 折线） ====
+   对齐 dirs-card 图表卡三约定：#content 外静态存在 + 容器显式定高 +
+   clip-path:none（lessons #177 tooltip 几何裁剪豁免，与 perf/dirs 同单）。 */
+.speed-card { margin-top: 0.875rem; }
+#speedchart { height: 300px; }
+.card.perf-card, .card.dirs-card, .card.speed-card { clip-path: none; }
+
+/* 成本 stat 卡（v4.5）：USD 单位小一号弱化（数值本体保持 .stat .val 的
+   mono 契约与青色微光） */
+.stat .val .usd { font-size: 0.75rem; font-weight: 600; color: var(--ink-2); text-shadow: none; }
+
+/* K/M/B unit suffix (v6, recolored v7): digits keep the mono contract of
+   .stat .val / .kv .v / td.num, while the unit switches to the body font
+   at .68em in the bright --cyan accent (v7 user feedback: units must be
+   eye-catching, not dim). Markup comes from ZB.fmt.tokensHTML / bytesHTML
+   only. text-shadow:none opts out of the .stat .val glow so the colored
+   unit does not double-glow. Canvas axis labels cannot use this class:
+   see TOKEN_RICH in app.js. */
+.nb-u { font-family: var(--font); font-size: .68em; color: var(--cyan); font-weight: 500; text-shadow: none; }
+
+/* ===================== sessions 页（v9 合并表） ===================== */
+/* 列头可点击排序：右侧 18px 指示位常驻预留（未排序也占位，方向切换零位移）；
+   ▲▼ 为 border 三角（无字符基线抖动）；hover 纯辉光零位移（v5 纪律） */
+th[data-sort] { position: relative; padding-right: 1.125rem; cursor: pointer; user-select: none; transition: color 160ms; }
+th[data-sort]::after {
+  content: '';
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  width: 0; height: 0;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+}
+th[data-sort].sort-asc::after { border-bottom: 5px solid var(--cyan); margin-top: -8px; }
+th[data-sort].sort-desc::after { border-top: 5px solid var(--cyan); margin-top: 3px; }
+th[data-sort]:hover { color: var(--ink-hi); text-shadow: 0 0 8px rgba(var(--cyan-rgb), .35); }
+
+/* 组头行（分组模式，T1a 重设计）：左侧 3px 主题高亮竖条（--ink-hi，随主题
+   走）+ 底色加深两档（.22/.34 半透明级，与斑马/hover 拉开层级）+ 项目名
+   mono 加粗；与列头 th（mute 小字大写）、数据行（斑马+hover 底光）三方
+   区分明显。可点击折叠；箭头同为 border 三角，两态尺寸一致仅旋转变换
+   （零位移）。选择器提 tbody 级 (0,2,x) 压过上方通用行规则。 */
+tbody tr.sess-group { background: rgba(var(--edge-rgb), .22); }
+tbody tr.sess-group td {
+  border-bottom: 1px solid rgba(var(--edge-rgb), .30);
+  color: var(--ink-hi);
+  box-shadow: inset 3px 0 0 var(--ink-hi); /* 左缘竖色条（inset 零位移） */
+}
+tbody tr.sess-group .mono { font-weight: 700; } /* 项目名 mono 加粗 */
+tbody tr.sess-group:hover { background: rgba(var(--edge-rgb), .34); }
+tbody tr.sess-group:hover td { box-shadow: inset 3px 0 0 var(--ink-hi); }
+
+/* 日期/项目列禁折行：日期=主显+跨日范围副显的两行设计、项目=basename 单段
+   （v10 起 …\ 前缀已删，超长名由 .projname 省略号兜底）；超宽由 .tablewrap
+   横滚兜底。组头行唯一 td[colspan] 落在 first-child 上，其单行条形本就是
+   nowrap 设计 */
+.sesstable th:first-child, .sesstable td:first-child,
+.sesstable td:nth-child(2) { white-space: nowrap; }
+
+/* v10 列宽定档（table-layout fixed + 全局 border-box，th width 含 14px×2
+   列距）：日期窄定宽、项目显 basename 后自然窄、会话列不设宽度=吃全部剩余
+   空间（超长标题靠 .sid.mline 单行省略号截断，不再把表撑出横滚）、数字四列
+   右对齐窄列。min-width 保会话列下限，更窄视口仍由 .tablewrap 横滚兜底；
+   错误列加宽容纳"工具错误 N"徽标行（pill 同步紧凑一档）。 */
+.sesstable { table-layout: fixed; min-width: 45rem; }
+.sesstable th:nth-child(1) { width: 7rem; }      /* 日期：mono 主显+跨日范围副显 */
+.sesstable th:nth-child(2) { width: 9.375rem; }  /* 项目：basename 足够 */
+.sesstable th:nth-child(4) { width: 10rem; }     /* 用量：输入/输出 nowrap 副显行 */
+.sesstable th:nth-child(5) { width: 5rem; }       /* 请求 */
+.sesstable th:nth-child(6) { width: 7.375rem; }  /* 错误：含徽标行 */
+.sesstable th:nth-child(7) { width: 5.5rem; }     /* 错误率 */
+.sesstable .pill { padding: 0.125rem 0.4375rem; font-size: 0.6875rem; }
+.sesstable .projname { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sess-g-arrow {
+  display: inline-block;
+  width: 0; height: 0;
+  border-top: 5px solid rgba(var(--sky-rgb), .8);
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  margin: 0 0.5rem 0.125rem 0.125rem;
+  vertical-align: middle;
+  transition: transform 160ms;
+}
+tr.sess-group.collapsed .sess-g-arrow { transform: rotate(-90deg); }
+
+/* review hint 签名表（2026-09-22）：去 JS 硬截断（原 40/60 rune）改 CSS
+   ellipsis——固定布局下列宽不随内容膨胀，签名/注入文案两列（未定宽）均分
+   剩余宽度，宽屏自动多显示；id/教训/命中窄列固定宽。全列 nowrap：六字符
+   ID 恒单行；窄屏超宽由 .tablewrap 横滚兜底（.sesstable 同范式）。 */
+.grules { table-layout: fixed; min-width: 40rem; }
+.grules th, .grules td { white-space: nowrap; }
+.grules th:nth-child(1) { width: 4.5rem; }  /* id：H-001 六字符 mono */
+.grules th:nth-child(4) { width: 5rem; }    /* 教训：#123 */
+.grules th:nth-child(5) { width: 4.5rem; }  /* 命中：数字窄列 */
+.grules td { overflow: hidden; text-overflow: ellipsis; }
+
+/* review 统计页一级分组（2026-09-22）：tab 只切 display，卡片 DOM 常驻不
+   重建（echarts 实例与报告 iframe 随 render 重建清空的 v3 教训）。 */
+.rg-hidden { display: none; }
+
+/* 分组复选框（pagehead 右侧）：label 触达区含文字，checkbox 与文字
+   行内对齐，accent-color 跟主题青 */
+.sess-group-toggle {
+  display: inline-flex; align-items: center; gap: 0.5rem;
+  font-size: 0.8125rem; color: var(--ink-2); cursor: pointer; user-select: none;
+  padding: 0.375rem 0.75rem; border: 1px solid rgba(var(--edge-rgb), .22); border-radius: 0.5625rem;
+  background: rgba(var(--glass-deep-rgb), .5); white-space: nowrap;
+}
+.sess-group-toggle:hover { border-color: rgba(var(--sky-rgb), .38); }
+.sess-group-toggle input[type="checkbox"] { width: 0.9375rem; height: 0.9375rem; margin: 0; flex: none; accent-color: var(--cyan); }
+
+/* —— 页顶全局统计分区（v8）：不受日期筛选影响的两个区块（全库错误图 +
+   近 7 天会话统计）自日期导航下方迁出。节标题层级低于 .pagehead h1
+   （22px）但高于卡内 h2（15.5px），复用 v5 标题渐变竖条；未设
+   display/visibility/height——分区必须保持普通文档流可见，echarts
+   init 依赖确定尺寸。用 padding-bottom 而非 margin-bottom 补分区下距：
+   末子卡的 14px margin 会穿透无 BFC 的本节发生折叠（实际只剩 14px），
+   padding 不参与折叠，才能与节尾卡叠加出 22px 分区间距。 —— */
+#globalstats { padding-bottom: 0.5rem; }
+.gs-head {
+  position: relative;
+  margin: 0 0 0.25rem;
+  font-size: 1rem;
+  font-weight: 600;
+  letter-spacing: .3px;
+  color: var(--ink-hi);
+  padding-left: 0.625rem;
+}
+.gs-head::before {
+  content: "";
+  position: absolute;
+  left: 0; top: 3px; bottom: 3px;
+  width: 3px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--cyan), var(--indigo));
+  box-shadow: 0 0 8px rgba(var(--cyan-rgb), .35);
+}
+/* 口径说明小字：弱色弱字号，与 .card .sub 同档；左缩进对齐 .gs-head 文字起点 */
+.gs-note { color: var(--ink-2); font-size: 0.78125rem; margin: 0 0 0.875rem; padding-left: 0.625rem; }
+
+/* 表格横向滚动包裹层：列宽自适应，窄屏不挤压（sessions 合并表/弹窗错误表） */
+.tablewrap { overflow-x: auto; }
+
+/* —— 全库错误统计图（T3 ECharts 横向柱）：Y=分类（中文名+英文码，
+   app.js errChartOption 的 axisLabel rich 两行），X=count；点击柱过滤
+   会话行。条形色 --chart-1..6 循环（app.js MODEL_COLORS 同源终值）。 —— */
+#errchart .card { margin-bottom: 0.875rem; }
+.errchart-card .cardtitle {
+  font-size: 0.875rem; font-weight: 600; letter-spacing: .4px;
+  margin: 0 0 0.625rem; color: var(--ink);
+}
+/* 图表容器高度由 app.js 按类目数内联设定（echarts init 需确定尺寸） */
+
+/* ===================== 详情弹层 modal ===================== */
+.modal-mask {
+  position: fixed; inset: 0; z-index: 50;
+  background: var(--scrim);
+  /* v11 弹窗关闭迟滞修复：移除 backdrop-filter——关闭时移除双层模糊
+     元素会触发全视口重绘（IAB webview 感知迟滞根因，JS close 路径已
+     排除），纯 rgba 遮罩视觉几乎无差；毛玻璃观感由 modal-box 单层承担 */
+  display: flex;
+  /* v10 视觉居中偏上：上 padding 大于下 padding，盒中心略高于视口中心
+     （原 flex-start 太靠上）；ZB.modal 与详情弹层共用本类，一处生效全站 */
+  align-items: center;
+  justify-content: center;
+  padding: 10vh 1rem 6vh;
+  animation: fadein 180ms ease both;
+  overflow-y: auto;
+}
+.modal-box {
+  width: 100%;
+  max-width: 56.25rem;
+  /* v15 弹窗固定头：box 改 flex column，滚动主体从 box 移到 modal-body——
+     超高内容只在 body 内滚动，标题与关闭钮恒定可见。body 须 min-height:0
+     （flex 子项默认 min-height:auto 会被内容撑破 max-height 致滚动失效）；
+     body 不设 flex:1，矮内容浮窗（设置/主题齿轮）仍按内容自然收缩，无空白。
+     mask 居中后可用高 = 100vh-10vh-6vh=84vh，盒高收敛到 84vh 恰不溢出
+     （flex 居中 + 溢出会导致顶边滚不可达），mask 自身 overflow-y 兜底不变；
+     滚动条复用全局 ::-webkit-scrollbar 规则 */
+  display: flex;
+  flex-direction: column;
+  max-height: min(84vh, 56.25rem);
+  /* v4 深玻璃：边框发光；v3 clip-path 切角废弃（modal 含交互悬浮层，遵循
+     悬浮容器禁 clip-path 纪律 lessons #177）。v11 迟滞修复：blur 32px 降至
+     12px + 背景 alpha 上调 .92→.96 补毛玻璃观感——大半径模糊是关闭时全视口
+     重绘的主要成本（mask 层已去 backdrop-filter，此处单层保留轻量模糊） */
+  background: rgba(var(--glass-rgb), .96);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(var(--cyan-rgb), .30);
+  border-radius: var(--radius);
+  box-shadow: 0 18px 60px rgba(0, 0, 0, .55), 0 0 48px rgba(var(--cyan-rgb), .14);
+  animation: rise 260ms var(--ease-out) both;
+}
+/* v12 T3 关闭退场：mask 淡出+box 轻微下沉缩放（呼应入场 rise/fadein）。
+   只动 opacity/transform——filter/backdrop-filter/box-shadow 渐变会触发
+   全视口重绘（v11 迟滞根因，红线）；160ms forwards，JS close() 以
+   animationend+setTimeout(190ms) 双通道移除节点。类选择器特异性压过
+   上方 fadein/rise 入场规则，退场与入场互不干扰。 */
+.modal-mask.closing { animation: fadeout 160ms ease forwards; }
+.modal-mask.closing .modal-box { animation: boxexit 160ms ease forwards; }
+/* 两退场均省略 from：起点=当前计算值——入场 rise(260ms) 未完即关闭时，
+   box 直接从当前位姿/透明度过渡到 to，不先跳回 translateY(0) scale(1)。
+   入场（.modal-box 的 rise）与退场（.closing 高特异性覆盖 animation）
+   分属不同赋值路径，from 省略只改退场插值起点，不干扰入场。 */
+@keyframes fadeout { to { opacity: 0; } }
+@keyframes boxexit { to { opacity: 0; transform: translateY(8px) scale(.97); } }
+.modal-head {
+  /* v15 固定头：box flex column 后 head 禁收缩（flex-shrink:0），滚动只发生在 modal-body */
+  flex-shrink: 0;
+  display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
+  padding: 0.875rem 1.125rem 0.75rem;
+  border-bottom: 1px solid rgba(var(--edge-rgb), .14);
+}
+.modal-head h2 { margin: 0; font-size: 1rem; color: var(--ink-hi); }
+.modal-head .sid { margin-top: 0.125rem; }
+.modal-close {
+  background: none; border: 1px solid rgba(var(--edge-rgb), .22); border-radius: 0.5rem;
+  color: var(--ink-2); font-size: 0.9375rem; line-height: 1;
+  padding: 0.375rem 0.625rem; cursor: pointer; transition: color 160ms, border-color 160ms, box-shadow 160ms;
+}
+.modal-close:hover { color: var(--rose); border-color: rgba(var(--rose-rgb), .45); box-shadow: 0 0 12px rgba(var(--rose-rgb), .25); }
+/* v15 固定头配套：滚动主体从 .modal-box 移到此处（box flex column，
+   head flex-shrink:0）；min-height:0 是 flex 子项允许收缩到内容以下的
+   前提（缺省 auto 会撑破 box 的 max-height 致滚动失效）；无 flex:1，
+   矮内容自然收缩不撑高 */
+.modal-body { min-height: 0; overflow-y: auto; padding: 1rem 1.125rem 1.75rem; }
+.modal-body .grid { grid-template-columns: repeat(auto-fit, minmax(9.375rem, 1fr)); }
+.modal-body .stat .val { font-size: 1.3125rem; }
+
+/* v9.1 弹窗内容微调（vision 复核三项）：末行贴底→body 底距 20→28；
+   统计卡长标签（如「接近模型上限（≥900K 请求）」）折行高度不齐致数值
+   错位→lbl 统一两行高；两表窄列（状态/自愈/时间等）逐字折行→定向
+   nowrap（错误表信息列 :nth-child(4) 与教训列保留换行——长文本面） */
+.modal-body .stat .lbl { min-height: 2.1875rem; }
+.modal-body .tablewrap th { white-space: nowrap; }
+.modal-body .ov-sec td { white-space: nowrap; }
+.modal-body .err-sec td:nth-child(1), .modal-body .err-sec td:nth-child(2),
+.modal-body .err-sec td:nth-child(3), .modal-body .err-sec td:nth-child(5),
+.modal-body .err-sec td:nth-child(7) { white-space: nowrap; }
+
+/* ===================== review 页 ===================== */
+.report-item {
+  border: 1px solid var(--card-border);
+  border-radius: 0.625rem;
+  margin-top: 0.625rem;
+  background: rgba(var(--glass-panel-rgb), .55);
+  box-shadow: inset 0 1px 0 rgba(var(--sheen-rgb), .05); /* v5 内缘高光 */
+  transition: border-color 160ms, box-shadow 160ms;
+}
+/* v5 hover 发光增强：同 .kb-item 规格（边框 ≥.55 + 28px/56px 双层外辉） */
+.report-item:hover {
+  border-color: var(--card-border-hover);
+  box-shadow: inset 0 1px 0 rgba(var(--sheen-rgb), .07),
+    0 0 28px rgba(var(--cyan-rgb), .20), 0 0 56px rgba(var(--cyan-rgb), .10);
+}
+.report-item > summary {
+  list-style: none;
+  display: flex; align-items: center; gap: 0.75rem;
+  padding: 0.6875rem 0.875rem;
+  color: var(--ink); font-size: 0.84375rem;
+}
+.report-item > summary::-webkit-details-marker { display: none; }
+.report-item > summary::before {
+  content: "▸"; color: var(--cyan); transition: transform 160ms ease; font-size: 0.75rem;
+}
+.report-item[open] > summary::before { transform: rotate(90deg); }
+.report-item .rmeta { margin-left: auto; color: var(--ink-dim); font-size: 0.75rem; font-family: var(--mono); white-space: nowrap; }
+/* v14 按日合并：一行=一天（data-rdate），展开后每任务一节 .rsec；v15 起双任务
+   日行内 tab 互斥——整理/调优一个显示一个隐藏（section[hidden]，切 tab 才载
+   iframe），两节永不同屏故无段间分隔线；段头紧凑行
+   （pill+标题+单项大小+runs pills；flex wrap 窄屏自动折行） */
+.rsec { padding: 0 0.875rem 0.75rem; }
+.rsec[hidden] { display: none; }
+.rsec header { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem 0.5rem; padding: 0.625rem 0 0.375rem; color: var(--ink); font-size: 0.84375rem; }
+/* 行内任务 tab：复用 .seg 按钮组（v15），仅调边距与段头左右对齐 */
+.rtabs { display: flex; margin: 0.625rem 0.875rem 0; }
+/* iframe 独立文档：agent 生成的报告自带亮色样式，父级深色不渗入；
+   #fff 仅加载前占位（内容型豁免，非 UI 亮色残留）。
+   v15 条1：高度自适应——JS 读同源 contentDocument.scrollHeight 写内联
+   height（sandbox=allow-same-origin；读不到保留本缺省高度 fail-open，
+   加载中/降级态仍可见）。高度直落无过渡：IAB 节流态布局属性过渡会停在
+   旧高度（教训 #78 终值必须可见，v3 图表终值直落同型）。 */
+.report-frame { border: 1px solid rgba(var(--edge-rgb), .14); border-radius: 0.5rem; width: 100%; height: 26.25rem; background: #fff; }
+
+/* tune 结构化建议清单（报告 iframe 下方，采纳/忽略闭环）；无悬浮位移，
+   级别/状态用 .pill 色板（高=red 中=orange 警示琥珀 低=cyan） */
+.suggest-item { border: 1px solid var(--card-border); border-radius: 0.625rem; padding: 0.625rem 0.75rem; margin-top: 0.5rem; }
+.suggest-note { max-width: 100%; margin-top: 0.5rem; display: inline-block; }
+
+/* 开关（启用定时任务） */
+.switch { position: relative; display: inline-block; width: 44px; height: 24px; flex: 0 0 auto; }
+.switch input { opacity: 0; width: 0; height: 0; }
+.switch .track {
+  position: absolute; inset: 0; border-radius: 999px;
+  background: rgba(var(--slate-rgb), .16);
+  transition: background 200ms, box-shadow 200ms;
+  cursor: pointer;
+}
+/* v5 交互态补齐：track 可见 hover 光环（box-shadow 不参与布局，零位移）
+   与键盘焦点环（input 视觉隐藏，焦点转移到 track 上可见） */
+.switch:hover .track { box-shadow: 0 0 0 3px rgba(var(--cyan-rgb), .12), 0 0 12px rgba(var(--cyan-rgb), .18); }
+.switch input:focus-visible + .track { box-shadow: 0 0 0 3px rgba(var(--cyan-rgb), .28); }
+.switch .track::before {
+  content: "";
+  position: absolute; left: 3px; top: 3px;
+  width: 18px; height: 18px; border-radius: 50%;
+  background: var(--ink-hi); box-shadow: 0 1px 4px rgba(0, 0, 0, .4);
+  transition: transform 200ms var(--ease-out);
+}
+.switch input:checked + .track { background: var(--accent-grad); box-shadow: 0 0 12px rgba(var(--cyan-rgb), .30); }
+.switch:hover input:checked + .track { box-shadow: 0 0 0 3px rgba(var(--cyan-rgb), .15), 0 0 16px rgba(var(--cyan-rgb), .38); }
+.switch input:checked + .track::before { transform: translateX(20px); }
+
+/* v14 F6：整理/调优两任务行收进分组小卡（组标题+共用说明一行+玻璃框）；
+   行内 data-schtask/data-field 控件结构零改——bindSchedule 按 name 配对
+   不受影响 */
+.setgroup {
+  margin: 0.625rem 0;
+  padding: 0.625rem 0.75rem 0.125rem;
+  border: 1px solid rgba(var(--edge-rgb), .22);
+  border-radius: var(--radius);
+  background: rgba(var(--glass-rgb), .45);
+}
+.setgroup-title { font-size: 0.84375rem; font-weight: 600; color: var(--ink-hi); }
+.setgroup .setrow { margin: 0.5rem 0; }
+.setrow { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; margin: 0.625rem 0; font-size: 0.84375rem; }
+.setrow label { color: var(--ink-2); font-size: 0.8125rem; }
+.setrow .hint { color: var(--ink-dim); font-size: 0.75rem; }
+
+/* ===================== 滚动条（深色） ===================== */
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: rgba(var(--edge-rgb), .25);
+  border-radius: 5px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover { background-color: rgba(var(--cyan-rgb), .45); }
+
+/* ===================== 响应式 ===================== */
+@media (max-width: 780px) {
+  .topbar { height: auto; }
+  .topbar-inner { flex-wrap: wrap; padding: 0.625rem 1rem; gap: 0.625rem; }
+  .badges { order: 5; }
+  .colbtns { flex-direction: column; align-items: stretch; }
+  .colbtn { max-width: none; }
+  .kb-item-meta { display: none; } /* 窄屏收起次要信息，保标题/摘要可读 */
+}
+
+/* ===================== 无障碍：动画/扫描线全停 =====================
+   （v4.4 粒子引擎已移除，星空为纯 CSS——此处统一停其动画，静态星点保留） */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-delay: 0ms !important; /* v13：清编排 delay，否则停摆态仍有延迟不可见期（如 kb 描画 120/240ms） */
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .nav a:hover::after, .btn:hover::after { animation: none !important; opacity: 0 !important; }
+  /* v5 星空全家桶全停（星层/星云/流星/彗星含伪元素近层；vignette 静态免停） */
+  .skybox, .skybox *, .skybox::before, .skybox::after, .stars-b::after { animation: none !important; }
+  .topbar-glow { animation: none !important; opacity: .85; }
+}
+
+/* ===================== 主题切换浮窗（T1a：topbar 主题按钮 → ZB.modal） =====================
+   DOM 由 app.js ZB.openThemePicker 注入（.theme-grid > .theme-card ×7）。
+   样条色是各主题展示快照（此处的字面量即事实源，不引用运行时令牌——
+   卡片展示的是「该主题」的色而非当前主题）；当前主题 .active 高亮。
+   hover 零位移纪律：纯边框/辉光变化。 */
+.theme-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr));
+  gap: 0.625rem;
+}
+.theme-card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 0.4375rem;
+  font-family: inherit; text-align: left; cursor: pointer;
+  color: var(--ink);
+  background: rgba(var(--glass-panel-rgb), .55);
+  border: 1px solid var(--card-border);
+  border-radius: 0.6875rem;
+  padding: 0.625rem 0.75rem;
+  transition: border-color 160ms, box-shadow 160ms;
+}
+.theme-card:hover {
+  border-color: var(--card-border-hover);
+  box-shadow: 0 0 18px rgba(var(--cyan-rgb), .22);
+}
+.theme-card.active {
+  border-color: rgba(var(--cyan-rgb), .55);
+  box-shadow: 0 0 0 1px rgba(var(--cyan-rgb), .30), 0 0 20px rgba(var(--cyan-rgb), .18);
+}
+.theme-card .theme-swatches {
+  display: flex; width: 100%; height: 1.375rem; border-radius: 0.375rem; overflow: hidden;
+  border: 1px solid rgba(var(--edge-rgb), .18);
+}
+.theme-card .theme-swatches i { flex: 1; }
+.theme-card .theme-name { font-size: 0.84375rem; font-weight: 700; color: var(--ink-hi); }
+.theme-card .theme-sub { font-size: 0.6875rem; color: var(--ink-dim); margin-top: -0.25rem; }
+.theme-card.active .theme-name { color: var(--cyan); }
+/* 各主题样条快照（背景色块 + 高亮色块）；auto=夜/日拼合（跟随系统） */
+.theme-card[data-theme="night"] .sw-bg { background: #0a1228; }
+.theme-card[data-theme="night"] .sw-hi { background: #22d3ee; }
+.theme-card[data-theme="forest"] .sw-bg { background: #0a1f16; }
+.theme-card[data-theme="forest"] .sw-hi { background: #34d399; }
+.theme-card[data-theme="plum"] .sw-bg { background: #1d0a2e; }
+.theme-card[data-theme="plum"] .sw-hi { background: #c084fc; }
+.theme-card[data-theme="day"] .sw-bg { background: #ffffff; }
+.theme-card[data-theme="day"] .sw-hi { background: #1d4ed8; }
+.theme-card[data-theme="paper"] .sw-bg { background: #fffdf8; }
+.theme-card[data-theme="paper"] .sw-hi { background: #115e59; }
+.theme-card[data-theme="sky"] .sw-bg { background: #f8fcfd; }
+.theme-card[data-theme="sky"] .sw-hi { background: #0369a1; }
+.theme-card[data-theme="auto"] .sw-bg { background: linear-gradient(90deg, #0a1228 50%, #f5f8ff 50%); }
+.theme-card[data-theme="auto"] .sw-hi { background: linear-gradient(90deg, #22d3ee 50%, #1d4ed8 50%); }
+
+/* ===================== 界面缩放三档（v3：小/中/大；T3 改根字号方案；v10 布局 rem 化） =====================
+   弃 body zoom（Chromium 坐标记账错位族系：rect/事件命中对 zoom 因子
+   不一致 → 切档后指针漂移）改控根字号。v10 起布局尺寸全面 rem 化
+   （1rem=16px 基准）：font-size/padding/gap/margin/border-radius/
+   max-width（container 73.75rem）/minmax 轨道/表格列宽随档位整体缩放。
+   恒 px 红线（禁迁移）：①图表容器高度（#trendchart/#chartbody/
+   #perfchart/#dirschart——echarts init 确定尺寸契约）；②1px 边框/
+   分隔线；③星空装饰段与 --notch 角线等装饰几何；④本根字号三档自身；
+   ⑤999px 满圆；⑥fixed/absolute 定位偏移（backtop 22px、switch 滑块、
+   searchwrap svg left、th[data-sort]::after、scrollToY -110 类 JS 定位
+   补偿——布局稳定零连锁，定位恢复精确）；另媒体断点 780px 与滚动条
+   部件恒 px。md=缺省 16px 显式声明兜底；html[data-zoom] 由 app.js
+   mountTopbar 依据 localStorage('zb-zoom') 设置（键与取值不变，
+   用户无感迁移）；echarts canvas 字号由 app.js ZB.fsz 按档位乘算。 */
+html { font-size: 16px; }
+html[data-zoom="sm"] { font-size: 14px; }
+html[data-zoom="lg"] { font-size: 19px; }
+
+/* ===================== M3 耗时明细（弹窗「耗时」页签 + sessions 耗时排行卡） =====================
+   复用族：.seg 页签/牌 pill/tablewrap 表壳/sid 弱化小字/edge 令牌；零位移动画
+   （仅背景/边框过渡与箭头 transform，同 .sess-g-arrow 先例）。 */
+
+/* 弹窗双页签：.seg 复用，仅调紧凑一档（同 .charttabs button 覆盖范式） */
+.modal-tabs { margin-bottom: 0.75rem; }
+.modal-tabs .seg button { padding: 0.3125rem 1rem; font-size: 0.78125rem; }
+
+/* 耗时页签：摘要行 + 轮次表（行点击展开，hover 提示；展开态左缘竖条同组头行） */
+.lat-summary {
+  display: flex; flex-wrap: wrap; gap: 0.25rem 1.125rem;
+  margin-bottom: 0.625rem; font-size: 0.78125rem; color: var(--ink-2);
+}
+.lat-summary b { color: var(--ink-hi); font-variant-numeric: tabular-nums; }
+.lat-table { table-layout: fixed; min-width: 40rem; }
+.lat-table th, .lat-table td { white-space: nowrap; }
+.lat-table td:first-child { width: 2.75rem; }
+.lat-turn { cursor: pointer; }
+tr.lat-turn.open td { box-shadow: inset 3px 0 0 var(--ink-hi); }
+.lat-turn-detail td { background: rgba(var(--edge-rgb), .10); }
+.lat-sub { margin: 0.375rem 0 0.625rem; }
+.lat-sub h4 { margin: 0 0 0.375rem; font-size: 0.78125rem; color: var(--ink-hi); }
+.lat-subtable { table-layout: fixed; min-width: 30rem; }
+.lat-subtable th, .lat-subtable td { white-space: nowrap; }
+/* 长字段（model_id/provider/error_type）单行省略：td 定宽由 table-layout
+   fixed 均分，span 层 ellipsis；全名走 title 悬停（禁 JS 截断红线） */
+.lat-ell { display: block; overflow: hidden; text-overflow: ellipsis; }
+
+/* sessions 耗时排行折叠卡：头点击切换（箭头三角同 .sess-g-arrow 形态），
+   双表并排 grid（窄屏单列）；会话行 hover 同表格通用反色 */
+.perfrank-head { display: flex; align-items: center; cursor: pointer; user-select: none; }
+.perfrank-head h2 { margin: 0; }
+.perfrank-head:hover h2 { color: var(--cyan-b); }
+.perfrank-arrow {
+  display: inline-block; width: 0; height: 0; flex: none;
+  border-top: 5px solid rgba(var(--sky-rgb), .8);
+  border-left: 4px solid transparent; border-right: 4px solid transparent;
+  margin: 0 0.5rem 0.125rem 0.125rem; vertical-align: middle;
+  transition: transform 160ms;
+}
+.perfrank:not(.open) .perfrank-arrow { transform: rotate(-90deg); }
+.perfrank-body { margin-top: 0.625rem; }
+.perfrank-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.875rem; }
+.perfrank-col h3 {
+  margin: 0 0 0.5rem; font-size: 0.8125rem; font-weight: 600; color: var(--ink-2);
+}
+.perftable { table-layout: fixed; min-width: 26rem; }
+.perftable th, .perftable td { white-space: nowrap; }
+.perftable tbody tr[data-sid] { cursor: pointer; }
+/* 总时长粗体限定会话行（工具表末列=错误数不粗体） */
+.perftable tbody tr[data-sid] td:last-child { font-weight: 700; }
+/* 会话列徽标+省略标题：title 单行 ellipsis（.perf-ell span 层），cell 内
+   baseline 对齐 */
+.perf-cell { overflow: hidden; }
+.perf-cell .perf-ell {
+  display: inline-block; max-width: 100%; overflow: hidden;
+  text-overflow: ellipsis; vertical-align: middle;
+}
+.perf-total { font-weight: 700; }
+@media (max-width: 62rem) { .perfrank-grid { grid-template-columns: 1fr; } }
+
+/* ============================================================
+   项目台账页（/projects，2026-11-16 REQ-001）——色值全走 :root 令牌
+   （琥珀=未决警示、teal 绿=已交付/已验收、石板灰=搁置/作废），布局
+   rem 化与全站一致；表格 CSS ellipsis（table-layout fixed + span 层）。
+   ============================================================ */
+.lgchips { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.75rem 0; }
+.lg-chip {
+  display: inline-flex; align-items: center; gap: 0.4rem;
+  font-family: var(--font); font-size: 0.84375rem; color: var(--ink);
+  background: var(--card-bg); border: 1px solid var(--card-border);
+  border-radius: 999px; padding: 0.35rem 0.8rem; cursor: pointer;
+  transition: border-color 160ms, box-shadow 160ms;
+  max-width: 20rem;
+}
+.lg-chip .pill { font-size: 0.6875rem; padding: 0.05rem 0.45rem; }
+.lg-chip:hover { border-color: var(--card-border-hover); box-shadow: 0 0 12px rgba(var(--cyan-rgb), .12); }
+.lg-chip.active {
+  border-color: rgba(var(--cyan-rgb), .55);
+  color: var(--cyan-b);
+  box-shadow: 0 0 14px rgba(var(--cyan-rgb), .18);
+}
+.lg-chip-skel { display: inline-block; width: 16rem; height: 2.1rem; border-radius: 999px; }
+.lglayout { display: grid; grid-template-columns: minmax(0, 1fr) 21rem; gap: 0.9rem; align-items: start; }
+@media (max-width: 62rem) { .lglayout { grid-template-columns: 1fr; } }
+.lgmain, .lgaside { min-width: 0; }
+.lgaside .sub { margin-bottom: 0.4rem; }
+.lgtable { table-layout: fixed; }
+/* 列宽契约类（v19 自 app.js 模板串内联 width 迁入——HTML 零内联样式）：
+   w-* 为三表 th 共用/专有档位；pending 表 td 用 wp- 前缀（该表同挂
+   lgtable 类，前缀区分避免与 th 档位 w-sev 串档） */
+.lgtable .w-id { width: 6.5rem; }
+.lgtable .w-status { width: 5.5rem; }
+.lgtable .w-deliv { width: 9rem; }
+.lgtable .w-sev { width: 3.5rem; }
+.lgtable .w-ts { width: 9.5rem; }
+.lgtable .w-kind { width: 4rem; }
+.lgtable .w-item { width: 6rem; }
+.lgpend .wp-sev { width: 5rem; }
+.lgpend .wp-id { width: 5.5rem; }
+/* 标题/说明类长文本列：span 层 ellipsis（全名走 title 悬停，禁 JS 截断） */
+.lgtable .lg-ell {
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.lgtable td { overflow: hidden; }
+.lgpend .lg-pendrow { cursor: pointer; }
+.lgpend .lg-pendrow:hover td { background: rgba(var(--cyan-rgb), .07); }
+/* 最新续接点信息卡（M4）：纯静态文本无图表无动画；时间 pill 用琥珀
+   （orange）对齐台账未决警示语义；plan 文件名右置 span 层 ellipsis。 */
+.lgcp {
+  margin: 0.55rem 0 0.75rem; padding: 0.5rem 0.7rem;
+  background: var(--card-bg); border: 1px solid var(--card-border);
+  border-radius: 10px; min-width: 0;
+}
+.lgcp-head { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+.lgcp-head .lbl { font-size: 0.75rem; color: var(--ink); white-space: nowrap; }
+.lgcp-head .pill { flex: none; }
+.lgcp-code { font-size: 0.75rem; color: var(--cyan-b); }
+.lgcp-plan { flex: 1 1 auto; min-width: 0; text-align: right; }
+.lgcp-plan .lg-ell { font-size: 0.75rem; color: var(--ink); }
+.lgcp-narr { margin-top: 0.3rem; font-size: 0.75rem; color: var(--ink); opacity: 0.85; }
+.lgcp-narr .lg-ell {
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}

@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>会话 · zb</title>
+<!-- v7：设置浮窗全局化后本页也注入写 token（占位符唯一出现，servePage 单次 Replace） -->
+<script>const ZB_TOKEN = __ZB_TOKEN__;</script>
+<link rel="stylesheet" href="/static/theme.css">
+<script>/* T1a 防主题闪烁：渲染前读 zb-theme 设 data-theme（读失败或非法值走
+     :root 默认 night；auto 档按系统 prefers-color-scheme 解析为 night/day） */
+try{var zt=localStorage.getItem('zb-theme');if(['night','forest','plum','day','paper','sky'].indexOf(zt)<0)zt=(window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'day':'night';document.documentElement.dataset.theme=zt;}catch(e){}</script>
+<script src="/static/mock.js"></script>
+<script src="/static/vendor/echarts.min.js"></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body data-page="sessions">
+<main class="container">
+  <!-- v8 全局统计分区（v9 保留）：错误图为全库口径，不随下方会话表交互变化 -->
+  <section id="globalstats">
+    <div class="gs-head">全局统计</div>
+    <div class="gs-note">错误统计与会话列表均为全库口径（跨日合并，最多显示 2000 条）</div>
+    <div id="errchart"></div>
+  </section>
+  <div class="pagehead">
+    <div>
+      <h1>会话体检</h1>
+      <div class="sub">跨日合并 · 列头点击排序 · 点击行查看异常详情（上下文峰值 / 净输入 / 超大请求 / 错误分类）</div>
+    </div>
+  </div>
+  <div id="status" class="status"></div>
+  <!-- v9 合并表：列头静态常驻（th[data-sort] 供排序绑定与结构断言，方向
+       指示只切 class）；tbody/listpager 由 app.js 重建，骨架行占位 -->
+  <div id="content">
+    <!-- M3 耗时排行：默认折叠卡，展开才拉 /api/perf/sessions + /api/perf/tools
+         （懒加载+展开态 class 由 app.js pages.sessions 维护）；会话行点击复用
+         异常详情弹窗（弹窗内「耗时」页签看轮次明细）。 -->
+    <div class="card enter perfrank" id="perfrank">
+      <div class="perfrank-head">
+        <span class="perfrank-arrow"></span>
+        <h2>会话耗时排行（近7天）</h2>
+      </div>
+      <div class="perfrank-body" hidden>
+        <div class="perfrank-grid">
+          <div class="perfrank-col" id="perf-sessions"></div>
+          <div class="perfrank-col" id="perf-tools"></div>
+        </div>
+      </div>
+    </div>
+    <div class="card enter">
+      <h2>会话列表</h2>
+      <div class="tablewrap">
+        <table class="sesstable">
+          <thead><tr>
+            <th data-sort="date">日期</th>
+            <th data-sort="directory">项目</th>
+            <th data-sort="title">会话</th>
+            <th class="num" data-sort="total">用量</th>
+            <th class="num" data-sort="requests">请求</th>
+            <th class="num" data-sort="errors">错误</th>
+            <th class="num" data-sort="error_rate">错误率</th>
+          </tr></thead>
+          <tbody id="sessbody">
+            <tr><td colspan="7"><div class="skeleton" style="height:220px"></div></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <!-- v15 条9：分组复选框挪至 pager 行靠后（原 pagehead 处移出）——
+           .pager-slot 是 makePager 挂点（render 重建只清槽），label 静态
+           常驻槽后=同行靠后；id 不变（绑定与 TestUIPages 断言不受影响）。 -->
+      <div class="listpager sess-pager-row">
+        <div class="pager-slot"></div>
+        <label class="sess-group-toggle"><input type="checkbox" id="sess-group" checked> 按项目分组展开</label>
+      </div>
+    </div>
+  </div>
+</main>
+</body>
+</html>

@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>zb 知识库</title>
+<!-- 契约：本行是全文档首个 script 且下方 token 占位符唯一出现——serveKB
+     服务端单次 Replace 仅替换首个命中，勿在本文件其他位置复写该占位符。 -->
+<script>const ZB_TOKEN = __ZB_TOKEN__;</script>
+<link rel="stylesheet" href="/static/theme.css">
+<script>/* T1a 防主题闪烁：渲染前读 zb-theme 设 data-theme（读失败或非法值走
+     :root 默认 night；auto 档按系统 prefers-color-scheme 解析为 night/day） */
+try{var zt=localStorage.getItem('zb-theme');if(['night','forest','plum','day','paper','sky'].indexOf(zt)<0)zt=(window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'day':'night';document.documentElement.dataset.theme=zt;}catch(e){}</script>
+<!-- /kb 正文 Markdown 渲染：vendored marked 4.3.0 UMD（须先于 app.js 加载；
+     缺失时 app.js ZB.md fail-open 回退纯文本，页面不空白） -->
+<script src="/static/vendor/marked.min.js"></script>
+<script>/* mock 契约层仅 ?mock=1 脱机预览需要（83KB）：document.write 同步
+     注入保持在原 mock.js 标签位置，解析期执行先于 defer 的 app.js，mock
+     层就位时机与原标签一致；<\/script> 反斜杠防内联脚本被提前闭合。 */
+if (location.search.indexOf('mock=1') >= 0) document.write('<script src="/static/mock.js"><\/script>')</script>
+<script src="/static/app.js" defer></script>
+</head>
+<body data-page="kb">
+<main class="container">
+  <div class="hero">
+    <h1>知识检索</h1>
+    <p>四分栏浏览与全文检索——候选教训审核入库、错误教训、知识库方案、环境速查；搜索词留空即浏览该栏全量</p>
+    <!-- 四分栏（v3 三分栏 + env 环境速查：卡片式大按钮，选中态由 app.js 切换；
+         条数徽标 /api/stats 填充）。v13 T5：图标内 path/polyline/line 带
+         pathLength="100" 归一化路径长，供 theme.css 描画动画
+         dasharray/dashoffset=100 统一语义（勿删）。 -->
+    <div class="colbtns" id="colbtns">
+      <button class="colbtn" id="col-review" type="button">
+        <span class="colrow">
+          <svg class="colicon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline pathLength="100" points="22 12 16 12 14 15 10 15 8 12 2 12"/><path pathLength="100" d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+          <span class="colcount num" id="cnt-review"><span class="skeleton"></span></span>
+        </span>
+        <span class="colname">待审核入库</span>
+        <span class="colsub">自动聚类出的候选教训，人工审核后并入错误库</span>
+      </button>
+      <button class="colbtn active" id="col-lessons" type="button">
+        <span class="colrow">
+          <svg class="colicon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path pathLength="100" d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line pathLength="100" x1="12" y1="9" x2="12" y2="13"/><line pathLength="100" x1="12" y1="17" x2="12.01" y2="17"/></svg>
+          <span class="colcount num" id="cnt-lessons"><span class="skeleton"></span></span>
+        </span>
+        <span class="colname">错误教训</span>
+        <span class="colsub">踩坑现象 · 根因 · 正确模式三段式沉淀</span>
+      </button>
+      <button class="colbtn" id="col-knowledge" type="button">
+        <span class="colrow">
+          <svg class="colicon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path pathLength="100" d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path pathLength="100" d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <span class="colcount num" id="cnt-knowledge"><span class="skeleton"></span></span>
+        </span>
+        <span class="colname">知识库方案</span>
+        <span class="colsub">工具链与环境经验，别名可检索</span>
+      </button>
+      <button class="colbtn" id="col-env" type="button">
+        <span class="colrow">
+          <svg class="colicon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path pathLength="100" d="M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20z"/><line pathLength="100" x1="2" y1="12" x2="22" y2="12"/><path pathLength="100" d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          <span class="colcount num" id="cnt-env"><span class="skeleton"></span></span>
+        </span>
+        <span class="colname">环境速查</span>
+        <span class="colsub">主机/连接方式/命令套路等环境事实</span>
+      </button>
+    </div>
+    <div class="searchbar">
+      <div class="searchwrap">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+        <input id="q" type="search" placeholder="搜教训摘要/根因关键词" autofocus>
+      </div>
+      <button id="go" class="btn" type="button">确定</button>
+    </div>
+    <!-- T2 排序条：app.js 按当前栏动态填充（lessons=日期/频次两键、knowledge=
+         入库时间单键＋「＋ 新增知识」入口按钮（T3 知识入库通道，id=know-add）、
+         review 隐藏）；方向指示与点击行为见 pages.kb -->
+    <div class="kb-sortbar" id="sortbar"></div>
+  </div>
+  <div id="status" class="status" style="text-align:center"></div>
+  <!-- v3 三分栏：三栏数据统一渲染于此（原 #explore 快捷探索与 #candidates-sec 已并入） -->
+  <div id="results"></div>
+</main>
+</body>
+</html>

@@ -1,0 +1,406 @@
+// hookstop.go：Stop hook 自动续接点进程壳（2026-11-04）。回合结束判定
+// 是否需写 checkpoint；需要则 stdout 输出单行 {"decision":"block",...}
+// 请求客户端续跑（官方最多 3 次）。其余一切路径静默 exit 0——Stop hook
+// 绝不可卡死会话（领域致命项 1：熔断/异常/fail-open 全在 exit 0 收口）。
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"zb/internal/checkpoint"
+	"zb/internal/cliops"
+	"zb/internal/deliveryguard"
+	"zb/internal/ledger"
+	"zb/internal/paths"
+)
+
+// stopEvent 是 Stop hook stdin 的判定相关子集。真实样本
+// （tmp/stop-hook-stdin.json）同时出现 snake_case 与 camelCase 两套键，
+// 双形态都接受——任一为 true 即熔断；session/末段文本键同款多键容错
+// （2026-11-08 双门取数）。
+type stopEvent struct {
+	Cwd                 string `json:"cwd"`
+	StopHookActive      bool   `json:"stop_hook_active"`
+	StopHookActiveCamel bool   `json:"stopHookActive"`
+	SessionID           string `json:"session_id"`
+	SessionIDCamel      string `json:"sessionId"`
+	LastAssistant       string `json:"last_assistant_message"`
+	ResponseText        string `json:"responseText"`
+}
+
+// sessionID 归一：snake/camel 任一非空即用（snake 优先）。
+func (ev stopEvent) sessionID() string {
+	if ev.SessionID != "" {
+		return ev.SessionID
+	}
+	return ev.SessionIDCamel
+}
+
+// finalText 归一：末段 stdin 快照（last_assistant_message 优先，仅交叉
+// 验证用——判定以 part 时间最大段为准）。
+func (ev stopEvent) finalText() string {
+	if ev.LastAssistant != "" {
+		return ev.LastAssistant
+	}
+	return ev.ResponseText
+}
+
+// cmdHookStop 是 main 的 Stop hook 入口（恒 exit 0）。
+func cmdHookStop(args []string) int {
+	return hookStopRun(args, os.Stdin, os.Stdout, nil)
+}
+
+// hookStopRun 与进程壳分离的 IO 核（测试注入 stdin/stdout 与机械态采集
+// 依赖）。返回码恒 0：flag 错误、stdin 读失败、JSON 破损、判定异常全部
+// 静默放行。判定顺序（领域致命项 2）：熔断 → 双门 → 机械态落库——熔断
+// =true 时全部跳过（拦停续跑后的第二次 Stop 直接放行，客户端 3 次上限外
+// 的硬保险）。commit 覆盖检查分支已退役（2026-11-16 M2，b6f7648 误拦源）：
+// 进度留痕改由链末自动机械态承接，模型零负担。
+func hookStopRun(args []string, stdin io.Reader, stdout io.Writer, deps *cpDeps) (code int) {
+	defer func() {
+		if recover() != nil {
+			code = 0 // fail-open：判定链 panic（sqlite 转译层等）兜成静默放行，
+			// 绝不让 panic 逃逸成非零 exit 破坏恒 0 契约（posttool 壳同款）。
+		}
+	}()
+	flagSet := flag.NewFlagSet("hook-stop", flag.ContinueOnError)
+	flagSet.SetOutput(io.Discard) // 诊断不外泄（stdout 只许协议 JSON）
+	// --db 仅供测试注入假库；生产恒缺省自动解析（与 steer 同源的 ZCode
+	// 客户端库），install 条目（exe+args）零改动、部署即生效。
+	dbFlag := flagSet.String("db", "", "ZCode db.sqlite 路径（缺省自动解析；双门取数）")
+	// --data 台账库数据目录（2026-11-16 缺口提醒用；缺省 paths.DBDir()，
+	// 同样零 install 条目改动）。
+	ledgerData := flagSet.String("data", "", "数据目录（台账库所在；缺省运行时解析）")
+	if err := flagSet.Parse(args); err != nil {
+		return 0
+	}
+	raw, err := io.ReadAll(io.LimitReader(stdin, 1<<20))
+	if err != nil || len(raw) == 0 {
+		return 0
+	}
+	var ev stopEvent
+	if err := json.Unmarshal(raw, &ev); err != nil {
+		return 0
+	}
+	fused := ev.StopHookActive || ev.StopHookActiveCamel
+	if fused {
+		return 0
+	}
+	// 台账缺口提醒（2026-11-16 裁决 8，B 缺口计算+C block 出口）：会话有
+	// git 提交未入台账 events 时节流后单独 block——单 JSON 出口不叠第二个。
+	// 库不存在/无缺口/任何异常静默（GapNote 自带 recover；本壳的 defer
+	// recover 兜底防逃逸）。
+	ledgerDir := *ledgerData
+	if ledgerDir == "" {
+		ledgerDir = paths.DBDir()
+	}
+	// 探测总预算起表（t0=链入口，GapNote 为第一探测）：单一时钟贯穿
+	// GapNote→双门→机械态三段，总预算 stopProbeBudget 由注册超时推导。
+	// GapNote 源内 git 硬限在本包调不了，等待上限 min(stopGapNoteCap, 剩余)。
+	bud := newCPBudget()
+	gap := ""
+	if ev.Cwd != "" && ev.sessionID() != "" {
+		if l := bud.left(); l > 0 {
+			gap = gapNoteCapped(ledgerDir, ev.Cwd, ev.sessionID(), min(stopGapNoteCap, l))
+		} else {
+			fmt.Fprintln(os.Stderr, "Stop 探测降级: GapNote 预算耗尽")
+		}
+	}
+	if gap != "" {
+		if ledger.RemindAllow(ledgerDir, ev.sessionID(), time.Now()) {
+			return writeBlock(stdout, gap)
+		}
+	}
+	// 双门分支（2026-11-08，保留项：commit 覆盖检查已退役，双门与 GapNote
+	// 不动）。db 路径缺省自动解析；Run 内一切异常 fail-open 放行，绝不卡死
+	// 会话。
+	dbPath := *dbFlag
+	if dbPath == "" {
+		dbPath = deliveryguard.DefaultDBPath()
+	}
+	if blocked, dreason := deliveryguard.Run(dbPath, ev.sessionID(), ev.finalText(), os.Stderr); blocked {
+		return writeBlock(stdout, dreason)
+	}
+	// M2 自动机械态（判定链末尾追加，设计「写路径 1」）：采集 {session, ts,
+	// git HEAD, dirty 数, task/ 最新计划} 落 kind=checkpoint 事件。全 fail-
+	// open：库不存在=零副作用，任何失败 stderr 一行+meta 失败计数——绝不
+	// 影响上方既有 decision 输出与退出码。
+	// 顺带收口在链内预算里（waitStopCheckpoint：进入门按写窗预留、等待
+	// 按 bud.left() 硬封顶）。
+	waitStopCheckpoint(ledgerDir, ev.Cwd, ev.sessionID(), deps, os.Stderr, bud, bud.left())
+	return 0
+}
+
+// cpHookPlanTimeout 机械态采集单次 git 硬限上限（posttool GitHead 同参
+// 形态；hook 恒快进快出）。2026-11-18 5s→2s（Stop 链改预算制）；
+// 2026-11-26 2s→900ms：总预算改由注册超时推导后只有 4.2s，两次探测各 2s
+// 就能吃满。实际硬限取 probeTimeout=min(本值, 剩余−写窗预留)；posttool
+// 不共用本常量，零影响。
+const cpHookPlanTimeout = 900 * time.Millisecond
+
+// stopOutputReserve 注册超时里留给输出与进程退出的余量（硬要求 ≥500ms；
+// 多出部分覆盖进程启动与 stdin 读取——预算时钟 t0 在 stdin 读完后才起表，
+// 此前开销 ZCode 同样计入超时）。
+const stopOutputReserve = 800 * time.Millisecond
+
+// stopProbeBudget Stop 链内部总预算（GapNote/双门/机械态三段共用单一
+// 时钟，t0=链入口），由注册超时推导：cliops.HookTimeout()（install 写入
+// 条目的 timeoutMs；zcode.cjs resolveHookTimeoutMs 实证条目值优先于
+// hooks.timeoutMs）减 stopOutputReserve。2026-11-26 之前硬编码 6s，大于
+// 注册超时 5s——内部预算大于外部超时，最坏 ZCode 先超时杀进程丢弃
+// stdout，双门的 block 输出随之失效（TestStopBudgetBelowRegisteredTimeout
+// 守卫）。各段上限全部落在本预算内：
+//   - GapNote ≤ stopGapNoteCap（源内 git 硬限在 internal/ledger 调不了，
+//     gapNoteCapped 封顶等待）；
+//   - 双门 deliveryguard.Run 不可封顶（它决定 stdout，必须等到结论；
+//     按单条查询 busy_timeout 2000ms 计，GapNote 封顶后进入它时剩余仍
+//     ≥3.2s——两条查询叠加时此期望不成立，见下方已知残留）；
+//   - 机械态：进入门+写窗门（cpWriteReserve）+ waitStopCheckpoint 按
+//     bud.left() 硬封顶等待。
+//
+// 已知残留（2026-11-26 订正，预算数值不动）：deliveryguard.Run 内是两条
+// 查询（session_input 最新 promoted 行 + part 文本段，见 internal/
+// deliveryguard/query.go 的 UserTurnMessage/TurnTextSegs），共用一条
+// busy_timeout 2000ms 的只读连接，各可等满——ZCode db 被写锁占用时理论
+// 最坏 ~4s 而非 ~2s；前置 GapNote（≤stopGapNoteCap）叠上去约 5s，越过
+// 4.2s 内部预算乃至 5s 注册超时（双门不可封顶，预算对它只是期望值）。
+// WAL 下读写不互斥，等满属小概率；真越界时后果仅是该次 Stop 输出被
+// ZCode 按注册超时丢弃（fail-open：少一次 block/提醒，不卡会话），其后
+// 机械态进入门因 bud.left() 耗尽自然跳过。
+var stopProbeBudget = cliops.HookTimeout() - stopOutputReserve
+
+// stopGapNoteCap GapNote 单次等待上限（台账缺口提醒是提醒面非门禁面：
+// 病态 repo 下宁可静默，不挤占双门与机械态预算）。
+const stopGapNoteCap = time.Second
+
+// cpBudget Stop 链预算单一时钟（hookStopRun 链入口 newCPBudget 起表，各段
+// 调用点查 left()；nil/零值=满额放行——直调/既有测试零行为差异）。
+type cpBudget struct{ t0 time.Time }
+
+// newCPBudget 链入口起表。
+func newCPBudget() *cpBudget { return &cpBudget{t0: time.Now()} }
+
+// left 剩余预算，耗尽钳到 0；nil/未起表=满额。
+func (b *cpBudget) left() time.Duration {
+	if b == nil || b.t0.IsZero() {
+		return stopProbeBudget
+	}
+	if d := stopProbeBudget - time.Since(b.t0); d > 0 {
+		return d
+	}
+	return 0
+}
+
+// cpDeps Stop 机械态采集依赖（nil 指针/nil 字段=生产实现；测试注入假实现
+// 零 git/文件依赖）。
+type cpDeps struct {
+	head  func(dir string) (sha string, ok bool)
+	dirty func(dir string) int
+	plan  func(dir string) (path string, ok bool)
+}
+
+// resolve 补齐 nil 字段：HEAD=ledger.GitHead（权威重执行形态）、dirty=
+// ledger.GitDirtyCount（porcelain 行数）、plan=checkpoint.OSFiles.NewestPlan
+// （mtime 最新、_ 模板/归档除外）。git 探测硬限随链预算收紧：每次调用取
+// probeTimeout(bud)=min(单步上限, 剩余−写窗预留)；bud 只读（闭包在机械态
+// goroutine 内调用，主链此后不再触碰 deps）。
+func (d *cpDeps) resolve(bud *cpBudget) *cpDeps {
+	if d == nil {
+		d = &cpDeps{}
+	}
+	if d.head == nil {
+		d.head = func(dir string) (string, bool) {
+			sha, _, _, err := ledger.GitHead(dir, probeTimeout(bud))
+			return sha, err == nil && sha != ""
+		}
+	}
+	if d.dirty == nil {
+		d.dirty = func(dir string) int { return ledger.GitDirtyCount(dir, probeTimeout(bud)) }
+	}
+	if d.plan == nil {
+		d.plan = func(dir string) (string, bool) {
+			pf, ok := checkpoint.OSFiles{}.NewestPlan(dir)
+			return pf.Path, ok
+		}
+	}
+	return d
+}
+
+// recordStopCheckpoint Stop 自动机械态落库（设计验收 2）：短锁窗 1.5s
+// （WriteCheckpointHook——hook 路径禁 CLI 4s 排队）+300s 节流（同 session
+// |now-ts|≤FreshWindow 且 HEAD 未变 → 跳过，HEAD 变化强制写）+StopDedupKey
+// 分钟收敛。预算两道门（bud 单一时钟，2026-11-26 起总预算由注册超时推导）：
+// 探测门=剩余 > 写窗预留，不足即跳过该探测、字段落零值+warn 一行降级标记
+// （checkpoint 仍是合法零值记录）；写窗门=剩余 ≥ 写窗预留才抢锁，锁等待
+// （≤1.5s）由此落在链内预算里。fail-open 铁律：库不存在=零副作用
+// （posttool「未建库静默」同款）；打开失败/锁占用/写入失败=stderr 一行+
+// meta 失败计数（写不进就算了），recover 兜底防 panic 逃逸。
+func recordStopCheckpoint(dataDir, cwd, session string, deps *cpDeps, warn io.Writer, bud *cpBudget) {
+	defer func() {
+		if recover() != nil {
+			warnOne(warn, "zb hook-stop: 机械态采集异常（fail-open）")
+		}
+	}()
+	if strings.TrimSpace(dataDir) == "" || strings.TrimSpace(cwd) == "" ||
+		strings.TrimSpace(session) == "" {
+		return
+	}
+	st, err := ledger.OpenExisting(dataDir, cwd)
+	if errors.Is(err, os.ErrNotExist) {
+		return // 未建库=零副作用
+	}
+	if err != nil {
+		warnOne(warn, "zb hook-stop: 台账库打开失败（fail-open）: "+err.Error())
+		return
+	}
+	defer st.Close()
+	d := deps.resolve(bud)
+	now := time.Now()
+	// 探测门：剩余须多于写窗预留（探测后还得留出抢锁窗口）；跳过=字段落
+	// 零值，与探测失败同形态。
+	sha := ""
+	if bud.left() > cpWriteReserve {
+		if s, ok := d.head(cwd); ok {
+			sha = strings.TrimSpace(s)
+		}
+	} else {
+		warnOne(warn, "Stop 探测降级: GitHead 预算耗尽")
+	}
+	dirtyN := 0
+	if bud.left() > cpWriteReserve {
+		dirtyN = d.dirty(cwd)
+		if dirtyN < 0 {
+			dirtyN = 0
+		}
+	} else {
+		warnOne(warn, "Stop 探测降级: GitDirtyCount 预算耗尽")
+	}
+	planPath := ""
+	if p, ok := d.plan(cwd); ok {
+		planPath = p
+	}
+	// 节流：同会话最新 checkpoint 在 300s 窗内且 HEAD 未变 → 跳过（对齐
+	// posttool FreshWindow 先例）；HEAD 变化=新工作段，强制落一条。
+	if row, qerr := st.LatestCheckpoint(session); qerr == nil && row != nil &&
+		row.Parsed != nil && row.Parsed.GitHead == sha && !row.Parsed.Ts.IsZero() {
+		if dtime := now.Sub(row.Parsed.Ts); dtime <= ledger.FreshWindow && dtime >= -ledger.FreshWindow {
+			return
+		}
+	}
+	// 写窗门：剩余不足写窗预留不再抢锁——锁等待会计入链内预算，宁可丢这
+	// 一条机械态（下回合 HEAD/节流判定照常补上）。
+	if bud.left() < cpWriteReserve {
+		warnOne(warn, "Stop 探测降级: 写窗预算不足，放弃落库（fail-open）")
+		return
+	}
+	cp := ledger.Checkpoint{Kind: "stop", PlanPath: planPath, GitHead: sha,
+		SessionID: session, Dirty: dirtyN, Ts: now}
+	if err := st.WriteCheckpointHook(cp, ledger.StopDedupKey(session, head8(sha), now)); err != nil {
+		warnOne(warn, "zb hook-stop: checkpoint 写入放弃（fail-open）: "+err.Error())
+		_ = st.NoteCheckpointWriteFailure() // doctor 失败计数；写不进就算了
+	}
+}
+
+// cpWriteReserve 机械态写窗预留：对齐 ledger 包 checkpoint hook 写锁窗
+// cpHookLockTimeout（1.5s，未导出——改那边须同步改这边）。两处预算门共用
+// 同一口径：探测可用=剩余−本预留；写入与进入机械态要求剩余 ≥ 本预留。
+// 锁等待由此计入链内总预算，常规路径下抢锁等待走完仍在预算内，不落到被
+// waitStopCheckpoint 截断。
+const cpWriteReserve = 1500 * time.Millisecond
+
+// probeTimeout 单次 git 探测硬限：min(单步上限, 剩余预算−写窗预留)。钳到
+// ≥1ms——context.WithTimeout 对非正值立即过期；调用方预算门已保证为正，
+// 此处只防零值边界。
+func probeTimeout(bud *cpBudget) time.Duration {
+	d := min(cpHookPlanTimeout, bud.left()-cpWriteReserve)
+	if d < time.Millisecond {
+		return time.Millisecond
+	}
+	return d
+}
+
+// gapNoteCapped GapNote 加链级等待封顶：GapNote 自带 recover 且只读（只读
+// 库句柄+git log），其内部 git 硬限硬编码在 internal/ledger、本包调不了
+// ——等待超过 limit 即放弃，返回空（提醒面 fail-open）。放任的 goroutine
+// 至多活到那个内部硬限，进程退出一并消亡。
+func gapNoteCapped(ledgerDir, cwd, session string, limit time.Duration) string {
+	ch := make(chan string, 1)
+	go func() { ch <- ledger.GapNote(ledgerDir, cwd, session) }()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case note := <-ch:
+		return note
+	case <-timer.C:
+		return ""
+	}
+}
+
+// waitStopCheckpoint 机械态落库的预算门与硬封顶（2026-11-26）：
+//   - 进入门：剩余预算不足写窗（cpWriteReserve）即整体跳过——不开库、
+//     不探测、不抢锁；
+//   - 等待硬封顶：OpenExisting/LatestCheckpoint/写事务的 busy 等待在
+//     internal/ledger 各带 2000ms 超时，本包限不了时，故机械态在 goroutine
+//     内跑，主链最多等 wait（生产=bud.left()），到点放弃等待直接返回。
+//
+// 返回的 done 在后台机械态结束时关闭（进入门未过=已关闭）：生产调用方
+// 不等它（进程随即退出），测试凭它确认后台已收尾再清理临时目录。
+// 放弃=丢一条机械态 checkpoint（增值非关键路径，fail-open 铁律），未提交
+// 事务由 SQLite 回滚；换来的是 Stop hook 绝不撞注册超时——超时会让 ZCode
+// 杀进程丢弃 stdout，双门已写好的 block 输出一并失效。降级行直写 os.Stderr
+// ：后台 goroutine 可能仍在写 warn，bytes.Buffer 类 writer 非并发安全。
+func waitStopCheckpoint(dataDir, cwd, session string, deps *cpDeps, warn io.Writer, bud *cpBudget, wait time.Duration) (done <-chan struct{}) {
+	if bud.left() < cpWriteReserve {
+		fmt.Fprintln(os.Stderr, "Stop 探测降级: 机械态预算不足，跳过（fail-open）")
+		closed := make(chan struct{})
+		close(closed)
+		return closed
+	}
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		recordStopCheckpoint(dataDir, cwd, session, deps, warn, bud)
+	}()
+	if wait < time.Millisecond {
+		wait = time.Millisecond
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-finished:
+	case <-timer.C:
+		fmt.Fprintln(os.Stderr, "Stop 探测降级: 机械态超预算，放弃等待（fail-open）")
+	}
+	return finished
+}
+
+// head8 sha 前 8 位（dedup 键形态约定；不足原样）。
+func head8(sha string) string {
+	if len(sha) > 8 {
+		return sha[:8]
+	}
+	return sha
+}
+
+// writeBlock 输出单行严格两键续跑 JSON（checkpoint.ContinueOutput 形态，
+// 禁多余键）；写失败仍恒 0（客户端已断开，绝不让 Stop hook 抛错）。
+func writeBlock(stdout io.Writer, reason string) int {
+	out, err := json.Marshal(checkpoint.ContinueOutput{
+		Decision: checkpoint.DecisionBlock,
+		Reason:   reason,
+	})
+	if err != nil {
+		return 0
+	}
+	if _, err := fmt.Fprintln(stdout, string(out)); err != nil {
+		return 0
+	}
+	return 0
+}

@@ -1,0 +1,19 @@
+*.db
+*.db-shm
+*.db-wal
+# data/ 整体不入库，但 changelog.jsonl 是 git 权威源（双机同步载体），
+# 须反排除（父目录用 data/* 而非 data/，否则 ! 排除不生效）。
+data/*
+!data/changelog.jsonl
+backup/
+zb.exe
+zb-darwin-*
+dist/
+*.exe~
+# 临时探针/诊断文件（终审清理：防 tmp 前缀临时脚本与截图再入库）
+tmp/
+tmp-*
+# 密钥/凭据单独目录（2026-09-13 项目目录约定）：永不提交、永不同步
+secret/
+# Python 字节码缓存
+__pycache__/

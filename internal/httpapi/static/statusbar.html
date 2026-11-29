@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>状态条 · zb</title>
+<!-- token 注入占位（servePageWithToken 单次 Replace 契约，usage/projects 页同款；
+     本页只读展示（安装态/预览）——写接口全在 /settings#statusbar） -->
+<script>const ZB_TOKEN = __ZB_TOKEN__;</script>
+<link rel="stylesheet" href="/static/theme.css">
+<script>/* T1a 防主题闪烁：渲染前读 zb-theme 设 data-theme（读失败或非法值走
+     :root 默认 night；auto 档按系统 prefers-color-scheme 解析为 night/day） */
+try{var zt=localStorage.getItem('zb-theme');if(['night','forest','plum','day','paper','sky'].indexOf(zt)<0)zt=(window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'day':'night';document.documentElement.dataset.theme=zt;}catch(e){}</script>
+<!-- mock 契约层仅 ?mock=1 脱机预览需要：document.write 同步注入先于 defer
+     的 app.js（projects.html 同款机制） -->
+<script>if (location.search.indexOf('mock=1') >= 0) document.write('<script src="/static/mock.js"><\/script>')</script>
+<script src="/static/app.js" defer></script>
+<style>/* 本页专用控件样式（安装态 kv 行 + 状态条预览，色/字号/间距全走 theme 令牌）：
+     样式表单/上下文卡已迁 settings.html（同批 sb-* 控件样式随之迁走）。 */
+.sb-ell { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.sb-kv { display: flex; gap: 0.5rem; align-items: baseline; min-width: 0; margin: 0.25rem 0; }
+.sb-kv .k { color: var(--ink-2); font-size: 0.8125rem; flex: none; }
+.sb-kv .v { min-width: 0; }
+.sb-cmds { margin-top: 0.625rem; display: grid; gap: 0.375rem; }
+.sb-cmd { display: flex; gap: 0.5rem; align-items: center; min-width: 0; }
+.sb-cmd .mono { flex: 1; min-width: 0; }
+.sb-previewwrap { margin-top: 0.5rem; padding: 1.25rem 1rem; display: flex; justify-content: center;
+  /* 卡片双底配方（theme.css .card 同源，令牌驱动随主题切换）——模拟 ZCode 输入卡底色，
+     演示状态条继承文字色后的亮暗协调效果 */
+  background: linear-gradient(var(--card-bg), var(--card-bg)) padding-box, var(--frame-grad) border-box;
+  border: 1px solid transparent; border-radius: var(--radius); }
+/* 预览条底座与注入侧 statusbar.js FLOW_CSS 同源（2026-11-25 v2：扁平无底色，
+   文字色继承外层——外层=卡片令牌即随主题自适应），五个可调样式由 app.js 按
+   已保存配置同步直写 inline style 覆盖（IAB rAF 红线）。
+   注入侧宿主结构异常时的兜底胶囊（fixed 悬浮，亮暗自适应底色）本页不预览。 */
+#sb-preview { display: inline-flex; align-items: center; color: var(--ink-2);
+  font-family: Consolas, 'Cascadia Code', monospace;
+  font-size: 16px; letter-spacing: 1px; column-gap: 10px; }
+#sb-preview span { white-space: nowrap; }
+</style>
+</head>
+<body data-page="statusbar">
+<main class="container">
+  <div class="pagehead">
+    <div>
+      <h1>状态条</h1>
+      <div class="sub">ZCode 输入框下方状态条（⚡ tok/s · 会话用量 · 缓存命中）· 样式与上下文设置已迁 /settings#statusbar，保存后 ≤10s 自动生效</div>
+    </div>
+  </div>
+  <div id="content">
+    <!-- 卡 1 安装状态：5s 轮询整区重建（纯文本+复制按钮，无图表不触 rAF 面） -->
+    <div class="card" id="sb-state-card">
+      <div class="card-head"><h2>安装状态</h2><span class="sub" id="sb-state-note">每 5s 自动刷新</span></div>
+      <div id="sb-state"><div class="skeleton" style="height:120px"></div></div>
+    </div>
+    <!-- 卡 2 设置入口（2026-11-29 M4）：样式五组/侧栏打开方式/模型上下文上限
+         已迁设置页；本页不再承载表单与写绑定。 -->
+    <div class="card">
+      <div class="card-head"><h2>设置</h2></div>
+      <div class="setrow" style="margin:0">
+        <a class="btn ghost" href="/settings#statusbar">打开 /settings#statusbar</a>
+        <span class="hint">状态条样式五组 / 侧栏按钮打开方式 / 模型上下文上限（含压缩点换算与备份提示）均在设置页；保存后 ≤10s 自动生效</span>
+      </div>
+    </div>
+    <!-- 卡 3 实时预览：按已保存配置同步直落 inline style（只读展示；样式在
+         /settings#statusbar 修改后刷新本页即见），内容为典型示例值 -->
+    <div class="card">
+      <div class="card-head"><h2>实时预览</h2></div>
+      <div class="sub">与 ZCode 内真实状态条同构（扁平融入输入卡 · 自动色随主题 · 五键即改即见）；
+        ZCode 结构异常时兜底为悬浮胶囊（亮暗自适应），不在预览范围</div>
+      <div class="sb-previewwrap">
+        <div id="sb-preview"><span>⚡ 12.3 tok/s</span><span>·</span><span>▵ 45.2K</span><span>·</span><span>◎ 97.5%</span></div>
+      </div>
+    </div>
+  </div>
+</main>
+</body>
+</html>

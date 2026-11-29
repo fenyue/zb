@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>用量 · zb</title>
+<!-- v7：设置浮窗全局化后本页也注入写 token（占位符唯一出现，servePage 单次 Replace） -->
+<script>const ZB_TOKEN = __ZB_TOKEN__;</script>
+<link rel="stylesheet" href="/static/theme.css">
+<script>/* T1a 防主题闪烁：渲染前读 zb-theme 设 data-theme（读失败或非法值走
+     :root 默认 night；auto 档按系统 prefers-color-scheme 解析为 night/day） */
+try{var zt=localStorage.getItem('zb-theme');if(['night','forest','plum','day','paper','sky'].indexOf(zt)<0)zt=(window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'day':'night';document.documentElement.dataset.theme=zt;}catch(e){}</script>
+<script src="/static/mock.js"></script>
+<script src="/static/vendor/echarts.min.js"></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body data-page="usage">
+<main class="container">
+  <div class="pagehead">
+    <div>
+      <h1>用量分析</h1>
+      <div class="sub">按日用量（模型分段）/ 按模型分布 · 统计范围四档（近 1 / 7 / 30 天 / 全部）</div>
+    </div>
+    <div class="seg" id="rangebtns">
+      <button type="button" data-days="1">近1天</button>
+      <button type="button" data-days="7">近7天</button>
+      <button type="button" data-days="30">近30天</button>
+      <!-- v14 反馈 5：缺省档改「全部」（active 与 app.js days 初值/mock 回落三处同步） -->
+      <button type="button" data-days="all" class="active">全部</button>
+    </div>
+  </div>
+  <div id="content">
+    <div class="grid statgrid">
+      <div class="card stat enter"><div class="skeleton" style="height:84px"></div></div>
+      <div class="card stat enter"><div class="skeleton" style="height:84px"></div></div>
+      <div class="card stat enter"><div class="skeleton" style="height:84px"></div></div>
+      <div class="card stat enter"><div class="skeleton" style="height:84px"></div></div>
+      <div class="card stat enter"><div class="skeleton" style="height:84px"></div></div>
+      <div class="card stat enter"><div class="skeleton" style="height:84px"></div></div>
+    </div>
+  </div>
+  <!-- 用量图表卡在 #content 之外静态存在（v5 起异常趋势/性能面板两卡已迁
+       review 页（导航「统计」），本页图表类卡均沿用此布局）：
+       pages.usage 的 render() 整体重建 #content innerHTML（统计数据刷新），
+       卡放内部则 echarts 实例随每次刷新丢失。双 tab 切换走 setOption 就地
+       更新，不重拉 API；容器显式高 300px（echarts init 需确定尺寸）。
+       数据为空时由 JS 隐藏本卡（render 空态分支）。 -->
+  <div class="card chart-box" id="chart-card">
+    <div class="card-head">
+      <h2>用量图表</h2>
+      <div class="seg charttabs" id="charttabs">
+        <button type="button" data-view="day" class="active">按日用量</button>
+        <button type="button" data-view="model">按模型</button>
+      </div>
+    </div>
+    <div class="sub" id="chartnote"></div>
+    <div id="chartbody"><div class="skeleton" style="height:300px"></div></div>
+  </div>
+  <!-- 按项目消耗卡（v4.5）：窗口跟随主范围四档（页首 rangebtns 切换时联动
+       刷新）；置 #content 外静态存在（render() 不触及，echarts 实例不随
+       统计刷新丢失）。 -->
+  <div class="card dirs-card" id="dirs-card">
+    <div class="card-head"><h2>按项目消耗 Top10</h2></div>
+    <div class="sub" id="dirsnote"></div>
+    <div id="dirschart"></div>
+  </div>
+  <!-- 请求速度卡（2026-11-25 v2 按模型分线）：每模型一条 tok/s 折线（解码
+       口径，ttft 缺失退化端到端），卡头窗口四档（1时/6时/24时/7日，默认
+       24 时——「不要跨度太大」），独立于页首主范围。悬停显示所在小时详情
+       （每模型 n/均/峰）。卡在 #content 外静态存在（同 dirs-card 布局不变量
+       ——render() 不触及，echarts 实例不随统计刷新丢失）。
+       数据源=耗时镜像库 zkb-latency.db（约 5 分钟延迟，JS 注记常驻）；
+       容器显式高 300px 走 theme.css #speedchart（echarts init 确定尺寸
+       契约，与 dirs/perf 卡同一 chart-box 三约定）。 -->
+  <div class="card speed-card" id="speed-card">
+    <div class="card-head">
+      <h2>请求速度（tok/s）</h2>
+      <div class="seg charttabs" id="speedtabs">
+        <button type="button" data-win="1h">1时</button>
+        <button type="button" data-win="6h">6时</button>
+        <button type="button" data-win="24h" class="active">24时</button>
+        <button type="button" data-win="7d">7日</button>
+      </div>
+    </div>
+    <div class="sub" id="speednote"></div>
+    <div id="speedchart"><div class="skeleton" style="height:300px"></div></div>
+  </div>
+</main>
+</body>
+</html>

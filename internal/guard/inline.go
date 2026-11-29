@@ -1,0 +1,373 @@
+package guard
+
+import (
+	"regexp"
+	"strings"
+)
+
+// 语言内联载荷与 MCP 执行通道分析（2026-11-23 三版）。
+//
+// 面一：bash 里 `python -c … / node -e … / perl -e … / ruby -e … / php -r …`
+// 的代码文本——语法上不可静态求值，采用双条件判定：
+// 载荷含「项目外绝对路径字面量」∧ 含「写/删标记」才 ask（方向=宁多判，
+// 但读型脚本、项目内路径脚本零打扰）。
+// 面二：MCP 执行工具（zb 自家 run_exec/run_script/net_fetch 与其它插件的
+// output 类路径键）当前在 main.go 走 default→allowOut，是整面缺口；这里把
+// 三个已知执行工具合成到既有判定面（Bash/Write/不透明载荷），未知工具只扫
+// 「写型键名」（output/save_to/destination…）并把值按 Write 目标判定。
+
+// absPathRe 提取代码字符串里的绝对路径字面量（Windows 盘符/UNC/POSIX 绝对）。
+// POSIX 形态（`/x/...` 单字母盘符挂载与 `/` 开头普通绝对路径，2026-11-26
+// 批次 D 补面）原先不覆盖：与 URL、相对多段路径、日期串的混淆面由
+// absPathsIn 的路径起点边界过滤器兜住（写目标语境一律视为项目外绝对路径，
+// 探针 8 正例 2 反例程序化验证）。
+var absPathRe = regexp.MustCompile(`(?i)(?:[a-z]:[\\/][^\s'"` + "`" + `;|&<>(){}\[\]]*|\\\\[a-z0-9._$-]+\\[^\s'"` + "`" + `;|&<>(){}\[\]]*|/[^\s'"` + "`" + `;|&<>(){}\[\]]*)`)
+
+// inlineWriteMarkers 写/删/执行标记（小写子串）。命中任一才认为载荷有
+// 落盘/删除/执行面——纯读脚本（print(open(…).read())）不触发 ask。
+var inlineWriteMarkers = map[string][]string{
+	"python": {
+		".write_text(", ".write_bytes(", ".writelines(", ".unlink(", ".mkdir(",
+		"os.remove", "os.unlink", "os.rmdir", "os.removedirs",
+		"os.rename", "os.replace", "os.makedirs", "os.mkdir", "shutil.",
+		"subprocess", "os.system", "os.popen",
+	},
+	"node": {
+		"writefile", "appendfile", "createwritestream", "unlink", "rmsync",
+		"rmdir", "rename", "copyfile", "mkdir", "execsync", "exec(", "spawn",
+		"writefilesync",
+	},
+	"perl":  {"open", "unlink", "rename", "system", "print"},
+	"ruby":  {"file.write", "file.delete", "file.open", "fileutils", "system", "io.write"},
+	"php":   {"file_put_contents", "unlink", "rename", "copy(", "mkdir", "system", "exec("},
+	"go":    {"os.writefile", "os.create", "os.remove", "os.rename", "os.mkdir", "os.mkdirtemp", "ioutil.writefile", "exec.command", "os.exec"},
+	"shell": {"rm ", "del ", ">", ">>", "cp ", "mv ", "tee "},
+}
+
+// genericWriteMarkers 未知语言兜底标记（保守：常见写/删/执行词）。
+var genericWriteMarkers = []string{
+	"write", "remove", "unlink", "rmtree", "rename", "delete", "mkdir",
+	"system(", "exec(", "subprocess", "spawn", ">",
+}
+
+// pyWriteOpenRes python open() 的写模式面：open(p, 'w'/'a'/'x'/'r+'/…) 与
+// open(p, mode='…')。裸 "open(" 不能当标记（读型 open 占多数，矩阵实测定
+// 会误报读脚本），故单列正则。路径串里出现 w/a/x 不算（只认第二实参/关键字）。
+var pyWriteOpenRes = []*regexp.Regexp{
+	regexp.MustCompile(`open\s*\([^()]*,\s*['"][rwaxbt+]*[wax+][rwaxbt+]*['"]`),
+	regexp.MustCompile(`open\s*\([^()]*mode\s*=\s*['"][rwaxbt+]*[wax+][rwaxbt+]*['"]`),
+	regexp.MustCompile(`\.open\s*\(\s*['"][rwaxbt+]*[wax+][rwaxbt+]*['"]`),
+}
+
+// pyHasWrite python 载荷是否含写删面（open 写模式正则 + 其余标记子串）。
+func pyHasWrite(lc string) bool {
+	for _, re := range pyWriteOpenRes {
+		if re.MatchString(lc) {
+			return true
+		}
+	}
+	for _, m := range inlineWriteMarkers["python"] {
+		if strings.Contains(lc, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// inlineRiskTargets 语言载荷风险目标：写/删标记 ∧ 绝对路径字面量。
+// 返回绝对路径字面量（未归一化，交给 pathHit 白名单/项目内判定）。
+func inlineRiskTargets(lang, code string) []string {
+	if strings.TrimSpace(code) == "" {
+		return nil
+	}
+	lc := strings.ToLower(code)
+	var hasWrite bool
+	if strings.ToLower(strings.TrimSpace(lang)) == "python" {
+		hasWrite = pyHasWrite(lc)
+	} else {
+		markers, ok := inlineWriteMarkers[strings.ToLower(strings.TrimSpace(lang))]
+		if !ok || len(markers) == 0 {
+			markers = genericWriteMarkers
+		}
+		for _, m := range markers {
+			if strings.Contains(lc, m) {
+				hasWrite = true
+				break
+			}
+		}
+	}
+	if !hasWrite {
+		return nil
+	}
+	return absPathsIn(code)
+}
+
+// absPathsIn 提取代码里的盘符/UNC/POSIX 绝对路径字面量；双反斜杠转义
+// （`F:\\x`）还原为单反斜杠（normalizer 按单分隔符形态前缀比对）。
+// POSIX 新形态（批次 D）加路径起点边界过滤：匹配起点前紧邻字母/数字/
+// ._-~: 时不是路径起点——相对多段路径（sub/dir/x）、URL scheme（http://）、
+// 日期串（2026/11/26）一律剔除；盘符与反斜杠 UNC 两类老形态不经过滤器，
+// 提取行为与补面前逐字节一致。
+func absPathsIn(code string) []string {
+	locs := absPathRe.FindAllStringIndex(code, -1)
+	out := make([]string, 0, len(locs))
+	for _, loc := range locs {
+		raw := code[loc[0]:loc[1]]
+		legacy := absLitLegacyForm(raw)
+		if loc[0] > 0 && !legacy && isPathStartAdj(code[loc[0]-1]) {
+			continue
+		}
+		// POSIX 新形态尾斜杠跳过（2026-11-26 追加微修，deny 通道假阳性收
+		// 窄，方向与「没写明白的全拒」拍板一致）：尾斜杠=URL 路径/正则模式/
+		// 目录引用，非文件路径，真实文件路径不以 `/` 结尾；含此形态字面量
+		// 的载荷不再凭它升 deny。老盘符/反斜杠 UNC 形态不过滤（行为与补面
+		// 前一致），单字母挂载 `/x` 无尾斜杠不受影响。
+		if !legacy && strings.HasSuffix(raw, "/") {
+			continue
+		}
+		lit := code[loc[0]:loc[1]]
+		if strings.Contains(lit, `\\`) {
+			lit = strings.ReplaceAll(lit, `\\`, `\`)
+		}
+		lit = strings.TrimRight(lit, "\\/")
+		if lit != "" {
+			out = append(out, lit)
+		}
+	}
+	return dedupStrings(out)
+}
+
+// absLitLegacyForm 报告匹配串首是否补面前已有的老形态（盘符/反斜杠 UNC）。
+func absLitLegacyForm(s string) bool {
+	if len(s) >= 2 && isASCIILetter(s[0]) && s[1] == ':' {
+		return true
+	}
+	return strings.HasPrefix(s, `\`)
+}
+
+// isPathStartAdj 报告字节 b 是否「非路径起点」前邻字符（POSIX 新形态专用）。
+func isPathStartAdj(b byte) bool {
+	return b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' ||
+		b == '.' || b == '_' || b == '-' || b == '~' || b == ':'
+}
+
+// newAnalysis 构造判定上下文（analyze 与 MCP/不透明载荷入口共用）。
+// offPeak=闲时会话（2026-11-24 围栏写入三档）：R-write「项目外写」ask 决策
+// 点折 deny 用；MCP/不透明载荷面恒 false——其执行面规则本就是 deny 档，
+// 无 ask 折档需求。
+func newAnalysis(cwd, projectRoot, session string, tempDirs, protectDirs []string, rf RulesFile, offPeak bool) *analysis {
+	if strings.TrimSpace(projectRoot) == "" {
+		return nil
+	}
+	if strings.TrimSpace(cwd) == "" {
+		cwd = projectRoot
+	}
+	a := &analysis{
+		nrm:         newNormalizer(cwd, tempDirs),
+		cwd:         cwd,
+		projectRoot: projectRoot,
+		tempDirs:    tempDirs,
+		protects:    normalizeAll(protectDirs),
+		protectsRaw: protectDirs,
+		rf:          rf,
+		session:     session,
+		offPeak:     offPeak,
+	}
+	a.roots = append([]string{normBase(projectRoot)}, normalizeAll(rf.ExtraRoots)...)
+	a.junc = rf.JunctionMap
+	a.allows = allowEntriesOf(rf, projectRoot)
+	return a
+}
+
+// analyzeOpaque 不透明脚本载荷判定（run_script 与 bash 内联共用出口）。
+func analyzeOpaque(lang, code, cwd, projectRoot, session string, tempDirs, protectDirs []string, rf RulesFile) Verdict {
+	a := newAnalysis(cwd, projectRoot, session, tempDirs, protectDirs, rf, false)
+	if a == nil {
+		return Verdict{Decision: DecisionAllow}
+	}
+	paths := inlineRiskTargets(lang, code)
+	if len(paths) == 0 {
+		return Verdict{Decision: DecisionAllow}
+	}
+	h := a.pathHit(paths)
+	if h == nil {
+		return Verdict{Decision: DecisionAllow}
+	}
+	// 不透明载荷不可静态核验：2026-11-24 用户拍板 ask→deny（不再弹窗，直接
+	// 拒绝并引导改用项目内绝对路径/可解析相对路径）。
+	return Verdict{Decision: DecisionDeny, Rule: "R-inline-write", Paths: h.paths,
+		Reason: truncateRunes(reasonInlineWrite(lang, h), reasonMaxRunes)}
+}
+
+// AnalyzeOpaqueScript 供 main.go 的 run_script 通道调用（导出面）。
+func AnalyzeOpaqueScript(lang, code, cwd, projectRoot, session string, tempDirs, protectDirs []string, rf RulesFile) Verdict {
+	return analyzeOpaque(lang, code, cwd, projectRoot, session, tempDirs, protectDirs, rf)
+}
+
+// mcpWriteKeys 写型键名集合（normalize 后：小写去下划线/连字符）。
+var mcpWriteKeys = map[string]bool{
+	"outputpath": true, "outputfile": true, "outputdir": true, "outputdirectory": true,
+	"outpath": true, "outfile": true, "outdir": true, "out": true, "output": true,
+	"savepath": true, "saveto": true, "savefile": true, "saveas": true,
+	"destpath": true, "destfile": true, "destdir": true, "destinationpath": true,
+	"destinationfile": true, "destination": true, "dest": true, "targetpath": true,
+	"targetfile": true, "target": true, "writepath": true, "writefile": true,
+}
+
+// mcpWritePaths 递归扫描 MCP tool_input，收集写型键名的字符串值。
+func mcpWritePaths(input map[string]any) []string {
+	var out []string
+	var walk func(v any)
+	walk = func(v any) {
+		switch t := v.(type) {
+		case map[string]any:
+			for k, val := range t {
+				if s, ok := val.(string); ok && looksLikePathValue(s) && mcpWriteKeys[normalizeKey(k)] {
+					out = append(out, s)
+					continue
+				}
+				walk(val)
+			}
+		case []any:
+			for _, it := range t {
+				walk(it)
+			}
+		}
+	}
+	walk(input)
+	return dedupStrings(out)
+}
+
+// normalizeKey 键名归一：小写并去掉 _ - 空格。
+func normalizeKey(k string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(k) {
+		if r == '_' || r == '-' || r == ' ' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// looksLikePathValue 粗判值是否可能是路径（含分隔符或盘符），避免把
+// output="json"/"mp4" 这类枚举值当路径。
+func looksLikePathValue(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" || len(s) > 4096 {
+		return false
+	}
+	if strings.ContainsAny(s, `/\`) {
+		return true
+	}
+	if len(s) >= 2 && isASCIILetter(s[0]) && s[1] == ':' {
+		return true
+	}
+	return strings.HasSuffix(s, ".mp4") || strings.HasSuffix(s, ".png") ||
+		strings.HasSuffix(s, ".jpg") || strings.HasSuffix(s, ".json") ||
+		strings.HasSuffix(s, ".md") || strings.HasSuffix(s, ".txt")
+}
+
+// buildArgv 把 argv 合成为 shell 命令行面（供 guard 分析，不用于真实执行）：
+// 仅含空白/元字符的实参加双引号，普通 token 原样——保持 `cmd /c …`、
+// `powershell -Command …` 这类标志+内层的原形，避免全量引号让 cmdCInnerText
+// 等按词边界识别的路径失效。
+func buildArgv(exe string, args []string) string {
+	needQuote := func(s string) bool {
+		if s == "" {
+			return true
+		}
+		return strings.ContainsAny(s, " \t\"'`;|&<>$()")
+	}
+	quote := func(s string) string {
+		if !needQuote(s) {
+			return s
+		}
+		return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
+	}
+	parts := make([]string, 0, len(args)+1)
+	parts = append(parts, quote(exe))
+	for _, a := range args {
+		parts = append(parts, quote(a))
+	}
+	return strings.Join(parts, " ")
+}
+
+// AnalyzeMCP MCP 工具调用判定入口（main.go 对 mcp__* 前缀工具调用）：
+//   - run_exec：argv 合成命令 → 既有 Bash 判定面（含 PS/cmd/解释器分支）
+//   - run_script：语言载荷 → 不透明脚本判定面
+//   - net_fetch：save_to → Write 目标判定面
+//   - 其它工具：写型键名扫描 → Write 目标判定面
+//
+// offPeak 闲时折档（2026-11-25 残面收敛）：与 AnalyzeSessionOffPeak 同语义，
+// run_exec/net_fetch/写型键扫描三路的「项目外∧白名单外 ask」折 deny；查询
+// 失败 fail-open 由调用方保证（main.go 恒传 false）。run_script 不透明载荷
+// 已是 deny 面（R-inline-write），无 ask 需折。
+func AnalyzeMCP(toolName string, input map[string]any, cwd, projectRoot, session string,
+	tempDirs, protectDirs []string, rf RulesFile, offPeak bool) Verdict {
+	short := toolName
+	if i := strings.LastIndex(short, "__"); i >= 0 {
+		short = short[i+2:]
+	}
+	switch short {
+	case "run_exec":
+		exe, _ := input["exe"].(string)
+		args := stringsFromAny(input["args"])
+		base := cwd
+		if c, ok := input["cwd"].(string); ok && strings.TrimSpace(c) != "" {
+			base = c
+		}
+		// zb exp 载荷面（2026-11-28 P1-2）：exe=zb 且首个 arg=exp 时，run
+		// --cmd 的 shell 载荷 / export --out 的写目标先走专门判定；命中
+		// deny/ask 直接返回，无风险面再继续通用 argv 分析。
+		if v, handled := AnalyzeZbExp(exe, args, base, projectRoot, session,
+			tempDirs, protectDirs, rf, offPeak); handled && v.Decision != DecisionAllow {
+			return v
+		}
+		cmd := buildArgv(exe, args)
+		return analyze(cmd, base, projectRoot, session, tempDirs, protectDirs, 0, rf, true, offPeak)
+	case "run_script":
+		lang, _ := input["lang"].(string)
+		code, _ := input["code"].(string)
+		return analyzeOpaque(lang, code, cwd, projectRoot, session, tempDirs, protectDirs, rf)
+	case "net_fetch":
+		if dest, ok := input["save_to"].(string); ok && strings.TrimSpace(dest) != "" {
+			return analyzeFilePath(dest, RuleToolWrite, "", "", cwd, projectRoot, session, tempDirs, protectDirs, rf, offPeak)
+		}
+		return Verdict{Decision: DecisionAllow}
+	}
+	// 通用写型键扫描：任一目标非放行即返回该判定（首个违规优先）。
+	for _, p := range mcpWritePaths(input) {
+		v := analyzeFilePath(p, RuleToolWrite, "", "", cwd, projectRoot, session, tempDirs, protectDirs, rf, offPeak)
+		if v.Decision != DecisionAllow {
+			return v
+		}
+	}
+	return Verdict{Decision: DecisionAllow}
+}
+
+// stringsFromAny JSON 数组值 → []string。
+func stringsFromAny(v any) []string {
+	arr, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(arr))
+	for _, it := range arr {
+		if s, ok := it.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// reasonInlineWrite 不透明载荷 deny 文案。
+func reasonInlineWrite(lang string, h *ruleHit) string {
+	name := strings.TrimSpace(lang)
+	if name == "" {
+		name = "脚本"
+	}
+	return "【zb 围栏】已拒绝：不透明 " + name + " 脚本载荷含项目外绝对路径且带写/删/执行语义，围栏无法静态核验真实行为：\n  - " +
+		strings.Join(h.paths, "\n  - ") +
+		"\n请改用项目内绝对路径或可解析的相对路径操作；需要脚本时写成项目内文件再执行。"
+}

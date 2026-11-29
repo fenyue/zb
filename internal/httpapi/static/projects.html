@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>项目台账 · zb</title>
+<!-- token 注入占位（servePageWithToken 单次 Replace 契约，usage 页同款） -->
+<script>const ZB_TOKEN = __ZB_TOKEN__;</script>
+<link rel="stylesheet" href="/static/theme.css">
+<script>/* T1a 防主题闪烁：渲染前读 zb-theme 设 data-theme（读失败或非法值走
+     :root 默认 night；auto 档按系统 prefers-color-scheme 解析为 night/day） */
+try{var zt=localStorage.getItem('zb-theme');if(['night','forest','plum','day','paper','sky'].indexOf(zt)<0)zt=(window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'day':'night';document.documentElement.dataset.theme=zt;}catch(e){}</script>
+<!-- mock 契约层仅 ?mock=1 脱机预览需要（83KB）：document.write 同步注入
+     保持在原标签位置，解析期执行先于 defer 的 app.js（index.html 同款机制；
+     app.js MOCK 判定自带 !!window.ZB_MOCK 防护，未注入时自然走真实 API）。 -->
+<script>if (location.search.indexOf('mock=1') >= 0) document.write('<script src="/static/mock.js"><\/script>')</script>
+<script src="/static/app.js" defer></script>
+</head>
+<body data-page="projects">
+<main class="container">
+  <div class="pagehead">
+    <div>
+      <h1>项目台账</h1>
+      <div class="sub">每项目一库 · 需求/缺陷/动态三表 · 跨项目未决聚合 · 只读展示（写走 zb ledger CLI）</div>
+    </div>
+  </div>
+  <div id="content">
+    <!-- 顶汇总卡四枚（项目数/未决需求/未决缺陷/最近活动），数据到达后
+         整区重建（本页无图表，不触 rAF 面与 #content 外容器不变量） -->
+    <div class="grid statgrid" id="lg-stats">
+      <div class="card stat enter"><div class="skeleton" style="height:84px"></div></div>
+      <div class="card stat enter"><div class="skeleton" style="height:84px"></div></div>
+      <div class="card stat enter"><div class="skeleton" style="height:84px"></div></div>
+      <div class="card stat enter"><div class="skeleton" style="height:84px"></div></div>
+    </div>
+    <!-- 项目 chips（单选切换主栏项目） -->
+    <div class="lgchips" id="lg-chips"><span class="skeleton lg-chip-skel"></span></div>
+    <div class="lglayout">
+      <!-- 左主栏：三表页签（需求/缺陷/动态），标题列 CSS ellipsis -->
+      <section class="card lgmain">
+        <div class="card-head">
+          <h2 id="lg-projname">项目</h2>
+          <div class="seg lgtabs" id="lg-tabs">
+            <button type="button" data-tab="reqs" class="active">需求</button>
+            <button type="button" data-tab="bugs">缺陷</button>
+            <button type="button" data-tab="events">动态</button>
+          </div>
+        </div>
+        <div class="sub" id="lg-projsub"></div>
+        <!-- 最新续接点信息卡（M4）：按选中项目取 /checkpoint 端点；纯静态
+             文本无图表，不触 rAF 面与 #content 外容器不变量 -->
+        <div class="lgcp" id="lg-cp"><span class="skeleton" style="height:52px;display:block"></span></div>
+        <div id="lg-table"><div class="skeleton" style="height:200px"></div></div>
+      </section>
+      <!-- 右栏：跨项目未决聚合（点行跳转对应项目 chip） -->
+      <aside class="card lgaside">
+        <div class="card-head"><h2>跨项目未决</h2></div>
+        <div class="sub">bug 按 P0→P3，需求随后；按更新时间倒序</div>
+        <div id="lg-pending"><div class="skeleton" style="height:120px"></div></div>
+      </aside>
+    </div>
+  </div>
+</main>
+</body>
+</html>
