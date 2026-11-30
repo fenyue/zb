@@ -2895,22 +2895,57 @@ pages.usage = function () {
     if (speedBodyEl) speedBodyEl.innerHTML = '<div class="empty" style="padding:34px 20px"><p>' + msgHTML + '</p></div>';
   }
 
-  // option 纯函数（读 speedData）：time 轴多模型曲线，series data=[[ts,v]]
-  // （桶均值点）。空档断开：相邻桶间隔 >3 个桶宽即插 null 点（connectNulls
-  // false）——24h/7d 下请求稀疏，原 connectNulls 会把相隔数小时的两点连成
-  // 大斜线，多条线交叉重叠（实拍反馈）；断线更诚实也更干净。
-  function speedGapPoints(points, bucketMs) {
+  // option 纯函数（读 speedData）：time 轴多模型平滑曲线，series data=[[ts,v]]
+  // （桶均值点）。
+  // 时间网格重采样：稀疏请求序列在时间轴上间隔不均，smooth 跨长空档会拉出
+  // 虚假「平台曲线」（实拍：03:00-08:00 无请求却显示平稳高台）。短空档
+  // （≤6 桶）线性补点让曲线连续圆滑，长空档插 null 断线保真实。
+  function speedSeriesData(points, bucketMs) {
+    const pts = (points || [])
+      .map(p => [Number(p.ts) || 0, Number(p.v) || 0])
+      .filter(p => p[0] > 0)
+      .sort((a, b) => a[0] - b[0]);
     const out = [];
-    let prev = null;
-    (points || []).forEach(p => {
-      const ts = Number(p.ts) || 0, v = Number(p.v) || 0;
-      if (!ts) return;
-      if (prev != null && bucketMs > 0 && ts - prev > bucketMs * 3) {
-        out.push([prev + (ts - prev) / 2, null]);
+    for (let i = 0; i < pts.length; i++) {
+      out.push(pts[i]);
+      const next = pts[i + 1];
+      if (!next) break;
+      const gap = next[0] - pts[i][0];
+      if (bucketMs > 0 && gap > bucketMs * 6) {
+        out.push([pts[i][0] + gap / 2, null]); // 长空档断开（不造平台）
+      } else if (bucketMs > 0 && gap > bucketMs * 1.5) {
+        const steps = Math.max(1, Math.round(gap / bucketMs));
+        for (let k = 1; k < steps; k++) {
+          const r = k / steps;
+          out.push([pts[i][0] + gap * r, pts[i][1] + (next[1] - pts[i][1]) * r]);
+        }
       }
-      out.push([ts, v]);
-      prev = ts;
+    }
+    return out;
+  }
+
+  // 趋势平滑：在重采样序列上做居中滑动平均（窗口 win 点，不跨 null 段），
+  // 压掉逐请求锯齿让曲线可读（用户要求「更平滑」）；真实峰值仍在悬停值
+  // 与小时块「峰」字段里。
+  function speedSmooth(points, win) {
+    const out = [];
+    let seg = [];
+    const flush = () => {
+      const n = seg.length;
+      const half = win >> 1;
+      for (let i = 0; i < n; i++) {
+        const lo = Math.max(0, i - half), hi = Math.min(n - 1, i + half);
+        let sum = 0;
+        for (let k = lo; k <= hi; k++) sum += seg[k][1];
+        out.push([seg[i][0], sum / (hi - lo + 1)]);
+      }
+      seg = [];
+    };
+    points.forEach(p => {
+      if (p[1] == null) { flush(); out.push(p); return; }
+      seg.push(p);
     });
+    flush();
     return out;
   }
 
@@ -2918,13 +2953,13 @@ pages.usage = function () {
     const data = speedData || {};
     const series = Array.isArray(data.series) ? data.series : [];
     const bucketMs = Number(data.bucket_ms) || 0;
-    // 轴封顶：孤立的单请求尖峰（本机实测 p50≈127 / max≈491）会把主体
-    // 波动压成一条平线；取全量 P99.5 作上限（超出点视觉裁剪），真实峰值
-    // 仍在悬停值与小时块「峰」字段里。
+    // 先重采样+平滑，再按平滑后数据取轴上限：避免被视觉上已平滑掉的
+    // 孤立尖峰（本机实测 p50≈127 / max≈491）拉高轴、压平主体。
+    const prepared = series.map(s => speedSmooth(speedSeriesData(s.points, bucketMs), 5));
     const allV = [];
-    series.forEach(s => (s.points || []).forEach(p => {
-      const v = Number(p.v) || 0;
-      if (v > 0) allV.push(v);
+    prepared.forEach(pts => pts.forEach(p => {
+      const v = p[1];
+      if (v != null && v > 0) allV.push(v);
     }));
     allV.sort((a, b) => a - b);
     const p995 = allV.length ? allV[Math.min(allV.length - 1, Math.floor(allV.length * 0.995))] : 0;
@@ -2932,9 +2967,11 @@ pages.usage = function () {
     const lines = series.map((s, i) => ({
       name: speedModelShort(s.model),
       type: 'line',
-      data: speedGapPoints(s.points, bucketMs),
+      data: prepared[i],
       color: ZB.PALETTE.chart[i % 6] || ZB.PALETTE.other,
-      symbol: 'none', connectNulls: false, lineStyle: { width: 2 },
+      // connectNulls=false：长空档的 null 必须真断开（true 会把数小时空档
+      // 两点连成假平台，实拍验证过）；短空档已由 speedSeriesData 补点连续。
+      symbol: 'none', smooth: 0.3, connectNulls: false, lineStyle: { width: 2 },
       emphasis: { focus: 'none' }
     }));
     return Object.assign(base, {
@@ -3058,7 +3095,7 @@ pages.usage = function () {
         speedData = r.data;
         if (!speedData.series.length) { speedFail('窗口内无请求速度数据'); return; }
         if (speedNoteEl) {
-          speedNoteEl.textContent = '每模型一条曲线（解码口径，首token缺失退化端到端）· 窗口>800s 按秒对齐桶均值（大概曲线）· 镜像数据约 5 分钟延迟 · 空档断开 · Y 轴按 P99.5 封顶（峰值见悬停）' +
+          speedNoteEl.textContent = '每模型一条曲线（解码口径，首token缺失退化端到端）· 窗口>800s 按秒对齐桶均值（大概曲线）· 镜像数据约 5 分钟延迟 · 平滑曲线（短空档补点，长空档断开）· Y 轴按 P99.5 封顶（峰值见悬停）' +
             (speedData.sampled ? ' · 当前窗口已聚合' : '');
         }
         renderSpeedChart();
