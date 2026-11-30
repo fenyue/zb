@@ -1705,6 +1705,10 @@ summary:hover { color: var(--cyan-b); text-shadow: 0 0 12px rgba(var(--cyan-rgb)
 .dot.d-total { background: var(--val-total); box-shadow: 0 0 6px rgba(var(--sheen-rgb), .6); }
 .dot.d-warn  { background: var(--chart-5); box-shadow: 0 0 6px rgba(var(--chart-5-rgb), .8); }
 .kv .k { color: var(--ink-2); font-size: 0.75rem; }
+/* 无色点 kv 行（速度图 tooltip 小时块）：默认四列首列是 8px 色点列，无 dot
+   时键名被挤进 8px 列导致文字溢出与数值行重叠（2026-11-30 实拍确认）；
+   此处降为三列 auto/1fr/auto，键名取自然宽。 */
+.kv.no-dot { grid-template-columns: auto 1fr auto; }
 /* v4.4 数字排版：数值统一 mono（tip/手风琴内 token 数等宽对齐） */
 .kv .v { color: var(--ink-hi); font-variant-numeric: tabular-nums; font-size: 0.75rem; justify-self: end; font-family: var(--mono); }
 /* echarts tip 内键值间距：值右对齐贴 1fr 列，左垫 6px 与键留白（仅图表

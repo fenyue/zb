@@ -2877,8 +2877,9 @@ pages.usage = function () {
     return speedP2(d.getMonth() + 1) + '-' + speedP2(d.getDate()) + ' ' +
       speedP2(d.getHours()) + ':' + speedP2(d.getMinutes());
   };
-  // 图例短名：取最后一个 '/' 或 ':' 后段（路径型模型名去前缀），>18 字符
-  // 截 17+'…'（legend 空间约束）；tooltip 用不截全段 speedModelTail。
+  // 图例短名：取最后一个 '/' 或 ':' 后段（路径型模型名去前缀），>20 字符
+  // 截 19+'…'（legend 空间约束，20 容许 deepseek-v4.1-flash 全名）；
+  // tooltip 用不截全段 speedModelTail。
   const speedModelTail = m => {
     const s = String(m || '');
     const i = Math.max(s.lastIndexOf('/'), s.lastIndexOf(':'));
@@ -2886,7 +2887,7 @@ pages.usage = function () {
   };
   const speedModelShort = m => {
     const t = speedModelTail(m);
-    return t.length > 18 ? t.slice(0, 17) + '…' : t;
+    return t.length > 20 ? t.slice(0, 19) + '…' : t;
   };
 
   function speedFail(msgHTML) {
@@ -2895,17 +2896,45 @@ pages.usage = function () {
   }
 
   // option 纯函数（读 speedData）：time 轴多模型曲线，series data=[[ts,v]]
-  // （桶均值点；空桶在响应中不存在 ⇒ connectNulls 跨接防断线）。
+  // （桶均值点）。空档断开：相邻桶间隔 >3 个桶宽即插 null 点（connectNulls
+  // false）——24h/7d 下请求稀疏，原 connectNulls 会把相隔数小时的两点连成
+  // 大斜线，多条线交叉重叠（实拍反馈）；断线更诚实也更干净。
+  function speedGapPoints(points, bucketMs) {
+    const out = [];
+    let prev = null;
+    (points || []).forEach(p => {
+      const ts = Number(p.ts) || 0, v = Number(p.v) || 0;
+      if (!ts) return;
+      if (prev != null && bucketMs > 0 && ts - prev > bucketMs * 3) {
+        out.push([prev + (ts - prev) / 2, null]);
+      }
+      out.push([ts, v]);
+      prev = ts;
+    });
+    return out;
+  }
+
   function speedOption() {
     const data = speedData || {};
     const series = Array.isArray(data.series) ? data.series : [];
+    const bucketMs = Number(data.bucket_ms) || 0;
+    // 轴封顶：孤立的单请求尖峰（本机实测 p50≈127 / max≈491）会把主体
+    // 波动压成一条平线；取全量 P99.5 作上限（超出点视觉裁剪），真实峰值
+    // 仍在悬停值与小时块「峰」字段里。
+    const allV = [];
+    series.forEach(s => (s.points || []).forEach(p => {
+      const v = Number(p.v) || 0;
+      if (v > 0) allV.push(v);
+    }));
+    allV.sort((a, b) => a - b);
+    const p995 = allV.length ? allV[Math.min(allV.length - 1, Math.floor(allV.length * 0.995))] : 0;
     const base = ZB.chartOpts();
     const lines = series.map((s, i) => ({
       name: speedModelShort(s.model),
       type: 'line',
-      data: (s.points || []).map(p => [Number(p.ts) || 0, Number(p.v) || 0]),
+      data: speedGapPoints(s.points, bucketMs),
       color: ZB.PALETTE.chart[i % 6] || ZB.PALETTE.other,
-      symbol: 'none', connectNulls: true, lineStyle: { width: 2 },
+      symbol: 'none', connectNulls: false, lineStyle: { width: 2 },
       emphasis: { focus: 'none' }
     }));
     return Object.assign(base, {
@@ -2916,6 +2945,8 @@ pages.usage = function () {
       },
       tooltip: Object.assign(base.tooltip, {
         trigger: 'axis',
+        // confine：浮层限制在图表容器内（窄卡右缘/顶部不再溢出压住图例或卡头）
+        confine: true,
         axisPointer: { type: 'line', lineStyle: { color: ZB.rgba('edge', .35) } },
         // 契约行序：时刻头 → 逐系列（色点 pr.marker 与系列同色、名字取不
         // 截全段 esc、即时值 tok/s）→ 小时块（在 hours 里找 h≤ts<h+36e5
@@ -2941,7 +2972,9 @@ pages.usage = function () {
             series.forEach((s, si) => {
               const h = hits[si];
               if (!h) return;
-              html += '<div class="kv"><span class="k">' + ZB.esc(speedModelShort(s.model)) +
+              // no-dot：本行无色点，需降为三列 grid（否则键名挤进 8px 色点
+              // 列，与数值行文字重叠——实拍 bug，theme.css .kv.no-dot 配套）
+              html += '<div class="kv no-dot"><span class="k">' + ZB.esc(speedModelShort(s.model)) +
                 '</span><b class="v v-in">' + (Number(h.n) || 0) + ' 次 · 均 ' +
                 (Number(h.avg) || 0).toFixed(1) + ' · 峰 ' + (Number(h.max) || 0).toFixed(1) +
                 ' tok/s</b></div>';
@@ -2958,6 +2991,14 @@ pages.usage = function () {
       },
       yAxis: {
         type: 'value', name: 'tok/s',
+        // scale+边距：速度是相对量，无需零基线——零基线会让孤立的单请求
+        // 尖峰（200~500）把主体 75~170 的波动压成一条平线（实拍反馈）；
+        // 上限再按 P99.5 封顶，极端尖峰不主导轴范围。
+        scale: true,
+        min: v => Math.floor(Number(v.min) * 0.85),
+        max: v => Math.ceil(p995 > 0
+          ? Math.min(Number(v.max) * 1.05, p995 * 1.12)
+          : Number(v.max) * 1.05),
         nameTextStyle: { color: ZB.PALETTE.ink2, fontSize: ZB.fsz(11), align: 'right' },
         splitLine: { lineStyle: { color: ZB.rgba('slate', .10), type: 'dashed' } },
         // 数值紧凑化走 ZB.fmt.num（errchart y 轴同款先例），字号经 fsz 对齐档位
@@ -3017,7 +3058,7 @@ pages.usage = function () {
         speedData = r.data;
         if (!speedData.series.length) { speedFail('窗口内无请求速度数据'); return; }
         if (speedNoteEl) {
-          speedNoteEl.textContent = '每模型一条曲线（解码口径，首token缺失退化端到端）· 窗口>800s 按秒对齐桶均值（大概曲线）· 镜像数据约 5 分钟延迟' +
+          speedNoteEl.textContent = '每模型一条曲线（解码口径，首token缺失退化端到端）· 窗口>800s 按秒对齐桶均值（大概曲线）· 镜像数据约 5 分钟延迟 · 空档断开 · Y 轴按 P99.5 封顶（峰值见悬停）' +
             (speedData.sampled ? ' · 当前窗口已聚合' : '');
         }
         renderSpeedChart();
