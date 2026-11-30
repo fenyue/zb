@@ -660,8 +660,10 @@ func TestUsageLiveFocusPinned(t *testing.T) {
 	f.selection("sess_b", "deepseek-v4.1-flash", "opencode-go-messages", "max")
 	f.usage("lb0", "sess_b", now-200000, now-190000, now-180000, 800, 10000, 333, 9999,
 		"opencode-go-messages", "max")
-	f.message("sess_b", now-3000)
 	ts := newFocusServer(t, path)
+	// 实时信号必须在请求前一刻写入：CI 慢盘上 fixture 构建可能吃掉 15s
+	// 实时窗（实测 Windows runner 该用例 15.4s 才发请求 → active 误判）。
+	f.message("sess_b", time.Now().UnixMilli())
 	code, env := getLive(t, ts)
 	if code != http.StatusOK || !env.Data.Available {
 		t.Fatalf("code=%d available=%v, 期望 200/true", code, env.Data.Available)
@@ -808,10 +810,11 @@ func TestUsageLiveNoCompletedRows(t *testing.T) {
 	t.Parallel()
 	path, f := buildFocusFixture(t, true, true)
 	now := time.Now().UnixMilli()
-	f.part("sess_a", now-1000)
 	f.selection("sess_a", "m1", "p1", "enabled")
 	f.usage("lb0", "sess_b", now-20000, now-19000, now-10000, 1000, 40000, 500, 10000, "p", "v")
 	ts := newFocusServer(t, path)
+	// 实时信号贴请求写入（同 TestUsageLiveFocusPinned：CI 慢盘不得吃掉 15s 窗）。
+	f.part("sess_a", time.Now().UnixMilli())
 	code, env := getLive(t, ts)
 	if code != http.StatusOK || !env.Data.Available {
 		t.Fatalf("code=%d available=%v, 期望 200/true", code, env.Data.Available)
@@ -1020,11 +1023,12 @@ func TestUsageLivePinnedPartRealtime(t *testing.T) {
 	path, f := buildFocusFixture(t, true, true)
 	now := time.Now().UnixMilli()
 	f.input("sess_b", now-30000, "prompt") // pinned 命中
-	f.part("sess_b", now-1000)             // 流式中的逐秒 part 信号
 	f.message("sess_b", now-90000)         // 陈旧 message：不得拖累实时判定
 	f.usage("lb0", "sess_b", now-200000, now-190000, now-180000, 800, 10000, 333, 9999,
 		"opencode-go-messages", "max")
 	ts := newFocusServer(t, path)
+	// 流式 part 信号贴请求写入（同上：CI 慢盘不得吃掉 15s 实时窗）。
+	f.part("sess_b", time.Now().UnixMilli())
 	code, env := getLive(t, ts)
 	if code != http.StatusOK || !env.Data.Available {
 		t.Fatalf("code=%d available=%v, 期望 200/true", code, env.Data.Available)

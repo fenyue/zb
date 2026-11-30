@@ -47,23 +47,40 @@ ZCode MCP  ──stdio──────────────> zb serve ─�
 
 ## 快速开始
 
+### 下载即用（推荐）
+
+1. 到 [Releases](https://github.com/fenyue/zb/releases/latest) 下载对应平台文件：
+
+   | 平台 | 文件 |
+   | --- | --- |
+   | Windows x64 | `zb.exe` |
+   | macOS Apple Silicon | `zb-darwin-arm64` |
+   | macOS Intel | `zb-darwin-amd64` |
+   | Linux x64 | `zb-linux-amd64` |
+
+2. 放到任意目录；macOS / Linux 先 `chmod +x`。
+3. 注册 hook + MCP 到 ZCode（读改写合并，幂等），然后体检：
+
+   ```bash
+   ./zb install
+   ./zb doctor
+   ```
+
+   重启 ZCode 生效。`zb statusbar install` 可再装上输入框下方的速度状态条
+   （需管理员权限写 ZCode 资源，见下方截图）。
+4. 可选：导入已有的 md 知识库 / 教训库：
+
+   ```bash
+   ./zb import-lessons   --src <lessons目录>   --data <数据根>/db
+   ./zb import-knowledge --src <knowledge目录> --data <数据根>/db
+   ```
+
+### 从源码构建（开发者）
+
 ```bash
-# 0. 获取源码
 git clone https://github.com/fenyue/zb.git && cd zb
-
-# 1. 构建（Linux/macOS）
-bash scripts/build.sh
-#    Windows: scripts\build.cmd
-
-# 2. 注册 hook + MCP 到 ZCode 配置（读改写合并，幂等）
-./dist/zb install
-
-# 3. 体检
-./dist/zb doctor
-
-# 4. 可选：导入已有的 md 知识库/教训库
-./dist/zb import-lessons   --src <lessons目录>   --data <数据根>/db
-./dist/zb import-knowledge --src <knowledge目录> --data <数据根>/db
+bash scripts/build.sh          # Windows: scripts\build.cmd
+./dist/zb install && ./dist/zb doctor
 ```
 
 `install` 默认改写 `~/.zcode/cli/config.json`（可用 `--home` 指到临时目录做演练）；
@@ -157,7 +174,7 @@ bash scripts/build.sh
 
 写接口按 `~/.zcode/zb.token` 校验；`?mock=1` 为纯前端脱机预览，不访问后端。
 
-### 界面预览（`?mock=1` 演示数据，非真实用量）
+### 界面预览（用量 / 知识库为 `?mock=1` 演示数据；状态条为本机真实安装态）
 
 **用量统计**（`/usage`）：按日/模型/项目分段的 token 用量、缓存占比、单日峰值、
 窗口折算成本、闲时任务消耗——口径为「每行一次请求、input 已含 cache_read」，
@@ -170,10 +187,16 @@ bash scripts/build.sh
 
 ![知识库](docs/screenshots/kb.png)
 
-**Token 速度状态条**（`/statusbar`）：ZCode 输入框下方实时条——输出速率
-（tok/s）、会话用量、缓存命中率；安装态、只读预览与样式入口：
+**Token 速度状态条**（ZCode 输入框下方，实拍）：实时显示输出速率、上下文占用
+（K + 百分比）、缓存命中率、本会话轮次与请求数；点击展开详情浮层——生成速度、
+首字延迟、会话开始 / 末轮完成 / 数据时刻（见浮层）：
 
-![状态条](docs/screenshots/statusbar.png)
+![状态条实拍](docs/screenshots/statusbar-live.png)
+
+`zb statusbar install` 注入宿主渲染层（写 ZCode 的 app.asar，需管理员权限；
+`check` / `remove` 对应检查与卸载），样式与上下文设置在 `/settings#statusbar`：
+
+![状态条设置页](docs/screenshots/statusbar.png)
 
 ## 围栏（guard）
 

@@ -157,7 +157,14 @@ func TestConcurrentAddBugs(t *testing.T) {
 				return
 			}
 			defer st.Close()
-			_, err = st.AddBug("并发缺陷", "", "", "", "")
+			// 有界重试：4s 锁排队窗是生产语义（CLI exit 3 让用户重试），
+			// CI 慢盘上 8 路并发写可能排队超窗——本用例只断言最终全存活，
+			// 不把慢环境的排队耗时误判为实现缺陷。
+			for attempt := 0; attempt < 4; attempt++ {
+				if _, err = st.AddBug("并发缺陷", "", "", "", ""); !errors.Is(err, ErrLockTimeout) {
+					break
+				}
+			}
 			errs <- err
 		}()
 	}
