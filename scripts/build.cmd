@@ -13,9 +13,15 @@ if not exist dist mkdir dist
 set TARGET=%1
 if "%TARGET%"=="" set TARGET=all
 
+rem Version injection: set ZB_VERSION=0.4.4 before running a release build.
+rem Unset = binary reports the default in serve.go (still correct for deploys).
+set LDFLAGS=-s -w
+if not "%ZB_VERSION%"=="" set LDFLAGS=%LDFLAGS% -X zb/internal/serve.Version=%ZB_VERSION%
+echo version: %ZB_VERSION%
+
 set GOOS=windows
 set GOARCH=amd64
-go build -trimpath -ldflags "-s -w" -o dist\zb.exe ./cmd/zb
+go build -trimpath -ldflags "%LDFLAGS%" -o dist\zb.exe ./cmd/zb
 if errorlevel 1 goto :fail
 echo dist\zb.exe built
 
@@ -23,17 +29,17 @@ if /i "%TARGET%"=="win" goto :done
 
 set GOOS=darwin
 set GOARCH=arm64
-go build -trimpath -ldflags "-s -w" -o dist\zb-darwin-arm64 ./cmd/zb
+go build -trimpath -ldflags "%LDFLAGS%" -o dist\zb-darwin-arm64 ./cmd/zb
 if errorlevel 1 goto :fail
 
 set GOOS=darwin
 set GOARCH=amd64
-go build -trimpath -ldflags "-s -w" -o dist\zb-darwin-amd64 ./cmd/zb
+go build -trimpath -ldflags "%LDFLAGS%" -o dist\zb-darwin-amd64 ./cmd/zb
 if errorlevel 1 goto :fail
 
 set GOOS=linux
 set GOARCH=amd64
-go build -trimpath -ldflags "-s -w" -o dist\zb-linux-amd64 ./cmd/zb
+go build -trimpath -ldflags "%LDFLAGS%" -o dist\zb-linux-amd64 ./cmd/zb
 if errorlevel 1 goto :fail
 
 :done
