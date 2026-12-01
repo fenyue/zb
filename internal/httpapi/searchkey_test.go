@@ -520,6 +520,28 @@ func TestCheckAgentToolsDrift(t *testing.T) {
 			t.Fatalf("应 drift=true 且指明引用侧缺失: drift=%v detail=%q", drift, detail)
 		}
 	})
+	t.Run("正文提到 exa 工具名不算引用（2026-12-01 误报修复）", func(t *testing.T) {
+		home := t.TempDir()
+		seedConfig(t, home) // 无 exa 条目
+		// tools 行无 exa；正文搜索路由文案提到 mcp__exa__ 工具名——
+		// 判定面只认 frontmatter，正文不构成引用（目标机 doctor 假 FAIL 实证）。
+		dir := filepath.Join(home, ".zcode", "agents")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body := "---\nname: scout\ntools: [Read, WebSearch]\n---\n\n" +
+			"联网搜索：英文深研→Exa（`mcp__exa__web_search_exa`），已知 URL→Exa fetch。\n"
+		if err := os.WriteFile(filepath.Join(dir, "scout.md"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		drift, detail, err := CheckAgentToolsDrift(home)
+		if err != nil || drift {
+			t.Fatalf("正文工具名不应构成引用: drift=%v err=%v detail=%q", drift, err, detail)
+		}
+		if !strings.Contains(detail, "无 exa 引用") {
+			t.Fatalf("detail 应为无引用一致态: %q", detail)
+		}
+	})
 	t.Run("config 非法 JSON=不确定态", func(t *testing.T) {
 		home := t.TempDir()
 		cfgPath := filepath.Join(home, ".zcode", "cli", "config.json")

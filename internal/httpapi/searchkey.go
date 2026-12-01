@@ -418,13 +418,34 @@ func SyncAgentToolsForInstall(home string) (bool, error) {
 	return enabled, syncAgentTools(home, enabled)
 }
 
+// frontmatterHasExaTool 判断 agent 文件首个 frontmatter（--- 区间）内是否
+// 含 exa 工具引用。判定面=frontmatter 的 tools 声明——zcode#386 的拒发
+// 根因是 tools 引用未注册 MCP；正文说明文字提到工具名（如搜索路由文案）
+// 不构成引用，扫全文会把正常文案误判为漂移（2026-12-01 目标机 doctor
+// FAIL 实证）。按行处理以兼容 CRLF/BOM。
+func frontmatterHasExaTool(text string) bool {
+	lines := strings.Split(text, "\n")
+	if len(lines) == 0 || strings.TrimSpace(strings.TrimPrefix(lines[0], "\ufeff")) != "---" {
+		return false
+	}
+	for _, ln := range lines[1:] {
+		if strings.TrimSpace(ln) == "---" {
+			return false
+		}
+		if strings.Contains(ln, exaToolPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // CheckAgentToolsDrift 检测 agent 定义 exa 引用与 config exa 条目的漂移
 // （doctor 检查面判据，与 SyncAgentToolsForInstall 同源）：读 config 判启用
 // 态（exaEntryExists 复用），读 scout.md/architect.md 判是否含 exa 引用
-// （全文子串判据 exaToolPrefix；文件缺失视为无引用——与 sync 的 fail-open
-// 跳过语义一致），两态不一致=drift 且 detail 指明失衡方向，一致时 detail
-// 描述当前一致态。config 读失败=不确定态返回 err（调用方跳过检查，语义同
-// SyncAgentToolsForInstall 不确定态不动文件）。
+// （frontmatter 区间子串判据 exaToolPrefix，正文不算引用；文件缺失视为无
+// 引用——与 sync 的 fail-open 跳过语义一致），两态不一致=drift 且 detail
+// 指明失衡方向，一致时 detail 描述当前一致态。config 读失败=不确定态返回
+// err（调用方跳过检查，语义同 SyncAgentToolsForInstall 不确定态不动文件）。
 func CheckAgentToolsDrift(home string) (drift bool, detail string, err error) {
 	cfg, existed, err := loadConfigJSON(zcodeConfigPath(home))
 	if err != nil {
@@ -441,7 +462,7 @@ func CheckAgentToolsDrift(home string) (drift bool, detail string, err error) {
 			}
 			return false, "", fmt.Errorf("读 %s: %w", filepath.Join(dir, name), rerr)
 		}
-		if strings.Contains(string(raw), exaToolPrefix) {
+		if frontmatterHasExaTool(string(raw)) {
 			referenced = true
 		}
 	}
