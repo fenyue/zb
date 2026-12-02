@@ -28,7 +28,8 @@ import (
 // 发布构建经 -ldflags -X 注入（ZB_VERSION 环境变量，见 scripts/build.sh|cmd）；
 // 此处默认值与最新 release 同步，仅作未注入构建的兜底。
 // 0.4.4（2026-11-30）：版本自报与 release tag 对齐（0.4.0~0.4.3 恒报 0.4.0）。
-var Version = "0.4.4"
+// 0.4.5（2026-12-02）：执行面 wait/log/batch + 工具描述中文化 + 双派开关。
+var Version = "0.4.5"
 
 // leaderRetryInterval 默认口被占时的后台重试间隔。5s（2026-10-19 由 30s
 // 调低）：leader 随宿主 ZCode 会话退出后，接管方最多等一个 interval——
