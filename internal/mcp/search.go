@@ -52,9 +52,9 @@ const (
 // rgTimeout 是单次 rg 上限；var 供测试缩短以覆盖超时分支。
 var rgTimeout = 20 * time.Second
 
-const descGrep = "用 ripgrep 搜索文本(只读,argv 直传不经 shell,正则/glob 零转译)。pattern=正则(必填)；path=搜索位置(缺省为服务进程 cwd,建议恒传绝对路径)；glob=文件过滤(同 rg -g；是白名单 glob,会绕过 .gitignore 与隐藏规则把匹配到的被忽略/隐藏文件也纳入搜索)；mode=content(路径:行号:内容,缺省)|files(命中文件)|count(每文件计数)；ignore_case=忽略大小写；max_results 缺省 100 上限 1000,超出截断并注明。单行超 200 列截断。无命中返回「无命中」；rg 缺失/出错/超时返回错误(可用环境变量 ZB_RG 指定 rg 路径)"
+const descGrep = "用 ripgrep 搜文本内容(只读,argv 直传)。用于按正则找代码/日志中的文本。mode=content|files|count;path 缺省为服务进程 cwd;glob 为白名单,会把被 .gitignore 忽略与隐藏的文件也纳入。典型请求:『在 src/ 里搜所有 TODO,忽略大小写』→ pattern=TODO,ignore_case=true。"
 
-const descGlob = "用 ripgrep 按 glob 列文件(只读)。pattern=glob(必填,如 **/*_test.go)；path=查找位置(缺省为服务进程 cwd,建议恒传绝对路径)；max_results 缺省 200 上限 2000,超出截断并注明。结果排序输出。白名单 glob：`*`／`**` 形态会列出被 .gitignore 忽略与隐藏的文件。无命中返回「无命中」；rg 缺失/出错返回错误(可用环境变量 ZB_RG 指定 rg 路径)"
+const descGlob = "用 ripgrep 按 glob 列文件(只读)。用于按文件名/扩展名找文件。pattern 如 **/*_test.go;path 缺省为服务进程 cwd;白名单含被 .gitignore 忽略与隐藏的文件。典型请求:『列出所有 *_test.go 文件』。"
 
 // rgChildEnv 返回 rg 子进程环境：继承当前进程全部变量，剥掉 rgConfigEnv
 // （不分大小写）。显式设置 cmd.Env 后子进程不再自动继承，故须整体重建。

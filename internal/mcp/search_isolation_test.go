@@ -185,7 +185,7 @@ func TestGlobWhitelistSemantics(t *testing.T) {
 	if strings.Contains(listed, "遵守 .gitignore") {
 		t.Fatalf("glob 文案不得出现「遵守 .gitignore」: %s", listed)
 	}
-	if !strings.Contains(descGlob, "会列出被 .gitignore 忽略与隐藏的文件") ||
+	if !strings.Contains(descGlob, ".gitignore 忽略与隐藏") ||
 		!strings.Contains(descGrep, "缺省为服务进程 cwd") || !strings.Contains(descGlob, "缺省为服务进程 cwd") {
 		t.Fatalf("描述缺白名单/缺省 cwd 警示: %q / %q", descGlob, descGrep)
 	}

@@ -1,5 +1,6 @@
 // lessons_submit.go 是教训提交入队的共用通道（MCP lessons_submit 工具与
-// CLI add --pending 双入口单点，防两处分头实现漂移）：校验（fail-closed）
+// CLI add --pending 双入口单点，防两处分头实现漂移）：校验（默认 fail-closed
+// 严格校验标签；仅 MCP 入口传 DropUnknownTags: true 放宽为丢弃未知标签并提示）
 // → 平台标注自动补 → 签名查重三态 → 构造 Candidate 落待审（不入库）。
 // 入队候选走既有 /kb promote 通道人工终审（PromoteCandidate 零改动——
 // lesson 候选的 promote 只看 Status/Kind，五字段由人审表单给定，Draft 仅
@@ -25,22 +26,26 @@ const lessonSubmitMaxFieldRunes = 500
 // LessonSubmitInput 是教训提交入参（双入口共用；字段原样传入，函数内
 // 统一 TrimSpace）。
 type LessonSubmitInput struct {
-	Shard     string
-	Date      string // 可空=当天；MM-DD / YYYY-MM-DD 均可（与 promote 同口径）
-	Summary   string
-	RootCause string
-	Fix       string
-	Tags      []string // 受控 slug（可空）；恰含 windows/macos 之一时触发平台前缀自动补
-	Source    string   // 来源标识（"mcp" / "cli"），入 candidate 的 note 与 draft.Sessions
+	Shard           string
+	Date            string // 可空=当天；MM-DD / YYYY-MM-DD 均可（与 promote 同口径）
+	Summary         string
+	RootCause       string
+	Fix             string
+	Tags            []string // 受控 slug（可空）；恰含 windows/macos 之一时触发平台前缀自动补
+	Source          string   // 来源标识（"mcp" / "cli"），入 candidate 的 note 与 draft.Sessions
+	DropUnknownTags bool     // 零值 false=fail-closed 严格 ValidateTags（CLI 默认）；true=FilterTags 丢弃未知标签并提示（MCP）
 }
 
 // LessonSubmitResult 是提交结果（校验/存储错误走 error 返回；查重命中与
 // 入队成功走本结构，Duplicate 空=入队成功）。
 type LessonSubmitResult struct {
-	CandidateID int64  // 入队成功=新候选 id；pending 撞车=既有候选 id
-	Duplicate   string // "incoming"（签名已入库）| "pending"（同签名待审中）
-	Ref         int64  // duplicate=incoming 时的 promoted candidate id（已入库线索）
-	Message     string // 拒绝说明（Duplicate 非空时）
+	CandidateID int64    // 入队成功=新候选 id；pending 撞车=既有候选 id
+	Duplicate   string   // "incoming"（签名已入库）| "pending"（同签名待审中）
+	Ref         int64    // duplicate=incoming 时的 promoted candidate id（已入库线索）
+	Message     string   // 拒绝说明（Duplicate 非空时）
+	Tags        []string // 词表过滤后保留的合法标签（空/全未知时为 nil）
+	DroppedTags []string // 词表外被丢弃的标签（无未知标签时为 nil）
+	Warning     string   // 丢弃未知标签时的提示文案（无未知标签时为空）
 }
 
 // SubmitLesson 校验并提交一条教训入待审队列。查重三态：
@@ -90,15 +95,33 @@ func SubmitLesson(st *store.Store, in LessonSubmitInput, now time.Time) (LessonS
 		}
 		dateNorm = norm
 	}
-	// tags 受控校验（fail-closed）：拼回逗号串复用 store.ValidateTags 查词表。
-	tags := make([]string, 0, len(in.Tags))
+	// tags 校验：默认 fail-closed 严格调用 ValidateTags（CLI add --pending 等）；
+	// 仅 DropUnknownTags=true（MCP lessons_submit）按受控词表分流，丢弃词表外未知项
+	// 并透出 DroppedTags/Warning，避免模型自拟 slug 导致整次提交被拒白费一轮。
+	rawTags := make([]string, 0, len(in.Tags))
 	for _, t := range in.Tags {
 		if v := strings.TrimSpace(t); v != "" {
-			tags = append(tags, v)
+			rawTags = append(rawTags, v)
 		}
 	}
-	if err := st.ValidateTags(strings.Join(tags, ",")); err != nil {
-		return LessonSubmitResult{}, err
+	var tags, dropped []string
+	var warning string
+	if in.DropUnknownTags {
+		var err error
+		tags, dropped, err = st.FilterTags(strings.Join(rawTags, ","))
+		if err != nil {
+			return LessonSubmitResult{}, err
+		}
+		if len(dropped) > 0 {
+			warning = fmt.Sprintf("已忽略词表外标签: %s（zb tags 查词表），无需重提", strings.Join(dropped, ", "))
+		}
+	} else {
+		if err := st.ValidateTags(strings.Join(rawTags, ",")); err != nil {
+			return LessonSubmitResult{}, err
+		}
+		if len(rawTags) > 0 {
+			tags = rawTags
+		}
 	}
 	summary = annotatePlatform(summary, tags)
 
@@ -108,16 +131,28 @@ func SubmitLesson(st *store.Store, in LessonSubmitInput, now time.Time) (LessonS
 		return LessonSubmitResult{}, err
 	}
 	if id, ok := sigs[sig]; ok {
-		return LessonSubmitResult{Duplicate: "incoming", Ref: id,
-			Message: fmt.Sprintf("同签名教训已入库（promoted candidate #%d），勿重复提交；如需补充请走 bump", id)}, nil
+		return LessonSubmitResult{
+			Duplicate:   "incoming",
+			Ref:         id,
+			Message:     fmt.Sprintf("同签名教训已入库（promoted candidate #%d），勿重复提交；如需补充请走 bump", id),
+			Tags:        tags,
+			DroppedTags: dropped,
+			Warning:     warning,
+		}, nil
 	}
 	existing, ok, err := st.GetPendingCandidateBySignature(sig)
 	if err != nil {
 		return LessonSubmitResult{}, err
 	}
 	if ok && existing.Status == store.CandStatusCandidate {
-		return LessonSubmitResult{Duplicate: "pending", CandidateID: existing.ID,
-			Message: fmt.Sprintf("同签名教训已在待审队列（candidate #%d），/kb 终审即可，勿重复入队", existing.ID)}, nil
+		return LessonSubmitResult{
+			Duplicate:   "pending",
+			CandidateID: existing.ID,
+			Message:     fmt.Sprintf("同签名教训已在待审队列（candidate #%d），/kb 终审即可，勿重复入队", existing.ID),
+			Tags:        tags,
+			DroppedTags: dropped,
+			Warning:     warning,
+		}, nil
 	}
 	// 材料持久化（打回修正）：提交方已写好的 summary/root_cause/fix 完整
 	// 存入 draft 三字段（Summary 不经 representative 的 300 rune 截断），
@@ -147,7 +182,12 @@ func SubmitLesson(st *store.Store, in LessonSubmitInput, now time.Time) (LessonS
 	if err != nil {
 		return LessonSubmitResult{}, err
 	}
-	return LessonSubmitResult{CandidateID: id}, nil
+	return LessonSubmitResult{
+		CandidateID: id,
+		Tags:        tags,
+		DroppedTags: dropped,
+		Warning:     warning,
+	}, nil
 }
 
 // annotatePlatform 平台标注自动补：tags 恰含 windows/macos 之一且 summary

@@ -1,19 +1,22 @@
-// posttool 子命令——PostToolUse 三合一 hook 进程壳（2026-11-02 合并）。
+// posttool 子命令——PostToolUse 四合一 hook 进程壳（2026-11-02 合并，
+// 2026-12-02 并入双派提醒第四源）。
 //
 // 背景：每次工具调用 ZCode 按注册条目逐条孵化 hook 进程（单进程孵化
 // ~125ms 下限）；原 PostToolUse 挂 hint/steer/stale 三条 → 3×125ms/次，
-// 合并后单进程顺序执行三者核心逻辑并聚合输出 → 1×125ms/次。
+// 合并后单进程顺序执行核心逻辑并聚合输出 → 1×125ms/次；第四源（双派
+// 提醒）仅在 tool_name=Agent/Task 且 subagent_type 非空时触发，其他工具
+// 零 IO 早退。
 //
-// 输出契约：ZCode 对一次 PostToolUse 只读一份合法 stdout JSON。三源输出
+// 输出契约：ZCode 对一次 PostToolUse 只读一份合法 stdout JSON。各源输出
 // schema 相同（单行 {"additionalContext":"..."}，静默时不输出），聚合 =
-// 各源非空 context 以空行拼接进同一字段后输出单行 JSON；三段 JSON 直接
+// 各源非空 context 以空行拼接进同一字段后输出单行 JSON；多段 JSON 直接
 // 拼接是非法 JSON，绝不这样输出。全空则零输出。
 //
-// 退出码：hint/stale 恒 0，steer 在 PostToolUse 事件恒 0（其 exit 2 只在
-// UserPromptSubmit 分支）；防御性取最严格者透传。一切内部错误 fail-open
-// 恒 0（引擎对 PostToolUse hook 非零 exit 会 throw，zcode.cjs 实证）。
+// 退出码：hint/stale/dualdispatch 恒 0，steer 在 PostToolUse 事件恒 0（其
+// exit 2 只在 UserPromptSubmit 分支）；防御性取最严格者透传。一切内部错误
+// fail-open 恒 0（引擎对 PostToolUse hook 非零 exit 会 throw，zcode.cjs 实证）。
 //
-// stdin 一次读取，三源各喂独立副本（hook payload 相同）。旧子命令
+// stdin 一次读取，各源喂独立副本（hook payload 相同）。旧子命令
 // hint/steer/stale 保持原样注册可用（Mac 旧配置兼容），posttool 是纯增量。
 //
 // PostToolUseFailure（2026-11-26）：ZCode 对工具失败只发 PostToolUseFailure
@@ -38,6 +41,7 @@ import (
 	"time"
 
 	"zb/internal/deliveryguard"
+	"zb/internal/dualdispatch"
 	"zb/internal/guard"
 	"zb/internal/ledger"
 	"zb/internal/paths"
@@ -116,6 +120,7 @@ type posttoolSrcs struct {
 	hint     func(args []string, stdin io.Reader, stdout io.Writer) int
 	delivery func(stdin io.Reader, stdout io.Writer, dbPath, statePath string, now time.Time) int
 	stale    func(args []string, stdin io.Reader, stdout io.Writer) int
+	dual     func(raw []byte, stdout io.Writer, dataDir string) int
 }
 
 // prodPosttoolSrcs 生产调用面（steer 无参：读 ZCode db 默认路径，与原
@@ -130,6 +135,7 @@ func prodPosttoolSrcs() posttoolSrcs {
 		hint:     hintRun,
 		delivery: deliveryHintRun,
 		stale:    stale.Run,
+		dual:     dualDispatchRun,
 	}
 }
 
@@ -152,6 +158,8 @@ func posttoolRun(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 //     30min 节流窗（提醒打到错误处理时刻，真正的交付时刻反而静默）；
 //   - stale：照常——漂移轨只读 session_id，与工具成败正交，
 //     失败边沿同样是工具调用观察点（B3 同错漂移恰以失败为素材）；
+//   - dualdispatch：跳过——失败边沿不提醒补派且不耗轮询预算（成功路径下
+//     亦仅 Agent/Task 且 subagent_type 非空时进入，其他工具零 IO 早退）；
 //   - 宿主会话事件/台账 commit·deploy 两处留痕：跳过——失败的
 //     RenameSession/部署不是事实；recordLedgerCommit 的 deploy 门靠
 //     response 的 FAIL/ERROR 文本，失败载荷无 response 会把失败部署误记
@@ -202,9 +210,10 @@ func posttoolRunWith(srcs posttoolSrcs, args []string, stdin io.Reader, stdout i
 	if !failed {
 		srcs.ledger(raw, ledgerData, os.Stderr, time.Now())
 	}
-	// 顺序执行三源（steer 排水 → hint 匹配 → stale 闲时轨），stdout 各自
-	// 缓冲收集后聚合。三源内部行为零变化：hint 留痕、steer 水位与 T7 标记、
-	// stale 去重状态照旧落盘，只是 stdout 收进缓冲由本进程统一出口。
+	// 顺序执行四源（steer 排水 → hint 匹配 → stale 闲时轨 → dualdispatch
+	// 双派提醒），stdout 各自缓冲收集后聚合。各源内部行为零变化：hint 留痕、
+	// steer 水位与 T7 标记、stale 去重状态、dualdispatch 状态照旧落盘，只是
+	// stdout 收进缓冲由本进程统一出口。
 	var outs []string
 	strictest := 0
 	feed := func(srcRaw []byte, run func(stdin io.Reader, stdout io.Writer) int) {
@@ -246,6 +255,15 @@ func posttoolRunWith(srcs posttoolSrcs, args []string, stdin io.Reader, stdout i
 	feed(raw, func(stdin io.Reader, stdout io.Writer) int {
 		return srcs.stale(staleArgs, stdin, stdout)
 	})
+	// 双派提醒（2026-12-02 四合一）：仅 Agent/Task 且 subagent_type 非空时
+	// 进入检查，其他工具零 IO 早退；轮询总上限 2500ms，保障整体 <3.5s。
+	if !failed && srcs.dual != nil && isDualDispatchCandidate(raw) {
+		var buf bytes.Buffer
+		if c := srcs.dual(raw, &buf, *data); c != 0 && strictest == 0 {
+			strictest = c
+		}
+		outs = append(outs, buf.String())
+	}
 	if ctx := mergeContexts(outs); ctx != "" {
 		js, merr := json.Marshal(struct {
 			AdditionalContext string `json:"additionalContext"`
@@ -284,6 +302,85 @@ func mergeContexts(outs []string) string {
 		}
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+// parseDualDispatchInput 纯内存解析双派提醒输入：仅 tool_name 为 Agent 或
+// Task、tool_input.subagent_type 非空且携带 session_id/sessionId 时返回
+// ok=true；其他一切工具零 IO 早退。
+func parseDualDispatchInput(raw []byte) (sessionID, agent string, ok bool) {
+	var p struct {
+		SessionID      string `json:"session_id"`
+		SessionIDCamel string `json:"sessionId"`
+		ToolName       string `json:"tool_name"`
+		ToolInput      struct {
+			SubagentType   string `json:"subagent_type"`
+			SubagentTypeCC string `json:"subagentType"`
+		} `json:"tool_input"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return "", "", false
+	}
+	if p.ToolName != "Agent" && p.ToolName != "Task" {
+		return "", "", false
+	}
+	agent = firstNonEmpty(p.ToolInput.SubagentType, p.ToolInput.SubagentTypeCC)
+	if agent == "" {
+		return "", "", false
+	}
+	sessionID = strings.TrimSpace(p.SessionID)
+	if sessionID == "" {
+		sessionID = strings.TrimSpace(p.SessionIDCamel)
+	}
+	if sessionID == "" {
+		return "", "", false
+	}
+	return sessionID, agent, true
+}
+
+func isDualDispatchCandidate(raw []byte) bool {
+	_, _, ok := parseDualDispatchInput(raw)
+	return ok
+}
+
+// dualDispatchRun PostToolUse 第四源（双派提醒）：复用 defaultZCodeDB() 与
+// <home>/.zcode/agents，按 --data 口径隔离状态文件；全程 fail-open 恒 exit 0。
+func dualDispatchRun(raw []byte, stdout io.Writer, dataDir string) (code int) {
+	defer func() {
+		if recover() != nil {
+			code = 0
+		}
+	}()
+	sessionID, agent, ok := parseDualDispatchInput(raw)
+	if !ok {
+		return 0
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return 0
+	}
+	dbPath, err := defaultZCodeDB()
+	if err != nil {
+		return 0
+	}
+	// 开关门控：配置缺失/损坏=三源全关（零读写），仅对已开启源提醒。
+	pairs := dualdispatch.LoadPairConfig(dataDir)
+	msg := dualdispatch.Check(sessionID, agent, dualdispatch.Options{
+		AgentsDir: filepath.Join(home, ".zcode", "agents"),
+		StatePath: dualdispatch.StatePath(dataDir),
+		ZCodeDB:   dbPath,
+		Pairs:     &pairs,
+	})
+	if msg == "" {
+		return 0
+	}
+	js, err := json.Marshal(struct {
+		AdditionalContext string `json:"additionalContext"`
+	}{msg})
+	if err != nil {
+		return 0
+	}
+	fmt.Fprintln(stdout, string(js))
+	return 0
 }
 
 // deliveryHintWindow 是 delivery hint 注入节流硬窗（领域致命项 5：30min）。

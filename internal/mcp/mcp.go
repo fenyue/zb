@@ -40,19 +40,26 @@ const (
 	maxPanicStackBytes = 2048
 )
 
-// 工具描述为契约原文（MCP 两工具描述合计 ≤300 token 预算）。
+// 工具描述为契约原文（2026-12-02 中文扩充版：全中文+典型请求示例+易混工具
+// 判别式；schema 每请求固定成本，逐条按字节控长，参数描述 ≤80B 由测试守）。
 const (
-	descLessons = "检索历史错误教训库(lessons,按项目 profile 分片)。凡回答涉及历史踩坑/报错/反模式/重试教训前必须先查此工具。返回条目:#句柄 日期|摘要|根因|正确模式（句柄即 zb bump <句柄> 的寻址键）"
+	descLessons = "只读检索历史教训库(按项目分片,不写入)。用于查历史踩坑/报错/反模式/重试经验,回答「以前踩过吗/有什么教训」前先查。典型请求:『查一下上次构建失败的教训』『这个报错以前怎么修的』。提交新教训用 lessons_submit,不要用本工具。返回 handle|日期|摘要|根因|正确模式。"
 
-	descKnowledge = "检索跨项目已验证方案知识库(knowledge)。返回匹配主题的标题+摘要+别名，full=true 附全文。方案选型/环境打通/跨平台要点先查此工具"
+	descKnowledge = "检索跨项目已验证方案知识库(只读)。用于方案选型/环境打通/跨平台取舍,回答「有没有已验证方案/该选哪个」前先查。典型请求:『屏幕水印用频域还是平铺』『跨平台编译怎么做』。full=true 返回全文,否则返回摘要。"
 
-	descEnv = "检索跨项目环境/偏好事实库(env)：Mac/VM 连接方式、编译命令套路、本地环境事实。凡涉及「连那台机器」「这台机器怎么编译」类操作前先查此工具。tags=消费侧平台(win/mac/any)。返回标题+摘要+tags，全文按提示用 zb query 取"
+	descEnv = "检索跨项目环境事实(只读):主机连接方式、编译套路、密钥位置、本地环境。用于回答「那台机器怎么连」「这个项目怎么编译」「密钥在哪」。典型请求:『连那台 Mac 怎么连』『MSVC 怎么编译』。"
 
-	descRunScript = "运行 python/go 脚本(结构化通道)：代码 JSON 直传落临时文件执行，不经 shell 零转义。多行/引号/反斜杠/中文代码优先用本工具替代 Bash 的 python -c(根治转义链静默失败)。计算密集任务用 go(go run 单文件，GOCACHE 缓存重复调用递增提速)。python 强制 UTF-8。传 cwd 时源文件落 <cwd>/tmp/zb-run-*/ 保留可追溯（30 天自动清理）；不传则用系统临时目录。返回 JSON：ok/exit_code/stdout/stderr/truncated/timed_out/resolved_cwd"
+	descRunScript = "运行 python/go 脚本,代码经 JSON 直传零 shell 转义。用于多行脚本、含引号/反斜杠/中文的代码、需要 print 返回值的计算。典型请求:『跑一段多行 python 脚本』『用 python 算一下』。执行现成程序或带 /PID 等参数用 run_exec。返回 ok/exit_code/stdout/stderr/timed_out。"
 
-	descRunExec = "按 argv 原样执行可执行文件(结构化通道)：参数数组直传不经 shell/MSYS——含空格引号反斜杠的参数、/PID /T 等开关原样到达(Bash 传参被 MSYS 改写时改用本工具)。返回 JSON：ok/exit_code/stdout/stderr/truncated/timed_out/resolved_cwd"
+	descRunExec = "按 argv 原样执行可执行文件(不经 shell/MSYS 改写)。用于参数含空格/引号/反斜杠、Windows 开关(/PID /T)、需要精确 argv 的场景。典型请求:『执行 C:/Program Files/foo bar/app.exe /PID 1234』。跑脚本用 run_script。返回 ok/exit_code/stdout/stderr/timed_out。"
 
-	descNetFetch = "抓取 http/https 资源(自动回退链)：直连失败→本地梯子(默认 127.0.0.1:7890,net-mirror.json 可配)→国内镜像重写(GitHub→gh-proxy、pypi→阿里、goproxy.cn、npmmirror、hf-mirror)。外网下载/超时/被墙资源优先用本工具替代 WebFetch/curl 手动试错。4xx 不回退(资源不存在)。save_to 落盘二进制。返回 JSON：ok/via/status_code/bytes/sha256/preview/tried(全链透明)"
+	descNetFetch = "按 URL 抓取 http/https,自动回退直连/镜像。用于下载文件、抓被墙资源、替代 curl。典型请求:『下载 https://raw.githubusercontent.com/... 这个地址被墙』。save_to 落盘二进制;preview 返回头部。返回 ok/via/status_code/bytes/sha256/preview。"
+
+	descWait = "条件等待(替代 sleep 轮询白等):文件出现/含子串/变化、端口、进程、HTTP。用于「等某个条件成立」,如等日志出现 BUILD_OK、等端口就绪。等日志出现标记后要尾行时,用本工具并给 tail_lines,不要先 wait 再 log。读已有日志用 log。超时返回 ok=false 与当前状态。"
+
+	descLog = "日志切片(只读):缺省尾读最后 tail 行;给 grep 则正则筛选,配 count=true 只计数;next_offset 增量续读。用于读已有日志。典型请求:『看最后 50 行里有多少 ERROR』→ grep=ERROR,count=true;『看下 app.log 最后 50 行』→ tail=50。等条件用 wait。"
+
+	descBatch = "并发执行多条相互独立的命令(argv 直传,不经 shell)。用于同时跑 git status 和 go version 这类互不依赖的命令。jobs 缺省4上限8;逐条返回 exit_code/stdout/stderr;单条失败不中断整批。有依赖顺序的命令用 run_exec。"
 
 	// grep/glob 的描述常量在 search.go（与实现同处）。
 )
@@ -189,9 +196,9 @@ type callResult struct {
 // 防内存膨胀——不断连接、不 OOM，后续行照常处理。
 const maxLineBytes = 4 << 20 // 4 MiB
 
-// maxExecConcurrency：执行类工具（run_script/run_exec/net_fetch）的池并发
-// 上限——慢执行不占满派发通道饿死查询；查询类工具不走池（内联同步，响应
-// 时序与历史一致）。
+// maxExecConcurrency：执行类工具（run_script/run_exec/net_fetch/wait/log/batch）
+// 的池并发上限——慢执行不占满派发通道饿死查询；查询类工具不走池（内联同步，
+// 响应时序与历史一致）。
 const maxExecConcurrency = 3
 
 // maxExecQueue 执行类请求在飞计数上限（含排队）：每个执行类请求派发 1 个
@@ -293,12 +300,13 @@ func readLimitedLine(br *bufio.Reader) (line []byte, tooLong bool, err error) {
 	}
 }
 
-// handleLine 处理单行请求。执行类工具（run_script/run_exec/net_fetch，慢
-// 操作）派发到池 goroutine 异步执行并返回 async=true（响应由池经写锁回写，
-// 乱序协议合法）；查询/控制类内联同步处理并回写（返回 async=false），响应
-// 时序与历史一致。整行包 panic 收敛：serve 是常驻进程，任一 handler panic
-// 冒顶=进程死=MCP 断连+HTTP UI 同死；错误响应在 recover 之后整体 marshal
-// 写出，stdout 恒为完整 JSON 帧（绝无半行）。行解析前 panic 拿不到 id 时
+// handleLine 处理单行请求。执行类工具（run_script/run_exec/net_fetch/wait/
+// log/batch，慢操作）派发到池 goroutine 异步执行并返回 async=true（响应由池
+// 经写锁回写，乱序协议合法）；查询/控制类内联同步处理并回写（返回
+// async=false），响应时序与历史一致。整行包 panic 收敛：serve 是常驻进程，
+// 任一 handler panic 冒顶=进程死=MCP 断连+HTTP UI 同死；错误响应在 recover
+// 之后整体 marshal 写出，stdout 恒为完整 JSON 帧（绝无半行）。行解析前 panic
+// 拿不到 id 时
 // 回 id:null。池 goroutine 边界超出本函数 defer 保护范围，自带独立 recover。
 // 执行类派发受 maxExecQueue 在飞上限约束（超限内联回 exec queue full），
 // EOF 后 closing 置位令排队任务获 sem 即丢弃（不 spawn 孤儿子进程）。
@@ -414,7 +422,7 @@ func execToolName(req rpcRequest) string {
 		return ""
 	}
 	switch p.Name {
-	case "run_script", "run_exec", "net_fetch":
+	case "run_script", "run_exec", "net_fetch", "wait", "log", "batch":
 		return p.Name
 	}
 	return ""
@@ -472,9 +480,9 @@ func allToolDefs() []map[string]any {
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"query":   map[string]any{"type": "string", "description": "检索词：错误码/报错片段/库名/中文短语"},
-					"profile": map[string]any{"type": "string", "description": "逗号分隔 lessons 分片过滤（如 cpp,windows,experiment），缺省查全部分片"},
-					"limit":   map[string]any{"type": "integer", "description": "返回条数上限（默认 20，最大 100，超限钳到 100）；命中更多时按相关性截断并附提示"},
+					"query":   map[string]any{"type": "string", "description": "检索词"},
+					"profile": map[string]any{"type": "string", "description": "分片,如 cpp"},
+					"limit":   map[string]any{"type": "integer", "description": "上限20/100"},
 				},
 				"required": []string{"query"},
 			},
@@ -486,9 +494,9 @@ func allToolDefs() []map[string]any {
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"query": map[string]any{"type": "string", "description": "检索词：方案名/工具名/技术要点"},
-					"full":  map[string]any{"type": "boolean", "description": "true 时附条目全文，缺省只返回标题+摘要+别名"},
-					"limit": map[string]any{"type": "integer", "description": "返回条数上限（默认 20，最大 100，超限钳到 100）；命中更多时按相关性截断并附提示"},
+					"query": map[string]any{"type": "string", "description": "检索词"},
+					"full":  map[string]any{"type": "boolean", "description": "true=返回全文"},
+					"limit": map[string]any{"type": "integer", "description": "上限20/100"},
 				},
 				"required": []string{"query"},
 			},
@@ -500,8 +508,8 @@ func allToolDefs() []map[string]any {
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"query": map[string]any{"type": "string", "description": "检索词：主机名/平台/工具名/中文短语"},
-					"limit": map[string]any{"type": "integer", "description": "返回条数上限（默认 20，最大 100，超限钳到 100）；命中更多时按相关性截断并附提示"},
+					"query": map[string]any{"type": "string", "description": "检索词"},
+					"limit": map[string]any{"type": "integer", "description": "上限20/100"},
 				},
 				"required": []string{"query"},
 			},
@@ -512,11 +520,11 @@ func allToolDefs() []map[string]any {
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"lang":       map[string]any{"type": "string", "enum": []string{"python", "go"}, "description": "python=通用探针(强制 UTF-8)；go=计算密集探针(go run 单文件，缓存加速)"},
-					"code":       map[string]any{"type": "string", "description": "源代码全文，JSON 字符串直传零转义（替代 python -c，根治引号/反斜杠/多行转义链）"},
-					"args":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "脚本 argv（sys.argv[1:]），原样到达不经 shell"},
-					"cwd":        map[string]any{"type": "string", "description": "工作目录绝对路径（相对路径会被拒绝；缺省=服务进程 cwd，返回 resolved_cwd 可核验）"},
-					"timeout_ms": map[string]any{"type": "integer", "description": "超时毫秒，缺省 60000，上限 600000；超时杀进程树"},
+					"lang":       map[string]any{"type": "string", "enum": []string{"python", "go"}, "description": "python=通用;go=计算(缓存)"},
+					"code":       map[string]any{"type": "string", "description": "源码(JSON 直传)"},
+					"args":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "argv 原样"},
+					"cwd":        map[string]any{"type": "string", "description": "绝对路径(拒相对)"},
+					"timeout_ms": map[string]any{"type": "integer", "description": "ms,60000/600000"},
 				},
 				"required": []string{"lang", "code"},
 			},
@@ -527,10 +535,10 @@ func allToolDefs() []map[string]any {
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"exe":        map[string]any{"type": "string", "description": "可执行文件名（PATH 解析）或绝对路径"},
-					"args":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "argv 数组原样直传（Windows /PID /T 等开关不再被 MSYS 改写，含空格/引号/反斜杠参数不变形）"},
-					"cwd":        map[string]any{"type": "string", "description": "工作目录绝对路径（相对路径会被拒绝；缺省=服务进程 cwd，返回 resolved_cwd 可核验）"},
-					"timeout_ms": map[string]any{"type": "integer", "description": "超时毫秒，缺省 60000，上限 600000；超时杀进程树"},
+					"exe":        map[string]any{"type": "string", "description": "PATH 名或绝对路径"},
+					"args":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "argv 原样(/PID /T 不变形)"},
+					"cwd":        map[string]any{"type": "string", "description": "绝对路径(拒相对)"},
+					"timeout_ms": map[string]any{"type": "integer", "description": "ms,60000/600000"},
 				},
 				"required": []string{"exe"},
 			},
@@ -542,12 +550,74 @@ func allToolDefs() []map[string]any {
 				"type": "object",
 				"properties": map[string]any{
 					"url":           map[string]any{"type": "string", "description": "http/https 绝对地址"},
-					"timeout_ms":    map[string]any{"type": "integer", "description": "每段超时毫秒（直连/梯子/镜像各一段），缺省 10000"},
-					"save_to":       map[string]any{"type": "string", "description": "落盘绝对路径（二进制安全；不填则只返回 preview）"},
-					"preview_bytes": map[string]any{"type": "integer", "description": "文本预览上限字节，缺省 4096"},
-					"max_bytes":     map[string]any{"type": "integer", "description": "响应体上限字节，缺省 32MiB，超限报错"},
+					"timeout_ms":    map[string]any{"type": "integer", "description": "每段ms,10000"},
+					"save_to":       map[string]any{"type": "string", "description": "落盘绝对路径"},
+					"preview_bytes": map[string]any{"type": "integer", "description": "预览4096"},
+					"max_bytes":     map[string]any{"type": "integer", "description": "上限32MiB"},
 				},
 				"required": []string{"url"},
+			},
+		},
+		{
+			"name":        "wait",
+			"description": descWait,
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"type":       map[string]any{"type": "string", "description": "类型(必填):file-exists|file-contains|file-changed|port|process|http"},
+					"path":       map[string]any{"type": "string", "description": "file-* 的文件路径"},
+					"pattern":    map[string]any{"type": "string", "description": "子串(忽略大小写)"},
+					"address":    map[string]any{"type": "string", "description": "host:port"},
+					"pid":        map[string]any{"type": "integer", "description": "进程 PID"},
+					"url":        map[string]any{"type": "string", "description": "HTTP URL"},
+					"timeout_ms": map[string]any{"type": "integer", "description": "ms,120000/590000"},
+					"poll_ms":    map[string]any{"type": "integer", "description": "ms,200/5000"},
+					"tail_lines": map[string]any{"type": "integer", "description": "命中取尾行数"},
+				},
+				"required": []string{"type"},
+			},
+		},
+		{
+			"name":        "log",
+			"description": descLog,
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"file":      map[string]any{"type": "string", "description": "日志文件路径(必填)"},
+					"tail":      map[string]any{"type": "integer", "description": "尾读50/500"},
+					"grep":      map[string]any{"type": "string", "description": "正则筛选行,如 ERROR"},
+					"context":   map[string]any{"type": "integer", "description": "上下文,0"},
+					"count":     map[string]any{"type": "boolean", "description": "true=只计数(问多少行)"},
+					"offset":    map[string]any{"type": "integer", "description": "起始字节偏移"},
+					"max_bytes": map[string]any{"type": "integer", "description": "4MiB/32MiB"},
+				},
+				"required": []string{"file"},
+			},
+		},
+		{
+			"name":        "batch",
+			"description": descBatch,
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"commands": map[string]any{
+						"type":        "array",
+						"description": "命令数组",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"exe":        map[string]any{"type": "string", "description": "程序名或绝对路径"},
+								"args":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "argv 原样"},
+								"cwd":        map[string]any{"type": "string", "description": "绝对路径(缺省进程 cwd)"},
+								"timeout_ms": map[string]any{"type": "integer", "description": "ms,60000/600000"},
+							},
+							"required": []string{"exe"},
+						},
+					},
+					"jobs":      map[string]any{"type": "integer", "description": "并发4/8"},
+					"max_bytes": map[string]any{"type": "integer", "description": "每条64KiB"},
+				},
+				"required": []string{"commands"},
 			},
 		},
 		{
@@ -556,12 +626,12 @@ func allToolDefs() []map[string]any {
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"shard":      map[string]any{"type": "string", "description": "lessons 分片白名单：general/cpp/windows/toolchain/zcode/experiment"},
-					"summary":    map[string]any{"type": "string", "description": "一句话教训摘要（禁换行；上限 500 rune）"},
-					"root_cause": map[string]any{"type": "string", "description": "根因（禁换行）"},
-					"fix":        map[string]any{"type": "string", "description": "正确模式/怎么避坑（禁换行）"},
-					"tags":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "受控标签 slug 数组（可空）；恰含 windows/macos 之一时自动补「仅 Windows/仅 macOS」前缀"},
-					"date":       map[string]any{"type": "string", "description": "YYYY-MM-DD，可缺省=今天（MM-DD 亦接受）"},
+					"shard":      map[string]any{"type": "string", "description": "分片:general/cpp/windows/toolchain/zcode/experiment"},
+					"summary":    map[string]any{"type": "string", "description": "摘要(单行)"},
+					"root_cause": map[string]any{"type": "string", "description": "根因(单行)"},
+					"fix":        map[string]any{"type": "string", "description": "正确模式(单行)"},
+					"tags":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "受控 slug 数组,不确定就不传"},
+					"date":       map[string]any{"type": "string", "description": "YYYY-MM-DD,缺省今天"},
 				},
 				"required": []string{"shard", "summary", "root_cause", "fix"},
 			},
@@ -573,12 +643,12 @@ func allToolDefs() []map[string]any {
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"pattern":     map[string]any{"type": "string", "description": "正则表达式（必填，ripgrep 语法；原样直传不经 shell）"},
-					"path":        map[string]any{"type": "string", "description": "搜索位置（文件或目录；相对路径按服务进程 cwd 解析，缺省为该 cwd，建议恒传绝对路径）"},
-					"glob":        map[string]any{"type": "string", "description": "文件过滤 glob（同 rg -g，如 *.go）。白名单 glob：会把匹配到的被 .gitignore 忽略与隐藏的文件也纳入搜索"},
-					"mode":        map[string]any{"type": "string", "enum": []string{"content", "files", "count"}, "description": "content=路径:行号:内容（缺省）；files=命中文件清单；count=每文件命中数"},
-					"ignore_case": map[string]any{"type": "boolean", "description": "忽略大小写（rg -i）"},
-					"max_results": map[string]any{"type": "integer", "description": "返回行数上限（默认 100，最大 1000，超限钳到 1000）；超出即停止读取并注明已截断"},
+					"pattern":     map[string]any{"type": "string", "description": "正则(ripgrep 语法)"},
+					"path":        map[string]any{"type": "string", "description": "搜索路径(缺省为服务进程 cwd)"},
+					"glob":        map[string]any{"type": "string", "description": "rg -g 白名单"},
+					"mode":        map[string]any{"type": "string", "description": "content|files|count"},
+					"ignore_case": map[string]any{"type": "boolean", "description": "true=忽略大小写"},
+					"max_results": map[string]any{"type": "integer", "description": "上限100/1000"},
 				},
 				"required": []string{"pattern"},
 			},
@@ -590,9 +660,9 @@ func allToolDefs() []map[string]any {
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"pattern":     map[string]any{"type": "string", "description": "glob 模式（必填，如 **/*_test.go）"},
-					"path":        map[string]any{"type": "string", "description": "查找目录（相对服务进程 cwd；缺省 .）"},
-					"max_results": map[string]any{"type": "integer", "description": "返回条数上限（默认 200，最大 2000，超限钳到 2000）；超出即停止读取并注明已截断"},
+					"pattern":     map[string]any{"type": "string", "description": "glob,如 **/*.go"},
+					"path":        map[string]any{"type": "string", "description": "查找目录(缺省 .)"},
+					"max_results": map[string]any{"type": "integer", "description": "上限200/2000"},
 				},
 				"required": []string{"pattern"},
 			},
@@ -699,6 +769,44 @@ func (s *Server) handleToolsCall(req rpcRequest) rpcResponse {
 			return callTextErr(req.ID, "错误: arguments 解析失败: "+err.Error())
 		}
 		b, err := json.Marshal(s.handleNetFetch(args))
+		if err != nil {
+			return callTextErr(req.ID, "错误: 序列化失败: "+err.Error())
+		}
+		return callText(req.ID, string(b))
+	case "wait":
+		var args waitArgs
+		if err := unmarshalArgs(p.Arguments, &args); err != nil {
+			return callTextErr(req.ID, "错误: arguments 解析失败: "+err.Error())
+		}
+		b, err := json.Marshal(s.handleWait(args))
+		if err != nil {
+			return callTextErr(req.ID, "错误: 序列化失败: "+err.Error())
+		}
+		return callText(req.ID, string(b))
+	case "log":
+		var args logArgs
+		if err := unmarshalArgs(p.Arguments, &args); err != nil {
+			return callTextErr(req.ID, "错误: arguments 解析失败: "+err.Error())
+		}
+		out, err := s.handleLog(args)
+		if err != nil {
+			return callTextErr(req.ID, "错误: "+err.Error())
+		}
+		b, err := json.Marshal(out)
+		if err != nil {
+			return callTextErr(req.ID, "错误: 序列化失败: "+err.Error())
+		}
+		return callText(req.ID, string(b))
+	case "batch":
+		var args batchArgs
+		if err := unmarshalArgs(p.Arguments, &args); err != nil {
+			return callTextErr(req.ID, "错误: arguments 解析失败（args 数组元素须全为 string）: "+err.Error())
+		}
+		out, err := s.handleBatch(args)
+		if err != nil {
+			return callTextErr(req.ID, "错误: "+err.Error())
+		}
+		b, err := json.Marshal(out)
 		if err != nil {
 			return callTextErr(req.ID, "错误: 序列化失败: "+err.Error())
 		}

@@ -221,6 +221,28 @@ func TestEditTagsClear(t *testing.T) {
 	}
 }
 
+// TestAddPendingRejectsUnknownTag：CLI add --pending 保持严格标签校验（fail-closed），
+// 未知标签返回含「未知标签」的 error 且不产生候选记录。
+func TestAddPendingRejectsUnknownTag(t *testing.T) {
+	data := filepath.Join(t.TempDir(), "db")
+	err := addPending(data, "general", "", "测试摘要", "根因", "修复", "nosuchtag")
+	if err == nil {
+		t.Fatal("addPending 传未知标签应返回 error")
+	}
+	if !strings.Contains(err.Error(), "未知标签") {
+		t.Fatalf("期望错误含「未知标签」，得 %v", err)
+	}
+	s, err := store.Open(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	cands, err := s.ListCandidates("")
+	if err != nil || len(cands) != 0 {
+		t.Fatalf("拒收后不应产生候选记录: cands=%v err=%v", cands, err)
+	}
+}
+
 // TestEditTagsValidation：非法 slug fail-closed（库内不变+零事件）、
 // --tags/--tags-clear 互斥、tags 值禁换行（与 title/summary 同口径）。
 func TestEditTagsValidation(t *testing.T) {

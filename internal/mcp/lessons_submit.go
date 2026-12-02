@@ -11,10 +11,9 @@ import (
 	"zb/internal/analyze"
 )
 
-// descLessonsSubmit 工具描述（契约原文；对齐既有工具风格精炼，避免注入税）。
-// 2026-11-03 加准入四问：candidate 积压 84 条人审 41% 被拒（域内叙事/同族
-// 重复/单次事件），在提交侧前置门槛比事后人审便宜——描述即模型侧唯一约束面。
-const descLessonsSubmit = "提交错误教训入待审队列(candidate，/kb 人审终审后入库，不直接写库)。准入四问全过才提交：①平台/API/工具行为事实或跨会话可复用模式（单次调试叙事/域内调参结论不算）②lessons_query 查过无同族（同根因即同族，表象不同也算重复）③root_cause=机理非表象复述④fix=可执行动作非「注意/小心」。shard/summary/root_cause/fix 必填；tags 含 windows/macos 自动补「仅 Windows/仅 macOS」前缀。同签名已入库或在待审则拒(对历史错误聚类教训为尽力匹配非强去重)"
+// descLessonsSubmit 工具描述（契约原文；2026-12-02 中文化：准入要点保留、
+// 加「写入 vs 查询」判别式——candidate 积压治理的模型侧约束不能丢，只压缩表述）。
+const descLessonsSubmit = "提交新教训入待审队列(candidate,人工终审后入库)。这是写入操作,不是查询;不需要先 lessons_query 查重,服务端会自动判重并返回已有 ref/candidate_id。summary/root_cause/fix 必填单行,tags 受控 slug。典型请求:『把这条教训提交到待审队列』。"
 
 // lessonsSubmitArgs 是 lessons_submit 的入参（schema 见 toolDefs）。
 type lessonsSubmitArgs struct {
@@ -28,11 +27,13 @@ type lessonsSubmitArgs struct {
 
 // handleLessonsSubmit 执行提交并把三态结果序列化为 JSON 文本：
 // 成功 {ok:true,candidate_id}；查重命中 {ok:false,duplicate,ref|candidate_id,message}；
-// 校验/存储失败 {ok:false,error}。
+// 校验/存储失败 {ok:false,error}。存在被丢弃的词表外标签时附加 dropped_tags 与
+// warning；无未知标签时不新增任何字段，输出与旧形态逐字节一致。
 func (s *Server) handleLessonsSubmit(args lessonsSubmitArgs) string {
 	res, err := analyze.SubmitLesson(s.store, analyze.LessonSubmitInput{
 		Shard: args.Shard, Date: args.Date, Summary: args.Summary,
 		RootCause: args.RootCause, Fix: args.Fix, Tags: args.Tags, Source: "mcp",
+		DropUnknownTags: true,
 	}, time.Now())
 	if err != nil {
 		return submitJSON(map[string]any{"ok": false, "error": err.Error()})
@@ -45,9 +46,18 @@ func (s *Server) handleLessonsSubmit(args lessonsSubmitArgs) string {
 		if res.CandidateID != 0 {
 			out["candidate_id"] = res.CandidateID
 		}
+		if len(res.DroppedTags) > 0 {
+			out["dropped_tags"] = res.DroppedTags
+			out["warning"] = res.Warning
+		}
 		return submitJSON(out)
 	}
-	return submitJSON(map[string]any{"ok": true, "candidate_id": res.CandidateID})
+	out := map[string]any{"ok": true, "candidate_id": res.CandidateID}
+	if len(res.DroppedTags) > 0 {
+		out["dropped_tags"] = res.DroppedTags
+		out["warning"] = res.Warning
+	}
+	return submitJSON(out)
 }
 
 // submitJSON 序列化三态结果；map[string]any{string/int64} 实际不可失败，

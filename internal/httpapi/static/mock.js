@@ -1669,13 +1669,18 @@ window.ZB_MOCK = {
     // state=injected/writable=false 典型样例（Program Files 装机常态：已注入、
     // 页面只读提示走 CLI）；config POST 按后端 statusbarPatchConfig 同规则
     // 校验（白名单六键/范围/全量替换），400 形态可脱机预演错误提示链。
-    // side_open：侧栏 zb 按钮打开方式（overlay=独占右侧内容区·会话完全让位
-    // （缺省）｜fullscreen=ZCode 全幅·会话缩右下角浮动卡片｜embedded=与内置
-    // 浏览器并列｜external=系统默认浏览器），与后端 defaultStatusbarConfig 同值。
+    // side_open：侧栏 zb 按钮打开方式（external=系统默认浏览器（缺省，独立
+    // 进程）｜overlay=独占右侧内容区·会话完全让位｜fullscreen=ZCode 全幅｜
+    // embedded=与内置浏览器并列），与后端 defaultStatusbarConfig 同值。
     var SB_SIDE_OPEN = ['overlay', 'fullscreen', 'embedded', 'external'];
     var SB_CFG = { version: 1, color: '',
       font_family: "Consolas, 'Cascadia Code', monospace",
-      font_size: 16, gap: 10, letter_spacing: 1, side_open: 'overlay' };
+      font_size: 16, gap: 10, letter_spacing: 1, side_open: 'external' };
+    // —— 双派（子代理）三源开关（2026-12-02）：默认全关；POST 部分更新，
+    //    三白名单键非布尔 400、未知键忽略（与后端 handleDualDispatchConfigPost
+    //    同规则）。 ——
+    var DP_KEYS = ['scout', 'reviewer', 'architect'];
+    var DP_CFG = { version: 1, scout: false, reviewer: false, architect: false };
     // —— 模型上下文上限（2026-11-26 批次 B′）：provider_config.json 的
     //    contextWindow 读写契约。样例值取真实档位（glm 系 450000 /
     //    deepseek 600000）；本端点契约无密钥字段，mock 不携带密钥。 ——
@@ -1748,7 +1753,7 @@ window.ZB_MOCK = {
         } else if (sbk === 'side_open') {
           // 取值域=契约常量（大小写敏感）；非字符串同拒——与后端 statusbarPatchConfig 同规则
           if (SB_SIDE_OPEN.indexOf(sbv) < 0) {
-            return { ok: false, code: 400, data: { error: 'side_open 非法（overlay=独占·zb 覆盖层（缺省），fullscreen=ZCode 全幅，embedded=并排·ZCode 内置浏览器，external=系统默认浏览器）: ' + sbv } };
+            return { ok: false, code: 400, data: { error: 'side_open 非法（external=系统默认浏览器（缺省），overlay=独占·zb 覆盖层，fullscreen=ZCode 全幅，embedded=并排·ZCode 内置浏览器）: ' + sbv } };
           }
           sbNext.side_open = sbv;
         } else {
@@ -1757,6 +1762,22 @@ window.ZB_MOCK = {
       }
       SB_CFG = sbNext;
       return ok({ ok: true, config: SB_CFG });
+    }
+    if (method === 'GET' && path === '/api/dualdispatch/config') {
+      return ok({ ok: true, config: DP_CFG });
+    }
+    if (method === 'POST' && path === '/api/dualdispatch/config') {
+      var dpNext = { version: 1, scout: DP_CFG.scout, reviewer: DP_CFG.reviewer, architect: DP_CFG.architect };
+      for (var dpk in (body || {})) {
+        if (!Object.prototype.hasOwnProperty.call(body, dpk)) continue;
+        if (DP_KEYS.indexOf(dpk) < 0) continue;  // 未知键忽略
+        if (typeof body[dpk] !== 'boolean') {
+          return { ok: false, code: 400, data: { error: dpk + ' 须为布尔' } };
+        }
+        dpNext[dpk] = body[dpk];
+      }
+      DP_CFG = dpNext;
+      return ok({ ok: true, config: DP_CFG });
     }
     if (method === 'GET' && path === '/api/statusbar/state') {
       return ok({ ok: true, asar: 'C:/Program Files/ZCode/resources/app.asar', port: 7900,

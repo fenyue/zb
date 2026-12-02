@@ -43,10 +43,11 @@ type statusbarConfig struct {
 	Gap           int    `json:"gap"`
 	LetterSpacing int    `json:"letter_spacing"`
 	// SideOpen 是侧栏 zb 按钮点击后 zb 后台页面的打开方式（2026-11-26）：
-	// overlay=独占·zb 覆盖层（缺省，会话完全让位）｜fullscreen=ZCode 全幅
-	// （会话缩右下角浮动卡片）｜embedded=并排·ZCode 内置浏览器｜external=系统
-	// 默认浏览器。取值域见 statusbarSideOpen*；消费方是注入侧 statusbar.js，
-	// 本包只存取与校验。
+	// external=系统默认浏览器（缺省，2026-12-01 改：内嵌各档会把完整 zb UI
+	// （echarts 等）挂进 ZCode 宿主窗口与其主线程竞争，实测特别卡）｜
+	// overlay=独占·zb 覆盖层（会话完全让位）｜fullscreen=ZCode 全幅（会话缩
+	// 右下角浮动卡片）｜embedded=并排·ZCode 内置浏览器。取值域见
+	// statusbarSideOpen*；消费方是注入侧 statusbar.js，本包只存取与校验。
 	SideOpen string `json:"side_open"`
 }
 
@@ -83,7 +84,7 @@ func defaultStatusbarConfig() statusbarConfig {
 		FontSize:      16,
 		Gap:           10,
 		LetterSpacing: 1,
-		SideOpen:      statusbarSideOpenOverlay,
+		SideOpen:      statusbarSideOpenExternal,
 	}
 }
 
@@ -642,11 +643,12 @@ func (a *API) readStatusbarConfig() statusbarConfig {
 		return cfg
 	}
 	// side_open 取值非法/缺失（旧版写出的配置文件没有该键、手工改坏）→回
-	// 缺省 overlay：回显恒为合法取值，注入侧无需再判空。已存盘的合法值
-	// （含 fullscreen/embedded/external）原样保留——那是用户的明确选择，
-	// 缺省从 fullscreen 改为 overlay 不替用户改口径。
+	// 缺省（取 defaultStatusbarConfig().SideOpen，2026-12-01 起=external；不
+	// 硬编码防两处漂移）：回显恒为合法取值，注入侧无需再判空。已存盘的合法
+	// 值（含 fullscreen/embedded/overlay）原样保留——那是用户的明确选择，
+	// 缺省变更不替用户改口径。
 	if !statusbarSideOpenValid(raw.SideOpen) {
-		raw.SideOpen = statusbarSideOpenOverlay
+		raw.SideOpen = defaultStatusbarConfig().SideOpen
 	}
 	return raw
 }
@@ -730,7 +732,7 @@ func statusbarPatchConfig(base statusbarConfig, m map[string]any) (statusbarConf
 			// 取值域=契约常量（大小写敏感）；非字符串（数字/null/数组）同拒。
 			// 文案与契约 mock（static/mock.js）同串。
 			if !ok || !statusbarSideOpenValid(s) {
-				return base, fmt.Errorf("side_open 非法（overlay=独占·zb 覆盖层（缺省），fullscreen=ZCode 全幅，embedded=并排·ZCode 内置浏览器，external=系统默认浏览器）: %v", v)
+				return base, fmt.Errorf("side_open 非法（external=系统默认浏览器（缺省），overlay=独占·zb 覆盖层，fullscreen=ZCode 全幅，embedded=并排·ZCode 内置浏览器）: %v", v)
 			}
 			base.SideOpen = s
 		default:

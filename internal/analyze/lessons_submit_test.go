@@ -63,14 +63,16 @@ func TestSubmitLessonValidation(t *testing.T) {
 			Summary: strings.Repeat("长", lessonSubmitMaxFieldRunes+1), RootCause: "r", Fix: "f"}},
 		{"fix 超长", LessonSubmitInput{Shard: "general", Summary: "s", RootCause: "r",
 			Fix: strings.Repeat("修", lessonSubmitMaxFieldRunes+1)}},
-		{"tags 非法", LessonSubmitInput{Shard: "general", Summary: "s", RootCause: "r", Fix: "f",
-			Tags: []string{"自由文字"}}},
 		{"date 非法", LessonSubmitInput{Shard: "general", Date: "2026/01/02", Summary: "s", RootCause: "r", Fix: "f"}},
+		{"默认严格校验拒未知标签", LessonSubmitInput{Shard: "general", Summary: "s", RootCause: "r", Fix: "f", Tags: []string{"nosuchtag"}}},
 	}
 	for _, tc := range cases {
 		res, err := SubmitLesson(s, tc.in, submitNow)
 		if err == nil {
 			t.Fatalf("%s: 应拒，得 %+v", tc.name, res)
+		}
+		if tc.name == "默认严格校验拒未知标签" && !strings.Contains(err.Error(), "未知标签") {
+			t.Fatalf("%s: 期望错误含「未知标签」，得 %v", tc.name, err)
 		}
 		t.Logf("%s 拒因: %v", tc.name, err)
 	}
@@ -78,6 +80,126 @@ func TestSubmitLessonValidation(t *testing.T) {
 	cands, err := s.ListCandidates("")
 	if err != nil || len(cands) != 0 {
 		t.Fatalf("校验全拒后应零候选: %v %v", cands, err)
+	}
+}
+
+// TestSubmitLessonTagFilter：未知标签降级为丢弃并提示——混有未知/全部未知/
+// 大小写不符/全合法/空白与重复归一化全覆盖，合法标签驱动平台前缀、未知标签
+// 不污染入队记录。
+func TestSubmitLessonTagFilter(t *testing.T) {
+	eq := func(a, b []string) bool {
+		if len(a) != len(b) {
+			return false
+		}
+		for i := range a {
+			if a[i] != b[i] {
+				return false
+			}
+		}
+		return true
+	}
+	cases := []struct {
+		name        string
+		tags        []string
+		summary     string
+		wantTags    []string
+		wantDropped []string
+		wantWarning string
+		wantSummary string
+	}{
+		{
+			name:        "混有未知标签",
+			tags:        []string{"windows", "go", "zcode"},
+			summary:     "混有未知标签摘要",
+			wantTags:    []string{"windows"},
+			wantDropped: []string{"go", "zcode"},
+			wantWarning: "已忽略词表外标签: go, zcode（zb tags 查词表），无需重提",
+			wantSummary: "仅 Windows: 混有未知标签摘要",
+		},
+		{
+			name:        "混有未知与空白空项",
+			tags:        []string{"", "  ", " cpp ", " nosuch ", "golang"},
+			summary:     "混有空白摘要",
+			wantTags:    []string{"cpp", "golang"},
+			wantDropped: []string{"nosuch"},
+			wantWarning: "已忽略词表外标签: nosuch（zb tags 查词表），无需重提",
+			wantSummary: "混有空白摘要",
+		},
+		{
+			name:        "全部未知",
+			tags:        []string{"go", "zcode"},
+			summary:     "全部未知摘要",
+			wantTags:    nil,
+			wantDropped: []string{"go", "zcode"},
+			wantWarning: "已忽略词表外标签: go, zcode（zb tags 查词表），无需重提",
+			wantSummary: "全部未知摘要",
+		},
+		{
+			name:        "大小写不符按未知丢弃不触发平台前缀",
+			tags:        []string{"Windows", "GO"},
+			summary:     "大小写不符摘要",
+			wantTags:    nil,
+			wantDropped: []string{"Windows", "GO"},
+			wantWarning: "已忽略词表外标签: Windows, GO（zb tags 查词表），无需重提",
+			wantSummary: "大小写不符摘要",
+		},
+		{
+			name:        "全合法无警告",
+			tags:        []string{"cpp", "golang"},
+			summary:     "全合法摘要",
+			wantTags:    []string{"cpp", "golang"},
+			wantDropped: nil,
+			wantWarning: "",
+			wantSummary: "全合法摘要",
+		},
+		{
+			name:        "全合法含空白空项与重复沿用现有归一化",
+			tags:        []string{"", "  ", "cpp", " cpp "},
+			summary:     "全合法重复摘要",
+			wantTags:    []string{"cpp", "cpp"},
+			wantDropped: nil,
+			wantWarning: "",
+			wantSummary: "全合法重复摘要",
+		},
+		{
+			name:        "未传标签无警告",
+			tags:        nil,
+			summary:     "空标签摘要",
+			wantTags:    nil,
+			wantDropped: nil,
+			wantWarning: "",
+			wantSummary: "空标签摘要",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSubmitStore(t)
+			res := mustSubmit(t, s, LessonSubmitInput{
+				Shard: "general", Summary: tc.summary, RootCause: "r", Fix: "f",
+				Tags: tc.tags, Source: "mcp", DropUnknownTags: true,
+			})
+			if res.Duplicate != "" || res.CandidateID < 1 {
+				t.Fatalf("应正常入队，得 %+v", res)
+			}
+			if !eq(res.Tags, tc.wantTags) {
+				t.Errorf("Tags=%v，期望 %v", res.Tags, tc.wantTags)
+			}
+			if !eq(res.DroppedTags, tc.wantDropped) {
+				t.Errorf("DroppedTags=%v，期望 %v", res.DroppedTags, tc.wantDropped)
+			}
+			if res.Warning != tc.wantWarning {
+				t.Errorf("Warning=%q，期望 %q", res.Warning, tc.wantWarning)
+			}
+			c, d := candidateOf(t, s, res.CandidateID)
+			if d.Summary != tc.wantSummary || d.Representative != tc.wantSummary {
+				t.Errorf("落库摘要不符: summary=%q rep=%q want=%q", d.Summary, d.Representative, tc.wantSummary)
+			}
+			for _, bad := range tc.wantDropped {
+				if strings.Contains(c.Draft, bad) || strings.Contains(c.Note, bad) {
+					t.Errorf("落库候选不应含被丢弃标签 %q: draft=%s note=%s", bad, c.Draft, c.Note)
+				}
+			}
+		})
 	}
 }
 

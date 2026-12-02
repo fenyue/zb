@@ -90,8 +90,8 @@ func TestParseToolSetErrorListsAllNames(t *testing.T) {
 		t.Fatal("期望报错")
 	}
 	names := ToolNames()
-	if len(names) != 9 {
-		t.Fatalf("合法工具名应为 9 个，实得 %d: %v", len(names), names)
+	if len(names) != 12 {
+		t.Fatalf("合法工具名应为 12 个，实得 %d: %v", len(names), names)
 	}
 	for _, n := range names {
 		if !strings.Contains(err.Error(), n) {
@@ -116,8 +116,8 @@ func TestToolsListWhitelist(t *testing.T) {
 func TestToolsListDefaultAll(t *testing.T) {
 	s := seedStore(t)
 	lines := runFeedWith(t, NewWithTools(s, "t", nil), `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n")
-	if got := len(toolsOf(t, lines[0])); got != 9 {
-		t.Fatalf("nil 白名单应全量 9 工具，实得 %d", got)
+	if got := len(toolsOf(t, lines[0])); got != 12 {
+		t.Fatalf("nil 白名单应全量 12 工具，实得 %d", got)
 	}
 }
 
@@ -155,5 +155,49 @@ func TestReadOnlyAnnotations(t *testing.T) {
 		if has {
 			t.Fatalf("%s 不应有 annotations: %v", name, ann)
 		}
+	}
+}
+
+// TestNewToolSchemaCompact：2026-12-01 新增三工具 schema 精简约束。单位用
+// UTF-8 字节而非 rune：描述已改英文为主+中文触发词（英文 rune 计数不适用），
+// 220 字节≈60 中文字/200 英文字符，80 字节≈25 中文字/60 英文字符（枚举值
+// 列表是合理特例）。schema 每请求固定成本，超限=全员恒税。commands 数组的
+// item 参数同样受约束。
+func TestNewToolSchemaCompact(t *testing.T) {
+	byName := map[string]map[string]any{}
+	for _, d := range allToolDefs() {
+		byName[d["name"].(string)] = d
+	}
+	var checkProps func(tool string, props map[string]any)
+	checkProps = func(tool string, props map[string]any) {
+		for name, raw := range props {
+			p, _ := raw.(map[string]any)
+			if p == nil {
+				t.Fatalf("%s.%s 参数定义异常: %v", tool, name, raw)
+			}
+			desc, _ := p["description"].(string)
+			if n := len(desc); n > 80 {
+				t.Fatalf("%s.%s description %d bytes 超 80: %q", tool, name, n, desc)
+			}
+			if items, ok := p["items"].(map[string]any); ok {
+				if sub, ok := items["properties"].(map[string]any); ok {
+					checkProps(tool+"[]", sub)
+				}
+			}
+		}
+	}
+	for _, name := range []string{"wait", "log", "batch"} {
+		d := byName[name]
+		if d == nil {
+			t.Fatalf("缺工具定义: %s", name)
+		}
+		// 2026-12-02 扩充版：工具描述含典型请求示例，上限 220→600 bytes；
+		// 参数描述仍守 80 bytes（上面的 checkProps）。
+		if n := len(d["description"].(string)); n > 600 {
+			t.Fatalf("%s description %d bytes 超 600", name, n)
+		}
+		schema, _ := d["inputSchema"].(map[string]any)
+		props, _ := schema["properties"].(map[string]any)
+		checkProps(name, props)
 	}
 }

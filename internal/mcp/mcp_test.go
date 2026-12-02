@@ -121,11 +121,12 @@ func TestHandshakeAndToolsCall(t *testing.T) {
 		t.Errorf("capabilities.tools 缺失: %v", ires["capabilities"])
 	}
 
-	// tools/list：九工具（2026-11-18 +env_query；2026-11-28 +grep/glob）+ schema 契约。
+	// tools/list：十二工具（2026-11-18 +env_query；2026-11-28 +grep/glob；
+	// 2026-12-01 +wait/log/batch）+ schema 契约。
 	list := result(t, decode(t, lines[1]))
 	tools, _ := list["tools"].([]any)
-	if len(tools) != 9 {
-		t.Fatalf("tools/list 应为 9 工具，实得 %d", len(tools))
+	if len(tools) != 12 {
+		t.Fatalf("tools/list 应为 12 工具，实得 %d", len(tools))
 	}
 	byName := map[string]map[string]any{}
 	for _, tl := range tools {

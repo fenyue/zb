@@ -1,8 +1,9 @@
 package httpapi
 
 // statusbar_sideopen_test.go：状态条配置 side_open（2026-11-26 侧栏入口重做，
-// 2026-11-29 缺省改 overlay）——侧栏 zb 按钮点击后 zb 后台页面的打开方式：
-// overlay（独占右侧内容区、会话完全让位，缺省）｜fullscreen（ZCode 全幅·会话
+// 2026-11-29 缺省改 overlay；2026-12-01 缺省改 external（内嵌各档实测卡））
+// ——侧栏 zb 按钮点击后 zb 后台页面的打开方式：
+// external（系统默认浏览器，缺省）｜overlay（独占右侧内容区、会话完全让位）
 // 缩右下角浮动卡片）｜embedded（与内置浏览器并列）｜external（系统默认浏览器）。
 // 契约：键名与四个取值在设置页/注入侧 statusbar.js/契约 mock 之间写死，本文件
 // 锁 Go 侧：缺省 overlay、四值 POST 往返、非法值 400 且不动已存配置、旧/损坏
@@ -69,11 +70,11 @@ func newSideOpenAPI(t *testing.T) (*API, *httptest.Server) {
 
 func TestStatusbarSideOpenDefault(t *testing.T) {
 	_, ts := newSideOpenAPI(t)
-	if got := getStatusbarSideOpen(t, ts.URL); got != "overlay" {
-		t.Fatalf("缺省 side_open 应为 overlay（独占右侧内容区），got %q", got)
+	if got := getStatusbarSideOpen(t, ts.URL); got != "external" {
+		t.Fatalf("缺省 side_open 应为 external（系统默认浏览器），got %q", got)
 	}
-	if d := defaultStatusbarConfig(); d.SideOpen != statusbarSideOpenOverlay {
-		t.Fatalf("defaultStatusbarConfig().SideOpen=%q，want %q", d.SideOpen, statusbarSideOpenOverlay)
+	if d := defaultStatusbarConfig(); d.SideOpen != statusbarSideOpenExternal {
+		t.Fatalf("defaultStatusbarConfig().SideOpen=%q，want %q", d.SideOpen, statusbarSideOpenExternal)
 	}
 }
 
@@ -100,13 +101,13 @@ func TestStatusbarSideOpenRoundTrip(t *testing.T) {
 			t.Fatalf("落盘内容应含 side_open %s: %s", want, b)
 		}
 	}
-	// 全量替换：POST 不提 side_open → 回缺省 overlay（其余键同理）。
+	// 全量替换：POST 不提 side_open → 回缺省 external（其余键同理）。
 	code, raw := postStatusbarConfig(t, ts.URL+"/api/statusbar/config", "tok123", `{"gap":12}`)
 	if code != http.StatusOK {
 		t.Fatalf("POST 不带 side_open: code=%d body=%s", code, raw)
 	}
-	if got := getStatusbarSideOpen(t, ts.URL); got != "overlay" {
-		t.Fatalf("全量替换语义：未提及的 side_open 应回缺省 overlay，got %q", got)
+	if got := getStatusbarSideOpen(t, ts.URL); got != "external" {
+		t.Fatalf("全量替换语义：未提及的 side_open 应回缺省 external，got %q", got)
 	}
 }
 
@@ -139,9 +140,9 @@ func TestStatusbarSideOpenRejectsInvalid(t *testing.T) {
 }
 
 // TestStatusbarSideOpenLegacyOrCorruptFile 旧版写出的配置文件没有 side_open、
-// 或手工改坏——回显一律回落缺省 overlay（注入侧无需再判空）；已存盘的
-// 合法取值四个都原样保留（fullscreen/embedded/external 是缺省变更前用户的
-// 明确选择，读回不得被改写成 overlay）。
+// 或手工改坏——回显一律回落缺省 external（注入侧无需再判空）；已存盘的
+// 合法取值四个都原样保留（fullscreen/embedded/overlay 是缺省变更前用户的
+// 明确选择，读回不得被改写成 external）。
 func TestStatusbarSideOpenLegacyOrCorruptFile(t *testing.T) {
 	api := newTestAPI(t, seedStore(t), WithZCodeDB(""))
 	ts := httptest.NewServer(api.Handler())
@@ -157,8 +158,8 @@ func TestStatusbarSideOpenLegacyOrCorruptFile(t *testing.T) {
 		}
 	}
 	write(`{"version":1,"color":"","font_family":"","font_size":12,"gap":10,"letter_spacing":1}`)
-	if got := getStatusbarSideOpen(t, ts.URL); got != "overlay" {
-		t.Fatalf("旧版配置（无 side_open 键）应回缺省 overlay，got %q", got)
+	if got := getStatusbarSideOpen(t, ts.URL); got != "external" {
+		t.Fatalf("旧版配置（无 side_open 键）应回缺省 external，got %q", got)
 	}
 	for _, bad := range []string{
 		`{"version":1,"side_open":"hacked"}`,
@@ -166,8 +167,8 @@ func TestStatusbarSideOpenLegacyOrCorruptFile(t *testing.T) {
 		`{"version":1,"side_open":"Fullscreen"}`,
 	} {
 		write(bad)
-		if got := getStatusbarSideOpen(t, ts.URL); got != "overlay" {
-			t.Errorf("损坏的 side_open 取值应回缺省 overlay：%s got %q", bad, got)
+		if got := getStatusbarSideOpen(t, ts.URL); got != "external" {
+			t.Errorf("损坏的 side_open 取值应回缺省 external：%s got %q", bad, got)
 		}
 	}
 	for _, keep := range []string{"embedded", "external", "fullscreen", "overlay"} {

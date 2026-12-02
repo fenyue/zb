@@ -87,6 +87,20 @@ func MatchTags(entryTags string, scope []string) bool {
 	return false
 }
 
+// hasTag 查 tag 表判断单个 slug 是否在受控词表内（ValidateTags 与 FilterTags
+// 共用同一查询，保证严格校验与放宽过滤同源）。
+func (s *Store) hasTag(slug string) (bool, error) {
+	var one int
+	err := s.index.QueryRow(`SELECT 1 FROM tag WHERE slug=?`, slug).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // ValidateTags 受控校验（fail-closed，领域致命项 2）：逗号分隔 slug 逐个
 // 查 tag 表，未知 slug 报错拒绝执行，防自由文字回流破坏匹配。空串通过
 // （=通用）。
@@ -96,16 +110,37 @@ func (s *Store) ValidateTags(tags string) error {
 		return nil
 	}
 	for _, slug := range slugs {
-		var one int
-		err := s.index.QueryRow(`SELECT 1 FROM tag WHERE slug=?`, slug).Scan(&one)
-		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("未知标签 %q（受控词表外；zb tags 查全表）", slug)
-		}
+		ok, err := s.hasTag(slug)
 		if err != nil {
 			return err
 		}
+		if !ok {
+			return fmt.Errorf("未知标签 %q（受控词表外；zb tags 查全表）", slug)
+		}
 	}
 	return nil
+}
+
+// FilterTags 按受控词表（tag 表）将逗号分隔标签拆为合法子集与未知子集，
+// 沿用 SplitTags 归一化（去空项、TrimSpace、保原序）。与 ValidateTags
+// 共用 tag 表查询，供放宽路径丢弃未知标签并提示。
+func (s *Store) FilterTags(tags string) (valid, unknown []string, err error) {
+	slugs := SplitTags(tags)
+	if len(slugs) == 0 {
+		return nil, nil, nil
+	}
+	for _, slug := range slugs {
+		ok, err := s.hasTag(slug)
+		if err != nil {
+			return nil, nil, err
+		}
+		if ok {
+			valid = append(valid, slug)
+		} else {
+			unknown = append(unknown, slug)
+		}
+	}
+	return valid, unknown, nil
 }
 
 // ListTags 列出受控词表全量（按 slug 序）。

@@ -22,6 +22,7 @@ import (
 	"zb/internal/agentdef"
 	"zb/internal/analyze"
 	"zb/internal/cliops"
+	"zb/internal/dualdispatch"
 	"zb/internal/guard"
 	"zb/internal/httpapi"
 	"zb/internal/importer"
@@ -251,9 +252,9 @@ func usage() {
                                                    恒 exit 0 静默 fail-open）；UserPromptSubmit
                                                    命中本工具已注入行 exit 2 拦截排水重复派发
                                                    （其余恒 0）；state 缺省=数据根 zsteer-state.json）
-  zb posttool --data D                             PostToolUse 三合一 hook（steer 排水检查+hint
-                                                   恰时注入+stale 闲时轨单进程顺序执行，非空
-                                                   additionalContext 以空行聚合成单行 JSON；
+  zb posttool --data D                             PostToolUse 四合一 hook（steer 排水检查+hint
+                                                   恰时注入+stale 闲时轨+双派提醒单进程顺序执行，
+                                                   非空 additionalContext 以空行聚合成单行 JSON；
                                                    恒 exit 0 静默 fail-open）
   zb lint-assert <目录或 _test.go 文件...>          测试门禁：go/ast 扫测试代码恒真断言
                                                    （x==x/x!=x 恒等比较+if/for 条件恒
@@ -839,8 +840,9 @@ func guardRun(args []string, stdin io.Reader, stdout, stderr io.Writer, analyzeF
 			SubagentType string `json:"subagent_type"`
 			SubagentCC   string `json:"subagentType"`
 		} `json:"tool_input"`
-		Cwd       string `json:"cwd"`
-		SessionID string `json:"session_id"`
+		Cwd         string `json:"cwd"`
+		SessionID   string `json:"session_id"`
+		SessionIDCC string `json:"sessionId"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return 0
@@ -854,6 +856,23 @@ func guardRun(args []string, stdin io.Reader, stdout, stderr io.Writer, analyzeF
 	allowOut := func() int {
 		if guard.IsInteractiveTool(payload.ToolName) {
 			return 0
+		}
+		// PreToolUse 放行时前置落盘双派 dispatch（仅 Agent/Task 且仅放行时），
+		// 根治 blocking 模式下两个子代理串行返回导致 PostToolUse 误报。
+		if payload.ToolName == "Agent" || payload.ToolName == "Task" {
+			sub := firstNonEmpty(payload.ToolInput.SubagentType, payload.ToolInput.SubagentCC)
+			sid := firstNonEmpty(payload.SessionID, payload.SessionIDCC)
+			if sub != "" && sid != "" {
+				if home, herr := os.UserHomeDir(); herr == nil && strings.TrimSpace(home) != "" {
+					// 开关门控：配置缺失/损坏=三源全关（零写入）。
+					pairs := dualdispatch.LoadPairConfig(*data)
+					dualdispatch.Record(sid, sub, dualdispatch.Options{
+						StatePath: dualdispatch.StatePath(*data),
+						AgentsDir: filepath.Join(home, ".zcode", "agents"),
+						Pairs:     &pairs,
+					})
+				}
+			}
 		}
 		if js, ok := guard.AllowVerdict("zb guard：项目内/白名单操作（围栏规则未命中）"); ok {
 			fmt.Fprintln(stdout, js)
@@ -983,7 +1002,7 @@ func guardRun(args []string, stdin io.Reader, stdout, stderr io.Writer, analyzeF
 				return 2
 			}
 		}
-		return 0
+		return allowOut()
 	case "Write":
 		// plan-check：仅拦新建（盘上不存在）task/*.md；Edit 与已存在文件
 		// 天然不进（壳侧 stat 判定），deny 后不走下方规则面（缺项必拦，
@@ -1952,7 +1971,7 @@ func cmdServe(args []string) error {
 	portFile := fs.String("port-file", "", "端口文件路径（默认 ~/.zcode/zb.port；token 写同目录 zb.token）")
 	schedule := fs.String("schedule", "08:30", "每日 analyze 兜底触发时刻 HH:MM（本地时区；空串=禁用；亦支持 HH:MM:SS 秒粒度）")
 	// MCP 工具白名单（2026-11-20）：给只需部分能力的客户端收敛常驻工具面
-	// 与权限面；不传/空/all=全量 9 工具（ZCode install 注册的 `serve --data`
+	// 与权限面；不传/空/all=全量 12 工具（ZCode install 注册的 `serve --data`
 	// 零改动）。ZB_MCP_TOOLS 环境变量兜底（flag 优先，供只能配 env 的客户端）。
 	toolsSpec := fs.String("tools", "", "MCP 工具白名单（逗号分隔；空/all=全量；未知工具名启动报错并列合法名）")
 	if err := fs.Parse(args); err != nil {
@@ -2829,7 +2848,10 @@ func cmdEdit(args []string) error {
 		newTags = *tags
 	}
 	op, _, err := s.PutEntry(store.Payload{
-		Kind: e.Kind, Shard: e.Shard, Ref: e.Ref, Title: e.Title,
+		// 显式身份：edit 已按数字 id 精确定位条目，若不带 EntryID，
+		// PutEntry 会回落到 (kind,ref) 定位，ref 撞号（lesson ref 可重复）时报定位歧义。
+		EntryID: e.EntryID,
+		Kind:    e.Kind, Shard: e.Shard, Ref: e.Ref, Title: e.Title,
 		Summary: e.Summary, Aliases: e.Aliases, DateRaw: e.DateRaw,
 		DateNorm: e.DateNorm, HitCount: e.HitCount, LastHit: e.LastHit,
 		Tags: newTags, Basic: e.Basic, Body: body,

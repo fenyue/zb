@@ -111,3 +111,96 @@ func TestLessonsSubmitListedAndEnqueue(t *testing.T) {
 		t.Fatalf("畸形 arguments 应 isError: isErr=%v text=%s", isErr, text)
 	}
 }
+
+func TestLessonsSubmitTagFilterJSON(t *testing.T) {
+	s := seedStore(t)
+	// schema 中 tags 参数说明应提示「不确定就不传」且保持精简（≤80B）。
+	lines, _ := runFeed(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n")
+	var listResp struct {
+		Result struct {
+			Tools []struct {
+				Name        string `json:"name"`
+				InputSchema struct {
+					Properties map[string]struct {
+						Description string `json:"description"`
+					} `json:"properties"`
+				} `json:"inputSchema"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(lines[0]), &listResp); err != nil {
+		t.Fatalf("解析 tools/list 失败: %v", err)
+	}
+	tagsDesc := ""
+	for _, tl := range listResp.Result.Tools {
+		if tl.Name == "lessons_submit" {
+			tagsDesc = tl.InputSchema.Properties["tags"].Description
+			break
+		}
+	}
+	if !strings.Contains(tagsDesc, "不确定就不传") {
+		t.Fatalf("lessons_submit.tags 描述应含「不确定就不传」，得 %q", tagsDesc)
+	}
+	if len(tagsDesc) > 80 {
+		t.Fatalf("lessons_submit.tags 描述 %dB 超 80B: %q", len(tagsDesc), tagsDesc)
+	}
+
+	// 1) 混有未知标签：ok=true + dropped_tags + warning，合法标签仍生效。
+	out := callSubmitJSON(t, s,
+		`{"shard":"windows","summary":"混有未知标签","root_cause":"r","fix":"f","tags":["windows","go","zcode"]}`)
+	if out["ok"] != true {
+		t.Fatalf("混有未知标签应 ok:true: %v", out)
+	}
+	dropped, _ := out["dropped_tags"].([]any)
+	if len(dropped) != 2 || dropped[0] != "go" || dropped[1] != "zcode" {
+		t.Fatalf("dropped_tags 不符: %v", out["dropped_tags"])
+	}
+	wantWarn := "已忽略词表外标签: go, zcode（zb tags 查词表），无需重提"
+	if out["warning"] != wantWarn {
+		t.Fatalf("warning=%q want %q", out["warning"], wantWarn)
+	}
+	c, ok, err := s.GetCandidate(int64(out["candidate_id"].(float64)))
+	if err != nil || !ok {
+		t.Fatalf("候选应落库: ok=%v err=%v", ok, err)
+	}
+	var d store.CandidateDraft
+	if err := json.Unmarshal([]byte(c.Draft), &d); err != nil {
+		t.Fatalf("draft 非法 JSON: %v", err)
+	}
+	if d.Summary != "仅 Windows: 混有未知标签" {
+		t.Fatalf("合法 windows 标签应触发前缀: %q", d.Summary)
+	}
+
+	// 2) 全部未知：ok=true + dropped_tags + warning，不触发平台前缀。
+	out = callSubmitJSON(t, s,
+		`{"shard":"general","summary":"全部未知标签","root_cause":"r","fix":"f","tags":["go","zcode"]}`)
+	if out["ok"] != true {
+		t.Fatalf("全部未知应 ok:true: %v", out)
+	}
+	dropped, _ = out["dropped_tags"].([]any)
+	if len(dropped) != 2 || dropped[0] != "go" || dropped[1] != "zcode" {
+		t.Fatalf("全部未知 dropped_tags 不符: %v", out["dropped_tags"])
+	}
+	if out["warning"] != wantWarn {
+		t.Fatalf("全部未知 warning=%q want %q", out["warning"], wantWarn)
+	}
+
+	// 3) 全合法标签：输出与旧形态逐字节一致，不新增任何字段。
+	rawText, isErr := callSubmit(t, s,
+		`{"shard":"general","summary":"全合法标签","root_cause":"r","fix":"f","tags":["cpp","golang"]}`)
+	if isErr {
+		t.Fatalf("全合法不应 isError: %s", rawText)
+	}
+	var validOut map[string]any
+	if err := json.Unmarshal([]byte(rawText), &validOut); err != nil {
+		t.Fatalf("非法 JSON %q: %v", rawText, err)
+	}
+	id := int64(validOut["candidate_id"].(float64))
+	wantBytes, err := json.Marshal(map[string]any{"ok": true, "candidate_id": id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rawText != string(wantBytes) {
+		t.Fatalf("全合法输出应与旧形态逐字节一致:\n got=%s\nwant=%s", rawText, wantBytes)
+	}
+}

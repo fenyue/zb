@@ -342,12 +342,13 @@ function initStatusbarSettings() {
   // 挂载版默认）。DEFAULTS 与 defaultStatusbarConfig 同值（新增键两处同步改）。
   const DEFAULTS = { color: '', font_family: "Consolas, 'Cascadia Code', monospace",
     font_size: 16, gap: 10, letter_spacing: 1,
-    // side_open：侧栏「zb 后台」按钮的打开方式（overlay=独占右侧内容区·会话
-    // 完全让位（缺省，推荐）｜fullscreen=ZCode 全幅·会话缩右下角浮动卡片｜
-    // embedded=与内置浏览器并列｜external=系统默认浏览器），与后端
-    // defaultStatusbarConfig 同值（2026-11-29 缺省 fullscreen→overlay）；
+    // side_open：侧栏「zb 后台」按钮的打开方式（external=系统默认浏览器
+    // （缺省，独立进程零宿主开销）｜overlay=独占右侧内容区·会话完全让位｜
+    // fullscreen=ZCode 全幅·会话缩右下角浮动卡片｜embedded=与内置浏览器并列），
+    // 与后端 defaultStatusbarConfig 同值（2026-12-01 缺省 overlay→external：
+    // 内嵌各档把完整 zb UI 挂进 ZCode 宿主窗口、与其主线程竞争，实测特别卡）；
     // 不参与样式渲染。
-    side_open: 'overlay' };
+    side_open: 'external' };
   // side_open 合法取值（与后端 statusbarSideOpen* 契约同值；normalizeCfg 与
   // validate 共用，防两处漂移）
   const SIDE_OPEN_VALUES = ['overlay', 'fullscreen', 'embedded', 'external'];
@@ -1102,6 +1103,38 @@ function loadSubagent() {
 }
 
 // ============================================================
+// 8. 双派（子代理）三源开关：GET 回填，change 即 POST 落盘（默认关）
+//    失败回滚 switch 到最近一次已确认值并静默；加载失败保持默认关。
+// ============================================================
+function initDualDispatchSettings() {
+  const KEYS = ['scout', 'reviewer', 'architect'];
+  const els = { scout: $id('dp-scout'), reviewer: $id('dp-reviewer'), architect: $id('dp-architect') };
+  const noticeEl = $id('dp-notice');
+  if (!els.scout || !els.reviewer || !els.architect) return;
+  let cur = { scout: false, reviewer: false, architect: false };
+  const apply = cfg => {
+    cfg = cfg || {};
+    KEYS.forEach(k => {
+      cur[k] = !!cfg[k];
+      els[k].checked = cur[k];
+    });
+  };
+  const save = () => {
+    const body = {};
+    KEYS.forEach(k => { body[k] = els[k].checked; });
+    ZB.api.post('/api/dualdispatch/config', body).then(r => {
+      if (!r.ok) { apply(cur); return; } // 失败回滚，静默
+      apply(r.data && r.data.config);
+      if (noticeEl) noticeEl.textContent = '已保存';
+    }).catch(() => { apply(cur); });
+  };
+  KEYS.forEach(k => { els[k].addEventListener('change', save); });
+  ZB.api.get('/api/dualdispatch/config').then(r => {
+    if (r.ok) apply(r.data && r.data.config);
+  }).catch(() => {});
+}
+
+// ============================================================
 // 入口（app.js data-page=settings 分支调用）
 // ============================================================
 window.initSettingsPage = function () {
@@ -1109,6 +1142,7 @@ window.initSettingsPage = function () {
   loadScheduleAndAgent();
   renderSearch();
   initStatusbarSettings();
+  initDualDispatchSettings();
   initCtxWindow();
   initGuardSettings();
   renderUI();

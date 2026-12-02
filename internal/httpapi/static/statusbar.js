@@ -626,21 +626,22 @@
 
   // sideOpenMode 当前开窗方式：配置里的 side_open（服务端回显恒为合法值）；
   // 配置还没拉到（启动后首个 configTick 返回前）或取值不认识→缺省，与服务
-  // 端 defaultStatusbarConfig 同值（2026-11-29 起缺省=overlay：独占右侧
-  // 内容区、会话完全让位；fullscreen 仍可选）。
-  var SIDE_OPEN_DEFAULT = 'overlay';
+  // 端 defaultStatusbarConfig 同值。2026-12-01 起缺省=external：内嵌各档都会
+  // 把完整 zb UI（echarts 等）挂进 ZCode 宿主窗口、与其主线程竞争，实测特别
+  // 卡；系统浏览器独立进程零宿主开销（内嵌各档仍可选）。
+  var SIDE_OPEN_DEFAULT = 'external';
   function sideOpenMode() {
     var m = cfg && cfg.side_open;
     return (m === 'external' || m === 'embedded' || m === 'overlay' || m === 'fullscreen') ? m : SIDE_OPEN_DEFAULT;
   }
 
   // openInZCode 开窗（按 side_open 分四路，桥/开窗异常一律静默）：
-  //   overlay（缺省）：切换 zb 自绘覆盖层（openOverlay；建不出来→落内置浏览器）；
+  //   external（缺省）：window.zcode.openExternal（系统默认浏览器，独立进程）；
+  //   overlay：切换 zb 自绘覆盖层（openOverlay；建不出来→落内置浏览器）；
   //   fullscreen：window.open 后让 ZCode 进入全幅（enterFullscreen；会话缩成
   //     右下角浮动卡片，观感上仍占着会话，故退居可选档）；
   //   embedded：window.open——主进程把 http(s) 转交渲染层，在右侧内置浏览器
-  //     开 tab（应用内导航，与会话并排）；
-  //   external：window.zcode.openExternal（系统默认浏览器）。
+  //     开 tab（应用内导航，与会话并排）。
   // window.open 抛错时 fullscreen/embedded 同落 external 兜底，且不启动全幅
   // 等待（没有新面板可全幅）。
   function openInZCode(url) {

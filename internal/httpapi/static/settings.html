@@ -159,16 +159,16 @@ try{var zt=localStorage.getItem('zb-theme');if(['night','forest','plum','day','p
             <span class="sb-val mono" id="sb-lsv">1</span>
           </div>
           <!-- 侧栏按钮打开方式：非样式键，不参与预览；值域与后端 side_open
-               契约同（overlay=独占右侧内容区·会话完全让位（缺省，推荐）｜
-               fullscreen=ZCode 全幅·会话缩右下角浮动卡片｜embedded=与内置浏览器
-               并列｜external=系统默认浏览器），随「保存」全量写入 -->
+               契约同（external=系统默认浏览器（缺省，独立进程）｜overlay=独占
+               右侧内容区·会话完全让位｜fullscreen=ZCode 全幅·会话缩右下角浮动
+               卡片｜embedded=与内置浏览器并列），随「保存」全量写入 -->
           <label class="sb-lbl" for="sb-sideopen">打开方式</label>
           <div class="sb-row">
             <select id="sb-sideopen" style="width:auto;min-width:14rem" title="侧栏「zb 后台」按钮点击后页面的打开方式">
-              <option value="overlay" selected>独占 · 右侧内容区（会话完全让位）</option>
+              <option value="external" selected>系统默认浏览器</option>
+              <option value="overlay">独占 · 右侧内容区（会话完全让位）</option>
               <option value="fullscreen">ZCode 全幅（会话缩右下角浮动卡片）</option>
               <option value="embedded">与内置浏览器并列</option>
-              <option value="external">系统默认浏览器</option>
             </select>
             <span class="sub" style="margin:0">侧栏「zb 后台」按钮的打开方式</span>
           </div>
@@ -224,9 +224,20 @@ try{var zt=localStorage.getItem('zb-theme');if(['night','forest','plum','day','p
        ~/.zcode/agents/*.md；全部重启 ZCode 生效） -->
   <section class="card set-sec" id="subagent" hidden>
     <div class="card-head"><h2>子代理</h2></div>
-    <div class="sub">同轮工具并发上限 · 子代理总是后台运行 · agent 模型钉扎（frontmatter model/thoughtLevel 成对写入）</div>
+    <div class="sub">同轮工具并发上限 · 子代理总是后台运行 · 双派开关 · agent 模型钉扎（frontmatter model/thoughtLevel 成对写入）</div>
     <div id="subagent-body"><div class="skeleton" style="height:160px"></div></div>
     <div id="subagent-models"><div class="skeleton" style="height:160px"></div></div>
+    <!-- 双派三源开关（2026-12-02）：默认关；change 即 POST 部分更新，GET 回填。
+         只门控双派提醒/前置记录，不影响围栏放行。 -->
+    <div class="setgroup" style="margin-top:14px">
+      <div class="setgroup-title">双派</div>
+      <div class="sub">默认关。开启后主会话非 DS 时派源代理会提醒同轮加派对应 -ds 副本；
+        全关时双派链路零副作用。改动即存，无需重启 ZCode。</div>
+      <div class="setrow"><label class="switch" title="调研双派"><input type="checkbox" id="dp-scout"><span class="track"></span></label><span><b>调研双派</b> <span class="sid">scout / scout-ds</span></span></div>
+      <div class="setrow"><label class="switch" title="评审双派"><input type="checkbox" id="dp-reviewer"><span class="track"></span></label><span><b>评审双派</b> <span class="sid">reviewer / reviewer-ds</span></span></div>
+      <div class="setrow"><label class="switch" title="架构双派"><input type="checkbox" id="dp-architect"><span class="track"></span></label><span><b>架构双派</b> <span class="sid">architect / architect-ds</span></span></div>
+      <div class="status" id="dp-notice" style="margin:6px 0 0"></div>
+    </div>
   </section>
 
     </div><!-- /#set-panes -->

@@ -180,6 +180,11 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/statusbar/summary", a.handleStatusbarSummary)
 	mux.HandleFunc("GET /api/statusbar/config", a.handleStatusbarConfigGet)
 	mux.HandleFunc("POST /api/statusbar/config", a.handleStatusbarConfigPost)
+	// 双派开关（2026-12-02）：三源 scout/reviewer/architect 布尔配置，
+	// GET 回显（缺失/损坏=全关）、POST 部分更新（withWriteToken 保护）；
+	// 落点 <DataDir>/dualdispatch/config.json，与状态条 config 同口径。
+	mux.HandleFunc("GET /api/dualdispatch/config", a.handleDualDispatchConfigGet)
+	mux.HandleFunc("POST /api/dualdispatch/config", a.handleDualDispatchConfigPost)
 	mux.HandleFunc("GET /api/statusbar/state", a.handleStatusbarState)
 	mux.HandleFunc("GET /api/statusbar/js", a.handleStatusbarJS)
 	// 模型上下文上限（2026-11-26 批次 B′）：ZCode provider_config.json 的

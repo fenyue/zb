@@ -49,11 +49,49 @@ func TestValidateTags(t *testing.T) {
 	if err := s.ValidateTags("cpp,golang"); err != nil {
 		t.Errorf("合法组合应通过: %v", err)
 	}
-	if err := s.ValidateTags("cpp, 自由文字"); err == nil {
-		t.Error("未知 slug 应 fail-closed 拒绝")
+	if err := s.ValidateTags("cpp, 自由文字"); err == nil || !strings.Contains(err.Error(), "未知标签") {
+		t.Errorf("未知 slug 应 fail-closed 报未知标签，得 %v", err)
 	}
-	if err := s.ValidateTags("zzz"); err == nil {
-		t.Error("未知 slug 应 fail-closed 拒绝")
+	if err := s.ValidateTags("zzz"); err == nil || !strings.Contains(err.Error(), "未知标签") {
+		t.Errorf("未知 slug 应 fail-closed 报未知标签，得 %v", err)
+	}
+}
+
+func TestFilterTags(t *testing.T) {
+	s := mustOpen(t, t.TempDir())
+	eq := func(a, b []string) bool {
+		if len(a) != len(b) {
+			return false
+		}
+		for i := range a {
+			if a[i] != b[i] {
+				return false
+			}
+		}
+		return true
+	}
+	cases := []struct {
+		name        string
+		in          string
+		wantValid   []string
+		wantUnknown []string
+	}{
+		{"空串", "", nil, nil},
+		{"纯空白与空项", " ,  , ", nil, nil},
+		{"全合法含空白", " cpp , golang , windows ", []string{"cpp", "golang", "windows"}, nil},
+		{"重复合法沿用 SplitTags", "cpp,cpp", []string{"cpp", "cpp"}, nil},
+		{"混有未知", "windows, go, cpp, zcode", []string{"windows", "cpp"}, []string{"go", "zcode"}},
+		{"全未知含大小写不符", "go, Windows, 自由文字", nil, []string{"go", "Windows", "自由文字"}},
+	}
+	for _, tc := range cases {
+		valid, unknown, err := s.FilterTags(tc.in)
+		if err != nil {
+			t.Fatalf("%s: FilterTags(%q) 报错: %v", tc.name, tc.in, err)
+		}
+		if !eq(valid, tc.wantValid) || !eq(unknown, tc.wantUnknown) {
+			t.Errorf("%s: FilterTags(%q)=(%v, %v)，期望 (%v, %v)",
+				tc.name, tc.in, valid, unknown, tc.wantValid, tc.wantUnknown)
+		}
 	}
 }
 

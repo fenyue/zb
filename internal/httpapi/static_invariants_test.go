@@ -218,13 +218,13 @@ func TestStaticInvariants(t *testing.T) {
 				t.Errorf("settings.html 缺迁入控件 id=%q（设置区未真正迁入）", id)
 			}
 		}
-		// 2026-11-29：打开方式缺省 overlay（独占右侧内容区、会话完全让位）——
-		// 静态 option 默认选中 + settings.js DEFAULTS 同值（后端缺省另测）。
-		if !strings.Contains(html, `value="overlay" selected`) {
-			t.Error(`settings.html 的 sb-sideopen 缺省应选中 overlay（value="overlay" selected）`)
+		// 2026-12-01：打开方式缺省改 external（系统浏览器独立进程，内嵌各档
+		// 实测卡）——静态 option 默认选中 + settings.js DEFAULTS 同值（后端缺省另测）。
+		if !strings.Contains(html, `value="external" selected`) {
+			t.Error(`settings.html 的 sb-sideopen 缺省应选中 external（value="external" selected）`)
 		}
-		if !strings.Contains(js, "side_open: 'overlay'") {
-			t.Error("settings.js 的 side_open 缺省应为 overlay（与后端 defaultStatusbarConfig 同值）")
+		if !strings.Contains(js, "side_open: 'external'") {
+			t.Error("settings.js 的 side_open 缺省应为 external（与后端 defaultStatusbarConfig 同值）")
 		}
 		for _, stale := range []string{"打开 /statusbar", "打开 /review#guard", "下一批迁入"} {
 			if strings.Contains(html, stale) {
