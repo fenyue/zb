@@ -409,3 +409,61 @@ func TestMergeDraftPreservesKnowledgeMaterials(t *testing.T) {
 		t.Fatalf("knowledge 材料被聚类 merge 清空: %+v", merged)
 	}
 }
+
+// TestSubmitLessonWontfixDirect：tags 含 wontfix 时提交即入库（免人工
+// promote）——结果三字段、候选终态、条目 tags/正文/ref、draft 保留处置标签、
+// 同输入重提走 incoming 查重。
+func TestSubmitLessonWontfixDirect(t *testing.T) {
+	s := newSubmitStore(t)
+	in := LessonSubmitInput{Shard: "general", Summary: "上游流式偶发三连乱码",
+		RootCause: "上游增量解码", Fix: "遇时重试该轮",
+		Tags: []string{store.TagWontfix}, Source: "mcp"}
+	res := mustSubmit(t, s, in)
+	if !res.Promoted || res.EntryID == "" || !strings.HasPrefix(res.EntryRef, "general#") {
+		t.Fatalf("wontfix 应直入库: %+v", res)
+	}
+	c, d := candidateOf(t, s, res.CandidateID)
+	if c.Status != store.CandStatusPromoted {
+		t.Fatalf("candidate 应已 promoted: %+v", c)
+	}
+	entries, err := s.ListShard("general")
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("general 分片应恰 1 条: %v %v", entries, err)
+	}
+	if entries[0].Tags != store.TagWontfix || entries[0].EntryID != res.EntryID {
+		t.Fatalf("条目标签/ID 不符: %+v", entries[0])
+	}
+	if !strings.HasSuffix(res.EntryRef, "#"+entries[0].Ref) {
+		t.Fatalf("EntryRef=%q 与条目 ref=%q 不一致", res.EntryRef, entries[0].Ref)
+	}
+	if body, ok, err := s.GetBody(res.EntryID); err != nil || !ok || body == "" {
+		t.Fatalf("content 正文应非空: ok=%v err=%v", ok, err)
+	}
+	if len(d.Tags) != 1 || d.Tags[0] != store.TagWontfix {
+		t.Fatalf("draft.Tags 应保留 wontfix: %+v", d.Tags)
+	}
+	again := mustSubmit(t, s, in)
+	if again.Duplicate != "incoming" || again.Ref != res.CandidateID {
+		t.Fatalf("重提应 incoming 且 ref=candidate id: %+v want id=%d", again, res.CandidateID)
+	}
+}
+
+// TestSubmitLessonNonWontfixStaysCandidate：非 wontfix 标签维持原语义——
+// 只入候选不直入库（zcode 是分片名非标签，MCP 放宽路径丢弃不影响断言）。
+func TestSubmitLessonNonWontfixStaysCandidate(t *testing.T) {
+	s := newSubmitStore(t)
+	res := mustSubmit(t, s, LessonSubmitInput{Shard: "zcode", Summary: "未读先写必失败",
+		RootCause: "r", Fix: "f", Tags: []string{"zcode", "cpp"},
+		Source: "mcp", DropUnknownTags: true})
+	if res.Promoted || res.EntryID != "" || res.EntryRef != "" {
+		t.Fatalf("非 wontfix 不应直入库: %+v", res)
+	}
+	entries, err := s.ListShard("zcode")
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("zcode 分片应 0 条: %v %v", entries, err)
+	}
+	c, _ := candidateOf(t, s, res.CandidateID)
+	if c.Status != store.CandStatusCandidate {
+		t.Fatalf("候选应保持 candidate: %+v", c)
+	}
+}

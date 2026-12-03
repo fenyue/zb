@@ -316,13 +316,9 @@ var indexSchema = []string{
 	// 在 ignored_store.go）。
 	ignoredSignatureDDL,
 	// tag 受控词表（新库直建；旧库缺表时 ensureSchema 因 schema_version 键
-	// 已在而短路，由 migrateTagsProject 幂等补齐）。
-	`CREATE TABLE IF NOT EXISTS tag(
-		slug TEXT PRIMARY KEY,
-		name TEXT NOT NULL,
-		kind TEXT NOT NULL CHECK(kind IN ('language','domain','tool','platform')),
-		builtin INTEGER NOT NULL DEFAULT 1
-	)`,
+	// 已在而短路，由 migrateTagsProject 幂等补齐）。DDL 单一事实源在 tags.go
+	//（tagsProjectSchema[0]），旧 CHECK 库整表重建也用它——两处字面量禁止分叉。
+	tagsProjectSchema[0],
 	// schema_version 键写入 index 库：既是版本标记，也是 ensureSchema 的
 	// 探测锚点（该键在 ⟺ indexSchema 全套 DDL 已执行过）。v2 = 去
 	// UNIQUE(kind,shard,ref)，旧库由 migrateEntryRefUnique 升级。

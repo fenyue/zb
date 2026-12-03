@@ -24,6 +24,11 @@ type Tag struct {
 	Builtin bool
 }
 
+// TagWontfix 是处置类标签「已知不处理」：条目可被标记为偶发/上游/不修，
+// 仍可被正常检索命中（tags 不参与查询面过滤）；lessonsText 展示层追加
+// 处置语，posttool 失败注入侧优先候选（2026-12-03 已知问题库）。
+const TagWontfix = "wontfix"
+
 // builtinTags 是内置受控词表种子（general 不入表——空 tags 即通用）。
 // 新增标签须在此追加并同步 indexSchema 后的种子插入（INSERT OR IGNORE 幂等）。
 var builtinTags = []Tag{
@@ -36,6 +41,7 @@ var builtinTags = []Tag{
 	{"toolchain", "构建工具链", "tool", true},
 	{"windows", "Windows 平台", "platform", true},
 	{"macos", "macOS 平台", "platform", true},
+	{TagWontfix, "已知不处理", "disposition", true},
 }
 
 // shardTagBackfill 是旧库 shard→tags 的一次性回填映射（仅 entry.tags 为空
@@ -53,7 +59,7 @@ var tagsProjectSchema = []string{
 	`CREATE TABLE IF NOT EXISTS tag(
 		slug TEXT PRIMARY KEY,
 		name TEXT NOT NULL,
-		kind TEXT NOT NULL CHECK(kind IN ('language','domain','tool','platform')),
+		kind TEXT NOT NULL CHECK(kind IN ('language','domain','tool','platform','disposition')),
 		builtin INTEGER NOT NULL DEFAULT 1
 	)`,
 }
@@ -183,9 +189,10 @@ func (s *Store) ListEntriesByTags(kind, tags string) ([]Entry, error) {
 // migrateTagsProject 是 tag/project 体系的幂等迁移入口（Open 尾部挂载，
 // 此时 changelog 已打开——回填走 PutEntry 需要 appendEvent）。
 //
-// 冷路径零写（领域致命项：Open 只读场景不拿写锁）：全就位判定 = 两表在 +
-// entry 列齐 + 种子在 + 回填完毕，任一探测只读；不满足才执行写迁移
-// （IF NOT EXISTS / OR IGNORE / PRAGMA 缺列才 ALTER，逐项幂等）。
+// 冷路径零写（领域致命项：Open 只读场景不拿写锁）：全就位判定 = tag 表
+// DDL 含 disposition + 两表在 + entry 列齐 + 种子在 + 回填完毕，任一探测
+// 只读；不满足才执行写迁移（IF NOT EXISTS / OR IGNORE / PRAGMA 缺列才
+// ALTER，逐项幂等）。
 func (s *Store) migrateTagsProject() error {
 	ok, err := s.tagsMigrationDone()
 	if err != nil {
@@ -193,6 +200,11 @@ func (s *Store) migrateTagsProject() error {
 	}
 	if ok {
 		return nil
+	}
+	// tag.kind CHECK 升级（旧 CHECK 无 disposition）：SQLite 不能改 CHECK，
+	// 整表重建+搬数；中断残留 tag_old 同在此收敛（单事务）。
+	if err := s.migrateTagKind(); err != nil {
+		return err
 	}
 	for _, ddl := range tagsProjectSchema {
 		if _, err := s.index.Exec(ddl); err != nil {
@@ -230,6 +242,80 @@ func (s *Store) migrateTagsProject() error {
 	return nil
 }
 
+// migrateTagKind 把 tag.kind 的 CHECK 升级为含 'disposition'（SQLite 无法
+// ALTER 修改 CHECK，只能整表重建）。全程单事务（任一步失败整体回滚，下次
+// Open 按残留态重入收敛）：
+//   - 新 DDL 就位且无 tag_old 残留 → 零写返回；
+//   - 旧 DDL（CHECK 无 disposition）→ 改名腾位 → 建新表 → 搬数 → 删旧表 →
+//     种子（INSERT OR IGNORE）；
+//   - 崩溃残留（tag_old 在：改名后未建/未搬完）→ 不重复改名，建表后
+//     INSERT OR IGNORE 补齐并删 tag_old。
+//
+// 搬数不过滤 kind：旧表只可能含旧 CHECK 的合法值，新 CHECK 是超集。
+func (s *Store) migrateTagKind() error {
+	ddl, err := tableSQL(s.index, "tag")
+	if err != nil {
+		return fmt.Errorf("探测 tag 表 DDL: %w", err)
+	}
+	hasOld, err := tableExists(s.index, "tag_old")
+	if err != nil {
+		return err
+	}
+	upgraded := strings.Contains(ddl, "disposition")
+	if upgraded && !hasOld {
+		return nil
+	}
+	tx, err := s.index.Begin()
+	if err != nil {
+		return fmt.Errorf("tag 表重建事务: %w", err)
+	}
+	defer tx.Rollback()
+	switch {
+	case ddl != "" && !hasOld:
+		if _, err := tx.Exec(`ALTER TABLE tag RENAME TO tag_old`); err != nil {
+			return fmt.Errorf("tag 表腾位改名: %w", err)
+		}
+		hasOld = true
+	case ddl != "" && hasOld && !upgraded:
+		// 双表残留（中断+外部干预才可能）：旧 tag 行并入 tag_old 后丢弃，
+		// 统一走重建路径，避免旧 CHECK 表原地保留导致下次 Open 再迁。
+		if _, err := tx.Exec(
+			`INSERT OR IGNORE INTO tag_old(slug, name, kind, builtin)
+			 SELECT slug, name, kind, builtin FROM tag`); err != nil {
+			return fmt.Errorf("并入双表残留 tag 行: %w", err)
+		}
+		if _, err := tx.Exec(`DROP TABLE tag`); err != nil {
+			return fmt.Errorf("丢弃双表残留 tag 表: %w", err)
+		}
+	}
+	for _, ddl := range tagsProjectSchema {
+		if _, err := tx.Exec(ddl); err != nil {
+			return fmt.Errorf("重建 tag 表: %w", err)
+		}
+	}
+	if hasOld {
+		if _, err := tx.Exec(
+			`INSERT OR IGNORE INTO tag(slug, name, kind, builtin)
+			 SELECT slug, name, kind, builtin FROM tag_old`); err != nil {
+			return fmt.Errorf("搬迁 tag 旧数据: %w", err)
+		}
+		if _, err := tx.Exec(`DROP TABLE tag_old`); err != nil {
+			return fmt.Errorf("清 tag_old 残留: %w", err)
+		}
+	}
+	for _, t := range builtinTags {
+		if _, err := tx.Exec(
+			`INSERT OR IGNORE INTO tag(slug, name, kind, builtin) VALUES (?,?,?,1)`,
+			t.Slug, t.Name, t.Kind); err != nil {
+			return fmt.Errorf("种子标签 %s: %w", t.Slug, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("tag 表重建提交: %w", err)
+	}
+	return nil
+}
+
 // tableExists 只读探测表是否存在。
 func tableExists(db *sql.DB, name string) (bool, error) {
 	var one int
@@ -244,15 +330,36 @@ func tableExists(db *sql.DB, name string) (bool, error) {
 	return true, nil
 }
 
-// tagsMigrationDone 只读探测迁移是否全部就位（零写返回的前提）。
-func (s *Store) tagsMigrationDone() (bool, error) {
-	var one int
-	err := s.index.QueryRow(
-		`SELECT 1 FROM sqlite_master WHERE type='table' AND name='tag'`).Scan(&one)
+// tableSQL 只读探测表 DDL（表不存在返回空串）。
+func tableSQL(db *sql.DB, name string) (string, error) {
+	var ddl string
+	err := db.QueryRow(
+		`SELECT sql FROM sqlite_master WHERE type='table' AND name=?`, name).Scan(&ddl)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return "", nil
 	}
 	if err != nil {
+		return "", err
+	}
+	return ddl, nil
+}
+
+// tagsMigrationDone 只读探测迁移是否全部就位（零写返回的前提）。
+func (s *Store) tagsMigrationDone() (bool, error) {
+	ddl, err := tableSQL(s.index, "tag")
+	if err != nil {
+		return false, err
+	}
+	if ddl == "" {
+		return false, nil
+	}
+	// tag.kind CHECK 必须已含 disposition：缺此判定旧库重建迁移永不执行
+	//（migrateTagKind 是唯一入口）。
+	if !strings.Contains(ddl, "disposition") {
+		return false, nil
+	}
+	// 重建中断残留（tag_old 在）→ 未就位，迁移体负责搬数并清除。
+	if has, err := tableExists(s.index, "tag_old"); err != nil || has {
 		return false, err
 	}
 	var nTag int

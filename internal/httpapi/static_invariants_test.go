@@ -285,6 +285,43 @@ func TestStaticInvariants(t *testing.T) {
 		}
 	})
 
+	// 2026-12-02：500ms 同步回路按开窗方式门控——side_open 非 fullscreen（缺省
+	// external）时不起回路（三件事全是全幅态逻辑，其余档纯空转）。唯一启动入口
+	// =fsSyncEnsure（start 与 configTick 应用配置后各调一次）；停回路必须连带
+	// 清内联压制。fsSyncTick( 的直接调用点只允许两处：定义自身与 fsSyncEnsure。
+	t.Run("statusbar_fs_sync_gated_by_mode", func(t *testing.T) {
+		sb := readStatic(t, "statusbar.js")
+		i := strings.Index(sb, "function fsSyncEnsure")
+		if i < 0 {
+			t.Fatal("statusbar.js 缺 fsSyncEnsure（500ms 回路的开窗方式门控入口）")
+		}
+		end := strings.Index(sb[i:], "\n  }")
+		if end < 0 {
+			t.Fatal("statusbar.js fsSyncEnsure 函数体截取失败")
+		}
+		body := sb[i : i+end]
+		if !strings.Contains(body, "sideOpenMode() === 'fullscreen'") {
+			t.Error("statusbar.js fsSyncEnsure 缺 fullscreen 判据")
+		}
+		if !strings.Contains(body, "clearTimeout(fsComposerTimer)") || !strings.Contains(body, "fsClearComposer()") {
+			t.Error("statusbar.js fsSyncEnsure 停回路未连带清定时器/内联压制（composer 可能永久隐藏）")
+		}
+		if n := strings.Count(sb, "fsSyncTick("); n != 2 {
+			t.Errorf("fsSyncTick( 直接调用点应恰为 2 处（定义+fsSyncEnsure），got %d——无条件启动回潮", n)
+		}
+		s := strings.Index(sb, "function start() {")
+		if s < 0 {
+			t.Fatal("statusbar.js 缺 start()")
+		}
+		startLine := sb[s : s+strings.Index(sb[s:], "}")]
+		if !strings.Contains(startLine, "fsSyncEnsure()") {
+			t.Errorf("statusbar.js start() 应经 fsSyncEnsure 启动（不得直调 fsSyncTick）：%q", startLine)
+		}
+		if !strings.Contains(sb, "cfg = j.config; applyConfig(); fsSyncEnsure();") {
+			t.Error("statusbar.js configTick 应用配置后应调 fsSyncEnsure（配置切到/切出 fullscreen 时回路随之启停）")
+		}
+	})
+
 	t.Run("migrated_pages_link_to_settings", func(t *testing.T) {
 		sb := readStatic(t, "statusbar.html")
 		// 2026-11-29 M4：状态条设置卡迁 /settings#statusbar，旧页只留安装态+预览。

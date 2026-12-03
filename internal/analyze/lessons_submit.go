@@ -2,9 +2,10 @@
 // CLI add --pending 双入口单点，防两处分头实现漂移）：校验（默认 fail-closed
 // 严格校验标签；仅 MCP 入口传 DropUnknownTags: true 放宽为丢弃未知标签并提示）
 // → 平台标注自动补 → 签名查重三态 → 构造 Candidate 落待审（不入库）。
-// 入队候选走既有 /kb promote 通道人工终审（PromoteCandidate 零改动——
-// lesson 候选的 promote 只看 Status/Kind，五字段由人审表单给定，Draft 仅
-// 供 /kb 展示，故本通道 Draft 与 analyze 聚类产出的 lesson 形态一致即可）。
+// 普通标签仍入候选待人工终审；tags 含 wontfix（已知不处理：上游 bug/偶发/
+// 不修）时 InsertCandidate 后立即 PromoteCandidate 直入库（AI 自助闭环，
+// 2026-12-03）——失败不返回 error（候选已入队，重试会撞 pending duplicate），
+// 以 Warning 如实透出半成功状态，人工可补 promote。
 package analyze
 
 import (
@@ -46,6 +47,19 @@ type LessonSubmitResult struct {
 	Tags        []string // 词表过滤后保留的合法标签（空/全未知时为 nil）
 	DroppedTags []string // 词表外被丢弃的标签（无未知标签时为 nil）
 	Warning     string   // 丢弃未知标签时的提示文案（无未知标签时为空）
+	Promoted    bool     // true=tags 含 wontfix 已直接入库（免人工 promote）
+	EntryID     string   // 直入库条目 id（Promoted 时非空）
+	EntryRef    string   // 直入库引用 "shard#ref"（Promoted 时非空）
+}
+
+// hasTag 报告 tags 是否含 want（大小写不敏感；tags 已由 FilterTags/ValidateTags 归一化）。
+func hasTag(tags []string, want string) bool {
+	for _, t := range tags {
+		if strings.EqualFold(t, want) {
+			return true
+		}
+	}
+	return false
 }
 
 // SubmitLesson 校验并提交一条教训入待审队列。查重三态：
@@ -148,7 +162,7 @@ func SubmitLesson(st *store.Store, in LessonSubmitInput, now time.Time) (LessonS
 		return LessonSubmitResult{
 			Duplicate:   "pending",
 			CandidateID: existing.ID,
-			Message:     fmt.Sprintf("同签名教训已在待审队列（candidate #%d），/kb 终审即可，勿重复入队", existing.ID),
+			Message:     fmt.Sprintf("同签名教训已在待审队列（candidate #%d），勿重复入队", existing.ID),
 			Tags:        tags,
 			DroppedTags: dropped,
 			Warning:     warning,
@@ -170,6 +184,7 @@ func SubmitLesson(st *store.Store, in LessonSubmitInput, now time.Time) (LessonS
 		Summary:        summary,
 		RootCause:      rootCause,
 		Fix:            fix,
+		Tags:           tags,
 	})
 	if err != nil {
 		return LessonSubmitResult{}, fmt.Errorf("序列化 draft: %w", err)
@@ -182,12 +197,30 @@ func SubmitLesson(st *store.Store, in LessonSubmitInput, now time.Time) (LessonS
 	if err != nil {
 		return LessonSubmitResult{}, err
 	}
-	return LessonSubmitResult{
-		CandidateID: id,
-		Tags:        tags,
-		DroppedTags: dropped,
-		Warning:     warning,
-	}, nil
+	res := LessonSubmitResult{CandidateID: id, Tags: tags, DroppedTags: dropped, Warning: warning}
+	if !hasTag(tags, store.TagWontfix) {
+		return res, nil
+	}
+	pr, perr := st.PromoteCandidate(store.PromoteInput{
+		ID: id, Shard: shard, Summary: summary, RootCause: rootCause, Fix: fix,
+		Date: dateNorm, Tags: strings.Join(tags, ","),
+		Note: "wontfix 直入库（来源 " + source + "）", Now: now,
+	})
+	if perr != nil {
+		// 候选已入队：不返回 error（调用方重试会撞 pending duplicate），
+		// 以 Warning 如实透出半成功状态，人工可补 promote。
+		failWarn := fmt.Sprintf("直入库失败(%v)，已留待审队列，可人工 promote", perr)
+		if res.Warning != "" {
+			res.Warning += "；" + failWarn
+		} else {
+			res.Warning = failWarn
+		}
+		return res, nil
+	}
+	res.Promoted = true
+	res.EntryID = pr.EntryID
+	res.EntryRef = pr.Shard + "#" + pr.Ref
+	return res, nil
 }
 
 // annotatePlatform 平台标注自动补：tags 恰含 windows/macos 之一且 summary

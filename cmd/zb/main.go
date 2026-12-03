@@ -2524,7 +2524,7 @@ func cmdAdd(args []string) error {
 	data := dataFlag(fs)
 	tags := fs.String("tags", "", "受控标签（逗号分隔，zb tags 查词表；空=通用恒注入）")
 	basic := fs.Bool("basic", false, "基础席标志（注入排序第一键，库小时保底）")
-	pending := fs.Bool("pending", false, "入待审队列（candidate，/kb 终审后入库）而非直接入库")
+	pending := fs.Bool("pending", false, "入待审队列（candidate，/kb 终审后入库）而非直接入库；--tags 含 wontfix 时仍直入库（已知问题）")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -2582,8 +2582,9 @@ func cmdAdd(args []string) error {
 }
 
 // addPending 是 add --pending 分支：走 analyze.SubmitLesson 共用通道入
-// 待审队列（与 MCP lessons_submit 工具同源零漂移），不入库——/kb 终审
-// 走既有 promote 通道。查重命中视为拒（非零退出，不产生候选）。
+// 待审队列（与 MCP lessons_submit 工具同源零漂移），普通标签不入库——
+// /kb 终审走既有 promote 通道；--tags 含 wontfix 时共享层直入库（已知
+// 问题自助闭环）。查重命中视为拒（非零退出，不产生候选）。
 func addPending(data, shard, date, summary, rootCause, fix, tags string) error {
 	s, err := mustOpen(data)
 	if err != nil {
@@ -2599,6 +2600,10 @@ func addPending(data, shard, date, summary, rootCause, fix, tags string) error {
 	}
 	if res.Duplicate != "" {
 		return fmt.Errorf("%s", res.Message)
+	}
+	if res.Promoted {
+		fmt.Printf("已直接入库 lessons %s（wontfix 已知问题，失败时自动注入处置）：%s\n", res.EntryRef, summary)
+		return nil
 	}
 	fmt.Printf("已入待审队列 candidate #%d（/kb 终审后入库）：%s\n", res.CandidateID, summary)
 	return nil

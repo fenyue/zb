@@ -30,6 +30,7 @@ func TestTagSeedsAndList(t *testing.T) {
 		{"webui", "domain"},
 		{"zb", "tool"}, {"toolchain", "tool"},
 		{"windows", "platform"}, {"macos", "platform"},
+		{TagWontfix, "disposition"},
 	} {
 		got, ok := bySlug[want.slug]
 		if !ok || got.Kind != want.kind || got.Name == "" || !got.Builtin {
@@ -339,5 +340,129 @@ func TestBackfillAnchorProtectsExplicitGeneric(t *testing.T) {
 	}
 	if len(evAfter) != len(evBefore) {
 		t.Fatalf("Open#2 应零事件：before=%d after=%d", len(evBefore), len(evAfter))
+	}
+}
+
+// TestTagKindDispositionRebuild：旧 tag 表 CHECK 无 disposition 的库 Open 即
+// 整表重建迁移——wontfix(disposition) 种子可写入、旧内置行与自定义行原样
+// 保留、二次 Open 幂等（tag_old 无残留、行数与事件不漂移）。手工构造 v2
+// 形态旧库（meta schema_version 键在 → ensureSchema 短路，仅 tag DDL 旧）。
+func TestTagKindDispositionRebuild(t *testing.T) {
+	dir := t.TempDir()
+	idx, err := sql.Open("sqlite", dsn(filepath.Join(dir, dbFileIndex)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)`,
+		`INSERT INTO meta(key, value) VALUES ('schema_version', '2')`,
+		// 伴随表取新形态（列齐 → 各增量迁移零写返回）。
+		`CREATE TABLE usage_snapshot(
+			date TEXT, session_id TEXT, agent_kind TEXT, model TEXT,
+			tok_in INTEGER, tok_out INTEGER, cache_read INTEGER,
+			cache_write INTEGER NOT NULL DEFAULT 0, reasoning INTEGER NOT NULL DEFAULT 0,
+			phantom INTEGER DEFAULT 0,
+			PRIMARY KEY(date, session_id, model))`,
+		`CREATE TABLE candidate(
+			id INTEGER PRIMARY KEY, source_session TEXT, signature TEXT NOT NULL,
+			draft TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'candidate', created TEXT NOT NULL,
+			note TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'lesson')`,
+		`CREATE TABLE entry(` + entryTableCols + `)`,
+		`CREATE VIRTUAL TABLE entry_fts USING fts5(
+			entry_id UNINDEXED, title, summary, aliases, tokenize='trigram')`,
+		// 旧 tag DDL 逐字（CHECK 无 disposition）。
+		`CREATE TABLE tag(
+			slug TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			kind TEXT NOT NULL CHECK(kind IN ('language','domain','tool','platform')),
+			builtin INTEGER NOT NULL DEFAULT 1)`,
+	} {
+		if _, err := idx.Exec(stmt); err != nil {
+			t.Fatalf("构造旧库: %v", err)
+		}
+	}
+	// 旧库「其余全就位」形态：11 条旧内置种子+1 条自定义（nTag 达
+	// len(builtinTags)）+ 回填锚定已置——若 tagsMigrationDone 缺「DDL 含
+	// disposition」判定即误判完成、跳过重建（本测试的判别点：wontfix 缺失）。
+	for _, tg := range builtinTags {
+		if tg.Slug == TagWontfix {
+			continue
+		}
+		if _, err := idx.Exec(
+			`INSERT INTO tag(slug, name, kind, builtin) VALUES (?,?,?,1)`,
+			tg.Slug, tg.Name, tg.Kind); err != nil {
+			t.Fatalf("种旧内置标签 %s: %v", tg.Slug, err)
+		}
+	}
+	for _, stmt := range []string{
+		`INSERT INTO tag(slug, name, kind, builtin) VALUES ('mycustom','自定义标签','domain',0)`,
+		`INSERT INTO meta(key, value) VALUES ('tags_backfill_done','1')`,
+	} {
+		if _, err := idx.Exec(stmt); err != nil {
+			t.Fatalf("构造旧库尾部: %v", err)
+		}
+	}
+	idx.Close()
+
+	s1, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open(旧 tag DDL 迁移): %v", err)
+	}
+	tags, err := s1.ListTags()
+	if err != nil {
+		t.Fatalf("ListTags: %v", err)
+	}
+	bySlug := map[string]Tag{}
+	for _, tg := range tags {
+		bySlug[tg.Slug] = tg
+	}
+	if len(tags) != len(builtinTags)+1 { // 内置种子 + 1 条自定义
+		t.Fatalf("迁移后应 %d 条（内置 %d+自定义 1），得 %d: %+v",
+			len(builtinTags)+1, len(builtinTags), len(tags), tags)
+	}
+	if wf, ok := bySlug[TagWontfix]; !ok || wf.Kind != "disposition" || !wf.Builtin || wf.Name == "" {
+		t.Fatalf("wontfix 种子不符: %+v（在表=%v）", wf, ok)
+	}
+	if cpp, ok := bySlug["cpp"]; !ok || cpp.Name != "C++ 编程" || cpp.Kind != "language" || !cpp.Builtin {
+		t.Fatalf("旧内置行丢失/变形: %+v（在表=%v）", cpp, ok)
+	}
+	if custom, ok := bySlug["mycustom"]; !ok || custom.Name != "自定义标签" || custom.Kind != "domain" || custom.Builtin {
+		t.Fatalf("自定义行丢失/变形（builtin 标志须保留 0）: %+v（在表=%v）", custom, ok)
+	}
+	// 新 CHECK 生效：disposition 类可插入；wontfix 条目可正常入库。
+	if _, err := s1.index.Exec(
+		`INSERT INTO tag(slug, name, kind, builtin) VALUES ('mywontfix','自定义处置','disposition',0)`); err != nil {
+		t.Fatalf("disposition 类标签应可插入（新 CHECK）: %v", err)
+	}
+	if op, _, err := s1.PutEntry(Payload{Kind: KindLesson, Shard: "cpp", Ref: "9",
+		Title: "已知问题", Body: "b", Tags: TagWontfix}); err != nil || op != OpAdd {
+		t.Fatalf("wontfix 条目入库: op=%s err=%v", op, err)
+	}
+	if err := s1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 二次 Open：幂等——行数不变（自定义 2 条）、tag_old 无残留、事件不追加。
+	s2, err := Open(dir)
+	if err != nil {
+		t.Fatalf("二次 Open: %v", err)
+	}
+	defer s2.Close()
+	tags2, err := s2.ListTags()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tags2) != len(builtinTags)+2 {
+		t.Fatalf("二次 Open 行数漂移: %d（期望 %d）: %+v", len(tags2), len(builtinTags)+2, tags2)
+	}
+	if has, err := tableExists(s2.index, "tag_old"); err != nil || has {
+		t.Fatalf("tag_old 残留: has=%v err=%v", has, err)
+	}
+	evs, err := s2.ReadEvents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 1 { // 仅 s1 的 1 条 add；迁移/种子/二次 Open 零事件
+		t.Fatalf("事件应恒 1（迁移零 changelog），得 %d", len(evs))
 	}
 }

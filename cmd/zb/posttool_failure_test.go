@@ -156,6 +156,9 @@ func TestPosttoolFailureDispatch(t *testing.T) {
 			},
 			steer: viaStdin("steer"),
 			hint:  func(_ []string, stdin io.Reader, stdout io.Writer) int { return viaStdin("hint")(stdin, stdout) },
+			knownIssue: func(_ []string, stdin io.Reader, stdout io.Writer) int {
+				return viaStdin("knownIssue")(stdin, stdout)
+			},
 			delivery: func(stdin io.Reader, stdout io.Writer, _, _ string, _ time.Time) int {
 				return viaStdin("delivery")(stdin, stdout)
 			},
@@ -187,15 +190,15 @@ func TestPosttoolFailureDispatch(t *testing.T) {
 		}
 	}
 
-	// 失败载荷：只有 hint 与 stale。
+	// 失败载荷：hint、knownIssue 与 stale（knownIssue 在 hint 之后）。
 	failed := failurePayload("sess-dg")
 	calls = nil
 	out.Reset()
 	if code := posttoolRunWith(recorder(&calls), []string{"--data", data}, strings.NewReader(failed), &out); code != 0 {
 		t.Fatalf("失败载荷恒 exit 0，得 %d", code)
 	}
-	if want := "hint,stale"; names(calls) != want {
-		t.Fatalf("失败载荷只应调 hint 与 stale，得 %q", names(calls))
+	if want := "hint,knownIssue,stale"; names(calls) != want {
+		t.Fatalf("失败载荷应调 hint、knownIssue 与 stale，得 %q", names(calls))
 	}
 	var hintIn map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(calls[0].stdin), &hintIn); err != nil {
@@ -208,7 +211,10 @@ func TestPosttoolFailureDispatch(t *testing.T) {
 		t.Fatalf("副本应保留原事件键，得 %s", hintIn["hook_event_name"])
 	}
 	if calls[1].stdin != failed {
-		t.Fatalf("stale 应收到原失败载荷，得 %q", calls[1].stdin)
+		t.Fatalf("knownIssue 应收到原失败载荷，得 %q", calls[1].stdin)
+	}
+	if calls[2].stdin != failed {
+		t.Fatalf("stale 应收到原失败载荷，得 %q", calls[2].stdin)
 	}
 	if out.Len() != 0 {
 		t.Fatalf("记录器不产出时应零输出，得 %q", out.String())

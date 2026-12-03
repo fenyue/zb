@@ -811,6 +811,20 @@
     fsComposerTimer = setTimeout(fsSyncTick, FS_COMPOSER_MS);
   }
 
+  // fsSyncEnsure 按当前开窗方式启停 500ms 回路（幂等）：回路里三件事（会话切换
+  // 跟踪/退全幅/composer 压制）全是全幅态逻辑，side_open 非 fullscreen（2026-12-01
+  // 起缺省 external）时每 500ms 的 DOM 查询纯属空转。配置每 CONFIG_MS 刷新，故
+  // configTick 应用配置后与 start 各调一次；停回路必须连带清内联压制（fail-open：
+  // 任何路径都不得让会话输入区保持隐藏）。
+  function fsSyncEnsure() {
+    if (!disposed && sideOpenMode() === 'fullscreen') {
+      if (!fsComposerTimer) fsSyncTick();
+      return;
+    }
+    if (fsComposerTimer) { clearTimeout(fsComposerTimer); fsComposerTimer = 0; }
+    fsClearComposer();
+  }
+
   // fsPaneSid 会话标识原值（含 "draft"）：readSid 会把 draft/缺失都归一为
   // null，无法区分「切到新会话」，这里要原值做变化检测。读不到返回 ''。
   function fsPaneSid(anchor) {
@@ -1332,12 +1346,12 @@
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
     }).then(function (j) {
-      if (j && j.config) { cfg = j.config; applyConfig(); }
+      if (j && j.config) { cfg = j.config; applyConfig(); fsSyncEnsure(); }
     }).catch(function () { /* 保持上一份配置，下一轮重试 */ });
     cfgTimer = setTimeout(configTick, CONFIG_MS);
   }
 
-  function start() { tick(); configTick(); hotStart(); fsSyncTick(); }
+  function start() { tick(); configTick(); hotStart(); fsSyncEnsure(); }
 
   // boot 两阶段换代：先 dispose 旧实例再 start 新实例——新实例起不来时
   // dispose 掉自己的半成品，旧实例跑过（booted）就 resume 复活它（UI 不

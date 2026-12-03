@@ -55,6 +55,7 @@ type PromoteInput struct {
 	RootCause string
 	Fix       string
 	Date      string // 缺省=Now 当天；格式透传（MM-DD / YYYY-MM-DD 均可）
+	Tags      string // 逗号分隔受控标签（可空；非空时 ValidateTags fail-closed）
 	Note      string // 决策留痕（证据摘要：会话 ID+错误码）；可空
 	Now       time.Time
 }
@@ -112,6 +113,12 @@ func (s *Store) PromoteCandidate(in PromoteInput) (PromoteResult, error) {
 			return PromoteResult{}, markf(ErrInput, "字段禁换行，多段内容用分号/①②连接: %q", f)
 		}
 	}
+	tags := strings.TrimSpace(in.Tags)
+	if tags != "" {
+		if err := s.ValidateTags(tags); err != nil {
+			return PromoteResult{}, markf(ErrInput, "%v", err)
+		}
+	}
 	if date == "" {
 		date = in.Now.Format("2006-01-02")
 	}
@@ -138,7 +145,7 @@ func (s *Store) PromoteCandidate(in PromoteInput) (PromoteResult, error) {
 		EscapePipes(rootCause), EscapePipes(fix)}, " | ")
 	p := Payload{
 		Kind: KindLesson, Shard: shard, Ref: ref, Title: summary,
-		DateRaw: date, DateNorm: dateNorm, HitCount: 1, Body: body}
+		DateRaw: date, DateNorm: dateNorm, HitCount: 1, Body: body, Tags: tags}
 	p.ContentHash = HashBody(p.Body)
 	entryID, err := addEntryTx(tx, p)
 	if err != nil {

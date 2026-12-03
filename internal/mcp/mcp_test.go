@@ -134,7 +134,7 @@ func TestHandshakeAndToolsCall(t *testing.T) {
 		byName[td["name"].(string)] = td
 	}
 	lq := byName["lessons_query"]
-	if lq == nil || !strings.Contains(lq["description"].(string), "根因") {
+	if lq == nil || !strings.Contains(lq["description"].(string), "处置=不处理") {
 		t.Errorf("lessons_query 定义异常: %v", lq)
 	}
 	schema := lq["inputSchema"].(map[string]any)
@@ -968,5 +968,54 @@ func TestExecQueueFull(t *testing.T) {
 	}
 	if err := <-errCh; err != nil {
 		t.Fatalf("Serve: %v", err)
+	}
+}
+
+// TestLessonsTextTagsSuffix：条目行尾标签展示（2026-12-03 T1）——tags 非空
+// 追加「 ｜tags: slug清单」；含 wontfix 追加「（处置=不处理）」；无 tags
+// 条目行尾无标签段（历史输出逐字节兼容）。
+func TestLessonsTextTagsSuffix(t *testing.T) {
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	seed := []store.Payload{
+		{Kind: store.KindLesson, Shard: "cpp", Ref: "1", Title: "MSYS 已知问题",
+			Body: "1 | 08-28 | MSYS 已知问题 | 上游缺陷 | 忽略重试", Tags: store.TagWontfix},
+		{Kind: store.KindLesson, Shard: "toolchain", Ref: "2", Title: "MSYS 普通问题",
+			Body: "2 | 08-28 | MSYS 普通问题 | 根因 | 模式", Tags: "cpp,toolchain"},
+		{Kind: store.KindLesson, Shard: "general", Ref: "3", Title: "MSYS 无标签条目",
+			Body: "3 | 08-28 | MSYS 无标签条目 | 根因 | 模式"},
+	}
+	for i, p := range seed {
+		if op, _, err := s.PutEntry(p); err != nil || op != store.OpAdd {
+			t.Fatalf("灌入 %d: op=%s err=%v", i, op, err)
+		}
+	}
+	lines, _ := runFeed(t, s, reqLine(1, "lessons_query", `{"query":"MSYS","limit":10}`))
+	text, isErr := toolText(t, decode(t, lines[0]))
+	if isErr {
+		t.Fatalf("不应 isError: %s", text)
+	}
+	var wontfixLine, normalLine, plainLine string
+	for _, l := range strings.Split(text, "\n") {
+		switch {
+		case strings.Contains(l, "MSYS 已知问题"):
+			wontfixLine = l
+		case strings.Contains(l, "MSYS 普通问题"):
+			normalLine = l
+		case strings.Contains(l, "MSYS 无标签条目"):
+			plainLine = l
+		}
+	}
+	if !strings.Contains(wontfixLine, " ｜tags: wontfix（处置=不处理）") {
+		t.Errorf("wontfix 条目行缺标签+处置语: %q\n全文:\n%s", wontfixLine, text)
+	}
+	if !strings.Contains(normalLine, " ｜tags: cpp,toolchain") || strings.Contains(normalLine, "处置=") {
+		t.Errorf("普通标签条目行不符（应带标签、无处置语）: %q", normalLine)
+	}
+	if plainLine == "" || strings.Contains(plainLine, "｜tags:") {
+		t.Errorf("无标签条目不应有标签段: %q", plainLine)
 	}
 }

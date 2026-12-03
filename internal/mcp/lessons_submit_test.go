@@ -114,7 +114,7 @@ func TestLessonsSubmitListedAndEnqueue(t *testing.T) {
 
 func TestLessonsSubmitTagFilterJSON(t *testing.T) {
 	s := seedStore(t)
-	// schema 中 tags 参数说明应提示「不确定就不传」且保持精简（≤80B）。
+	// schema 中 tags 参数说明应暴露 wontfix 直入库语义且保持精简（≤80B）。
 	lines, _ := runFeed(t, s, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n")
 	var listResp struct {
 		Result struct {
@@ -138,8 +138,8 @@ func TestLessonsSubmitTagFilterJSON(t *testing.T) {
 			break
 		}
 	}
-	if !strings.Contains(tagsDesc, "不确定就不传") {
-		t.Fatalf("lessons_submit.tags 描述应含「不确定就不传」，得 %q", tagsDesc)
+	if !strings.Contains(tagsDesc, "wontfix") {
+		t.Fatalf("lessons_submit.tags 描述应含 wontfix 直入库语义，得 %q", tagsDesc)
 	}
 	if len(tagsDesc) > 80 {
 		t.Fatalf("lessons_submit.tags 描述 %dB 超 80B: %q", len(tagsDesc), tagsDesc)
@@ -202,5 +202,35 @@ func TestLessonsSubmitTagFilterJSON(t *testing.T) {
 	}
 	if rawText != string(wantBytes) {
 		t.Fatalf("全合法输出应与旧形态逐字节一致:\n got=%s\nwant=%s", rawText, wantBytes)
+	}
+}
+
+// TestLessonsSubmitWontfixPromoted：tags 含 wontfix 的端到端闭环——提交即
+// 入库并回传 promoted/entry_ref，lessons_query 能命中且展示处置语，重提走
+// incoming 查重。
+func TestLessonsSubmitWontfixPromoted(t *testing.T) {
+	s := seedStore(t)
+	args := `{"shard":"general","summary":"上游流式偶发三连乱码",` +
+		`"root_cause":"上游增量解码","fix":"遇时重试该轮","tags":["wontfix"]}`
+	out := callSubmitJSON(t, s, args)
+	if out["ok"] != true || out["promoted"] != true {
+		t.Fatalf("wontfix 应直入库: %v", out)
+	}
+	ref, _ := out["entry_ref"].(string)
+	if !strings.HasPrefix(ref, "general#") {
+		t.Fatalf("entry_ref 应以 general# 开头: %v", out)
+	}
+	req := `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"lessons_query","arguments":{"query":"乱码"}}}` + "\n"
+	lines, _ := runFeed(t, s, req)
+	if len(lines) != 1 {
+		t.Fatalf("应 1 条响应，得 %d", len(lines))
+	}
+	text, isErr := toolText(t, decode(t, lines[0]))
+	if isErr || !strings.Contains(text, "（处置=不处理）") {
+		t.Fatalf("lessons_query 应展示处置语: isErr=%v text=%s", isErr, text)
+	}
+	again := callSubmitJSON(t, s, args)
+	if again["duplicate"] != "incoming" {
+		t.Fatalf("重提应 incoming: %v", again)
 	}
 }

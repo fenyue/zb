@@ -111,6 +111,7 @@ type CandidateDraft struct {
 	Body           string         `json:"body,omitempty"`
 	RootCause      string         `json:"root_cause,omitempty"` // lessons_submit 提交材料：提交方已写的根因（原文不转义，promote 时统一 EscapePipes）
 	Fix            string         `json:"fix,omitempty"`        // lessons_submit 提交材料：提交方已写的正确模式
+	Tags           []string       `json:"tags,omitempty"`       // lessons_submit 提交材料：词表过滤后的标签（wontfix 直入库失败时人工恢复依据）
 }
 
 // candidateKindOf 是 kind 列读值的兜底（空串仅出现于迁移缺位的非常态库，

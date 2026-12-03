@@ -114,13 +114,14 @@ func failureHintPayload(raw []byte) []byte {
 // ——「失败分支跳过某源」若只靠零副作用间接推断，跳过与被调但静默无从
 // 区分。
 type posttoolSrcs struct {
-	host     func(raw []byte, dataRoot string, warn io.Writer)
-	ledger   func(raw []byte, dataDir string, warn io.Writer, now time.Time)
-	steer    func(stdin io.Reader, stdout io.Writer) int
-	hint     func(args []string, stdin io.Reader, stdout io.Writer) int
-	delivery func(stdin io.Reader, stdout io.Writer, dbPath, statePath string, now time.Time) int
-	stale    func(args []string, stdin io.Reader, stdout io.Writer) int
-	dual     func(raw []byte, stdout io.Writer, dataDir string) int
+	host       func(raw []byte, dataRoot string, warn io.Writer)
+	ledger     func(raw []byte, dataDir string, warn io.Writer, now time.Time)
+	steer      func(stdin io.Reader, stdout io.Writer) int
+	hint       func(args []string, stdin io.Reader, stdout io.Writer) int
+	knownIssue func(args []string, stdin io.Reader, stdout io.Writer) int
+	delivery   func(stdin io.Reader, stdout io.Writer, dbPath, statePath string, now time.Time) int
+	stale      func(args []string, stdin io.Reader, stdout io.Writer) int
+	dual       func(raw []byte, stdout io.Writer, dataDir string) int
 }
 
 // prodPosttoolSrcs 生产调用面（steer 无参：读 ZCode db 默认路径，与原
@@ -136,6 +137,8 @@ func prodPosttoolSrcs() posttoolSrcs {
 		delivery: deliveryHintRun,
 		stale:    stale.Run,
 		dual:     dualDispatchRun,
+		// 已知问题注入源：仅失败分支在 hint 之后调用（成功路径零调用）。
+		knownIssue: knownIssueRun,
 	}
 }
 
@@ -154,6 +157,8 @@ func posttoolRun(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 //   - steer：源内按事件分流，非 PostToolUse 直接 exit 0 零副作用 → 不调；
 //   - hint：错误文本落成 tool_response 副本（failureHintPayload）后照常
 //     匹配——响应面规则在失败面生效的唯一入口；
+//   - knownIssue：失败分支 hint 之后调用——用错误特征检索 lessons（wontfix
+//     优先）并注入结论/处置，未命中静默；成功路径不调用；
 //   - delivery hint：跳过——交付提醒与工具成败无关，失败边沿注入会白耗
 //     30min 节流窗（提醒打到错误处理时刻，真正的交付时刻反而静默）；
 //   - stale：照常——漂移轨只读 session_id，与工具成败正交，
@@ -244,6 +249,14 @@ func posttoolRunWith(srcs posttoolSrcs, args []string, stdin io.Reader, stdout i
 	feed(hintRaw, func(stdin io.Reader, stdout io.Writer) int {
 		return srcs.hint(hintArgs, stdin, stdout)
 	})
+	// 已知问题注入（2026-12-03）：失败边沿用错误特征检索 lessons（wontfix
+	// 优先），命中注入结论+处置、未命中静默；仅失败分支调用，成功路径零
+	// 行为变化（领域致命项 3）。args 与 hint 同 --data 口径。
+	if failed && srcs.knownIssue != nil {
+		feed(raw, func(stdin io.Reader, stdout io.Writer) int {
+			return srcs.knownIssue(hintArgs, stdin, stdout)
+		})
+	}
 	// delivery hint（2026-11-08 方案 2）：门 A 命中+30min 硬窗节流 → 恰时
 	// 提醒「最终回复必须完整含命令本体」。db/状态走缺省解析（ZCode 客户端
 	// 库+数据根 hint-state.json），零新 flag——install 条目不变，部署即生效。

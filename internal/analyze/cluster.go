@@ -298,6 +298,12 @@ func mergeDraft(existingJSON string, next store.CandidateDraft, window string) (
 	if next.LastSeen > last {
 		last = next.LastSeen
 	}
+	// 标签同材料字段透传：聚类 next 不产 tags，重建时保留 prev 的提交
+	// 标签（wontfix 直入库失败后人工恢复依据；2026-12-03）。
+	tags := next.Tags
+	if len(tags) == 0 {
+		tags = prev.Tags
+	}
 	return store.CandidateDraft{
 		Representative: next.Representative,
 		Sessions:       sessions,
@@ -318,5 +324,6 @@ func mergeDraft(existingJSON string, next store.CandidateDraft, window string) (
 		Body:      pickStr(next.Body, prev.Body),
 		RootCause: pickStr(next.RootCause, prev.RootCause),
 		Fix:       pickStr(next.Fix, prev.Fix),
+		Tags:      tags,
 	}, nil
 }

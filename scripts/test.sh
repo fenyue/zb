@@ -26,14 +26,27 @@ MODE="${1:-}"
 
 mkdir -p tmp
 
-all_pkgs() { go list ./... | grep -v '^zb/tmp'; }
+# 包清单（进程内缓存）：go list ./... 在任一目录出现「多包冲突」等加载错误时会整体
+# 失败且 stdout 为空（2026-12-02 实证：tmp/ 根下散落不同包的探针 .go，本脚本把空清单
+# 当成「无源码改动」静默跳过并 rc=0 达一天）。取不到清单必须返回非 0，由上方闸门中止。
+ALL_PKGS=""
+all_pkgs() {
+  local out
+  if [ -n "$ALL_PKGS" ]; then printf '%s\n' "$ALL_PKGS"; return 0; fi
+  if ! out=$(go list ./... 2>tmp/.test-golist.err); then
+    cat tmp/.test-golist.err >&2
+    return 1
+  fi
+  if [ -z "$out" ]; then echo "[test.sh] go list ./... 无输出" >&2; return 1; fi
+  ALL_PKGS=$(printf '%s\n' "$out" | grep -v '^zb/tmp' || true)
+  if [ -z "$ALL_PKGS" ]; then echo "[test.sh] 过滤 zb/tmp 后包清单为空" >&2; return 1; fi
+  printf '%s\n' "$ALL_PKGS"
+}
 
 # 最近 Go 包目录：从文件路径向上找第一个命中包集合的祖先（static/vendor 等子目录归其宿主包）
 pkg_of_file() {
-  local dir all p d
-  all=$(all_pkgs)
-  dir=$(dirname "$1")
-  d="$dir"
+  local all="$2" p d
+  d=$(dirname "$1")
   while [ "$d" != "." ] && [ "$d" != "/" ]; do
     p="zb/$d"
     if grep -qx "$p" <<<"$all"; then echo "$p"; return 0; fi
@@ -42,8 +55,10 @@ pkg_of_file() {
   return 1
 }
 
+# 改动包集合：rc=0 有改动（stdout 为包列表）；1 无源码改动；2 包清单不可用。
 collect_changed_pkgs() {
-  local files="" base f
+  local files="" base f all
+  all=$(all_pkgs) || return 2
   if [ -f "$HEAD_FILE" ]; then
     base=$(cat "$HEAD_FILE")
     # 基线 commit 失效（rebase/amend）则忽略该段，未提交段兜底
@@ -68,7 +83,7 @@ collect_changed_pkgs() {
       *) continue ;;
     esac
     [ -f "$f" ] || continue   # 已删除文件跳过
-    p=$(pkg_of_file "$f") || continue
+    p=$(pkg_of_file "$f" "$all") || continue
     grep -qx "$p" <<<"$pkgs" || pkgs+="$p"$'\n'
   done <<<"$files"
   [ -n "$pkgs" ] && printf '%s' "$pkgs" && return 0
@@ -148,6 +163,10 @@ finish_full() {
   echo 0 > "$COUNT_FILE"
 }
 
+# 包清单闸门（须在 all_pkgs 定义之后）：取不到即中止（rc=3），杜绝空清单流到下游
+# 变成「静默跳过 / 空跑」。
+all_pkgs >/dev/null || { echo "[test.sh] ABORT: 无法列出 Go 包（常见原因：tmp/ 根下有不同包的 .go，见上方 go list 报错）" >&2; exit 3; }
+
 case "$MODE" in
   -a|--all)
     run_full
@@ -155,13 +174,17 @@ case "$MODE" in
     echo "[test.sh] 全量通过，基线推进至 $(git rev-parse --short HEAD)，计数清零"
     ;;
   -l|--list)
-    changed=$(collect_changed_pkgs) || { echo "[test.sh] 无源码改动"; exit 0; }
+    rc=0; changed=$(collect_changed_pkgs) || rc=$?
+    if [ "$rc" -eq 2 ]; then echo "[test.sh] ABORT: 包清单不可用" >&2; exit 3; fi
+    if [ "$rc" -ne 0 ]; then echo "[test.sh] 无源码改动"; exit 0; fi
     echo "[test.sh] 改动包:"; printf '%s\n' "$changed" | sed 's/^/  /'
     echo "[test.sh] 受影响包（含反向依赖）:"
     affected_pkgs "$changed" | sed 's/^/  /'
     ;;
   ""|-i|--incr)
-    if ! changed=$(collect_changed_pkgs); then
+    rc=0; changed=$(collect_changed_pkgs) || rc=$?
+    if [ "$rc" -eq 2 ]; then echo "[test.sh] ABORT: 包清单不可用" >&2; exit 3; fi
+    if [ "$rc" -ne 0 ]; then
       echo "[test.sh] 自基线以来无源码改动，跳过（强制跑全量用 -a）"
       exit 0
     fi

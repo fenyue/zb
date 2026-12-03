@@ -43,7 +43,7 @@ const (
 // 工具描述为契约原文（2026-12-02 中文扩充版：全中文+典型请求示例+易混工具
 // 判别式；schema 每请求固定成本，逐条按字节控长，参数描述 ≤80B 由测试守）。
 const (
-	descLessons = "只读检索历史教训库(按项目分片,不写入)。用于查历史踩坑/报错/反模式/重试经验,回答「以前踩过吗/有什么教训」前先查。典型请求:『查一下上次构建失败的教训』『这个报错以前怎么修的』。提交新教训用 lessons_submit,不要用本工具。返回 handle|日期|摘要|根因|正确模式。"
+	descLessons = "只读检索历史教训库(按项目分片,不写入)。遇报错/异常/重试先查这里再动手。返回条目行尾『（处置=不处理）』=已知不处理问题,直接按此处置,勿重复排查。典型请求:『这个报错以前怎么修的』。提交/记录用 lessons_submit。"
 
 	descKnowledge = "检索跨项目已验证方案知识库(只读)。用于方案选型/环境打通/跨平台取舍,回答「有没有已验证方案/该选哪个」前先查。典型请求:『屏幕水印用频域还是平铺』『跨平台编译怎么做』。full=true 返回全文,否则返回摘要。"
 
@@ -630,7 +630,7 @@ func allToolDefs() []map[string]any {
 					"summary":    map[string]any{"type": "string", "description": "摘要(单行)"},
 					"root_cause": map[string]any{"type": "string", "description": "根因(单行)"},
 					"fix":        map[string]any{"type": "string", "description": "正确模式(单行)"},
-					"tags":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "受控 slug 数组,不确定就不传"},
+					"tags":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "受控 slug;wontfix=已知不处理,直入库"},
 					"date":       map[string]any{"type": "string", "description": "YYYY-MM-DD,缺省今天"},
 				},
 				"required": []string{"shard", "summary", "root_cause", "fix"},
@@ -973,6 +973,7 @@ func (s *Server) lessonsText(q, profile string, limit int) (string, error) {
 				line = parser.DisplayLessonBody(handles[e.EntryID], line)
 			}
 		}
+		line += tagSuffix(e.Tags)
 		fmt.Fprintf(&b, "[%d][%s] %s\n", i+1, e.Shard, line)
 	}
 	if truncated {
@@ -983,6 +984,23 @@ func (s *Server) lessonsText(q, profile string, limit int) (string, error) {
 		}
 	}
 	return b.String(), nil
+}
+
+// tagSuffix 生成 lessons 条目行尾的标签展示：「 ｜tags: <slug清单>」仅当
+// tags 非空；含处置标签 wontfix 再追加「（处置=不处理）」。不改行首/字段
+// 顺序，无标签条目输出与历史逐字节一致（下行兼容）。
+func tagSuffix(tags string) string {
+	slugs := store.SplitTags(tags)
+	if len(slugs) == 0 {
+		return ""
+	}
+	suffix := " ｜tags: " + strings.Join(slugs, ",")
+	for _, t := range slugs {
+		if t == store.TagWontfix {
+			return suffix + "（处置=不处理）"
+		}
+	}
+	return suffix
 }
 
 // knowledgeText 生成 knowledge_query 文本：标题+摘要+别名，full=true 附全文。

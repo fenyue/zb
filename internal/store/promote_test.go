@@ -67,7 +67,8 @@ func TestPromoteCandidateChain(t *testing.T) {
 	res, err := s.PromoteCandidate(PromoteInput{
 		ID: id, Shard: "zcode", Summary: "未读先写必失败",
 		RootCause: "Edit 前未 Read | 会话无缓存", Fix: "先 Read 再 Write",
-		Date: "2026-09-10", Note: "证据：sess_a+not-read-yet", Now: now,
+		Date: "2026-09-10", Tags: "wontfix",
+		Note: "证据：sess_a+not-read-yet", Now: now,
 	})
 	if err != nil {
 		t.Fatalf("promote: %v", err)
@@ -88,6 +89,9 @@ func TestPromoteCandidateChain(t *testing.T) {
 	if entries[0].Ref != "3" || entries[0].DateNorm != "2026-09-10" || entries[0].HitCount != 1 {
 		t.Fatalf("条目元数据不符: %+v", entries[0])
 	}
+	if entries[0].Tags != "wontfix" {
+		t.Fatalf("条目标签应透传 wontfix: %+v", entries[0])
+	}
 	if body, ok, err := s.GetBody(res.EntryID); err != nil || !ok || body != wantBody {
 		t.Fatalf("content 正文不符: ok=%v err=%v", ok, err)
 	}
@@ -104,6 +108,9 @@ func TestPromoteCandidateChain(t *testing.T) {
 	last := events[len(events)-1]
 	if last.Op != OpAdd || last.Payload.Ref != "3" || last.Payload.Kind != KindLesson {
 		t.Fatalf("changelog 尾行不符: %+v", last)
+	}
+	if last.Payload.Tags != "wontfix" {
+		t.Fatalf("changelog 应携带标签 wontfix: %+v", last.Payload)
 	}
 	// 状态翻转+留痕；下一次取号递增。
 	c, _, err := s.GetCandidate(id)
@@ -264,11 +271,18 @@ func TestPromoteCandidateGuards(t *testing.T) {
 		{ID: id2, Shard: "zcode", Summary: "", RootCause: "r", Fix: "f", Now: now},
 		{ID: id2, Shard: "zcode", Summary: "a\nb", RootCause: "r", Fix: "f", Now: now},
 		{ID: id2, Shard: "zcode", Summary: "s", RootCause: "r", Fix: "f", Date: "99-99", Now: now},
+		{ID: id2, Shard: "zcode", Summary: "s", RootCause: "r", Fix: "f", Tags: "自由文字", Now: now},
 	}
 	for i, in := range bad {
 		if _, err := s.PromoteCandidate(in); !errors.Is(err, ErrInput) {
 			t.Fatalf("校验用例 %d 应 ErrInput: %v", i, err)
 		}
+	}
+	// 非受控标签须 fail-closed 且错误文案指明「未知标签」，candidate 不动。
+	if _, err := s.PromoteCandidate(PromoteInput{ID: id2, Shard: "zcode", Summary: "s",
+		RootCause: "r", Fix: "f", Tags: "自由文字", Now: now}); !errors.Is(err, ErrInput) ||
+		!strings.Contains(err.Error(), "未知标签") {
+		t.Fatalf("未知标签应 ErrInput 且含「未知标签」: %v", err)
 	}
 	if events, _ := s.ReadEvents(); len(events) != len(base) {
 		t.Fatalf("校验失败 changelog 应零追加: before=%d after=%d", len(base), len(events))

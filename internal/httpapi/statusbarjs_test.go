@@ -103,6 +103,8 @@ func TestStatusbarJSServeEndpoint(t *testing.T) {
 		// 残留 aria-pressed 永久藏掉切回的已打开会话 composer——反回潮）
 		"syncFsComposer",
 		"data-side-pane-full-view-host",
+		// 500ms 回路按开窗方式门控（2026-12-02：非 fullscreen 档不空转）
+		"fsSyncEnsure",
 		// overlay：zb 自绘覆盖层承载 iframe
 		"iframe",
 		// 实例句柄（两阶段换代的跨实例交接）

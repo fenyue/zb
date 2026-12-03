@@ -36,6 +36,30 @@ if errorlevel 1 (
 )
 :sb_done
 
+rem keep-warm asar patch check (2026-12-02): second manual ZCode asar patch,
+rem session keep-warm 30s to 10min, see scripts/zcode-keepwarm-patch.py.
+rem Detect-only: apply/revert need an elevated terminal, so this never
+rem auto-elevates and never fails the deploy. A ZCode auto-update strips
+rem this patch the same way it strips the statusbar one above.
+where python >nul 2>nul
+if errorlevel 1 (
+  echo WARN: python not found - keep-warm patch check skipped.
+  goto :kw_done
+)
+rem call is mandatory: python may resolve to pyenv's python.bat shim, and a .bat
+rem invoked from a batch file without call never returns control.
+call python "%~dp0zcode-keepwarm-patch.py" --check
+if not errorlevel 1 goto :kw_done
+if errorlevel 2 (
+  echo WARN: keep-warm check could not read or recognize app.asar - ZCode version changed?
+  echo WARN: see the script header, re-locate the constants first.
+  goto :kw_done
+)
+echo WARN: keep-warm patch not active - reopening a session pays the cold start again.
+echo WARN: to apply, run in an elevated terminal:
+echo WARN:   python "%~dp0zcode-keepwarm-patch.py" --apply
+:kw_done
+
 echo.
 echo === First-run guide ===
 echo 1. Restart ZCode so hook/MCP registration takes effect.
