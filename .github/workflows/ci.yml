@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   test-windows:
@@ -26,22 +27,25 @@ jobs:
       - name: test
         run: go test ./...
 
-  build-other:
-    # Linux/macOS: build gate only. The test suite is written against Windows
-    # semantics (drive-letter paths, backslash escaping, junction behavior);
-    # it is expected to fail on other platforms, so only the build is gated.
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  build-cross:
+    # Linux 主机用 Go 交叉编译覆盖 darwin/linux 编译门（项目零 cgo）。
+    # 不用 macos-latest：其 runner 排队超过约 15 分钟会被 GitHub 直接取消，
+    # 曾使整体 CI 假红（2026-12-03 run 47143847553 排队 15m02s 被 cancelled）。
+    # 测试套件按 Windows 语义编写（盘符/反斜杠/junction），故其它平台只 gate build/vet。
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
-      - name: build
+      - name: build linux
         run: go build ./...
-      - name: vet
+      - name: vet linux
         run: go vet ./...
+      - name: build darwin arm64
+        run: GOOS=darwin GOARCH=arm64 go build ./...
+      - name: build darwin amd64
+        run: GOOS=darwin GOARCH=amd64 go build ./...
+      - name: vet darwin arm64
+        run: GOOS=darwin GOARCH=arm64 go vet ./...
