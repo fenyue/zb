@@ -61,6 +61,8 @@ const (
 
 	descBatch = "并发执行多条相互独立的命令(argv 直传,不经 shell)。用于同时跑 git status 和 go version 这类互不依赖的命令。jobs 缺省4上限8;逐条返回 exit_code/stdout/stderr;单条失败不中断整批。有依赖顺序的命令用 run_exec。"
 
+	descListTags = "列出受控标签词表(slug/name/kind)。zb 各工具的 tags 参数只能取这些 slug;不确定时先调本工具,勿自拟。"
+
 	// grep/glob 的描述常量在 search.go（与实现同处）。
 )
 
@@ -463,7 +465,44 @@ func (s *Server) handleInitialize(req rpcRequest) rpcResponse {
 		"protocolVersion": ver,
 		"capabilities":    map[string]any{"tools": map[string]any{}},
 		"serverInfo":      map[string]any{"name": "zb", "version": s.version},
+		"instructions":    s.serverInstructions(),
 	})
+}
+
+// serverInstructions 是 initialize 响应的 MCP instructions（协议字段，客户
+// 端可注入模型上下文；ZCode 客户端 2026-12-03 静态分析确认 SDK 只赋值不消
+// 费，保留为协议合规与其他 MCP 客户端通道）。动态段 fail-open：词表/计数
+// 读取失败只省略该句，initialize 本身永不失败（会话首请求失败=工具面全不可用）。
+func (s *Server) serverInstructions() string {
+	base := "zb 本地知识库（教训/知识/环境事实）。使用规则：\n" +
+		"1) 报错/异常/重试前先 lessons_query 查历史教训；条目行尾「处置=不处理」= 已知不处理问题，直接照做，勿重复排查。\n" +
+		"2) 记录已知不处理问题（上游 bug/偶发/不修）：lessons_submit 且 tags 含 wontfix → 直接入库，工具失败时自动注入处置；普通教训不带 wontfix（入待审队列）。\n" +
+		"3) tags 只能取受控词表"
+	if tags, err := s.store.ListTags(); err == nil && len(tags) > 0 {
+		slugs := make([]string, 0, len(tags))
+		for _, t := range tags {
+			slugs = append(slugs, t.Slug)
+		}
+		base += "：" + strings.Join(slugs, ",") + "。不确定时先调 list_tags。"
+	} else {
+		base += "；不确定时先调 list_tags。"
+	}
+	if counts, err := s.store.CountEntries(); err == nil {
+		base += fmt.Sprintf("\n库当前：lessons %d 条 / knowledge %d 条 / env %d 条。",
+			sumShardCounts(counts[store.KindLesson]),
+			sumShardCounts(counts[store.KindKnowledge]),
+			sumShardCounts(counts[store.KindEnv]))
+	}
+	return base
+}
+
+// sumShardCounts 汇总某 kind 全部分片计数（CountEntries 返回 kind→shard→count）。
+func sumShardCounts(m map[string]int) int {
+	n := 0
+	for _, c := range m {
+		n += c
+	}
+	return n
 }
 
 // allToolDefs 返回全部工具定义（inputSchema 为 JSON Schema）；对外暴露
@@ -667,6 +706,18 @@ func allToolDefs() []map[string]any {
 				"required": []string{"pattern"},
 			},
 		},
+		{
+			"name":        "list_tags",
+			"description": descListTags,
+			"annotations": map[string]any{"readOnlyHint": true, "idempotentHint": true},
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"kind": map[string]any{"type": "string", "description": "过滤:language|domain|tool|platform|disposition(缺省全部)"},
+				},
+				"required": []string{},
+			},
+		},
 	}
 }
 
@@ -708,10 +759,10 @@ func (s *Server) handleToolsCall(req rpcRequest) rpcResponse {
 			Limit   int    `json:"limit"`
 		}
 		if err := unmarshalArgs(p.Arguments, &args); err != nil {
-			return callTextErr(req.ID, "错误: arguments 解析失败: "+err.Error())
+			return callUsageErr(req.ID, "lessons_query", "arguments 解析失败: "+err.Error(), `{"query":"失败","limit":5}`)
 		}
 		if args.Query == "" {
-			return callTextErr(req.ID, "错误: query 必填（lessons_query 入参：query:string, profile?:string, limit?:int）")
+			return callUsageErr(req.ID, "lessons_query", "query 必填（lessons_query 入参：query:string, profile?:string, limit?:int）", `{"query":"失败","limit":5}`)
 		}
 		text, err := s.lessonsText(args.Query, args.Profile, clampLimit(args.Limit))
 		if err != nil {
@@ -725,10 +776,10 @@ func (s *Server) handleToolsCall(req rpcRequest) rpcResponse {
 			Limit int    `json:"limit"`
 		}
 		if err := unmarshalArgs(p.Arguments, &args); err != nil {
-			return callTextErr(req.ID, "错误: arguments 解析失败: "+err.Error())
+			return callUsageErr(req.ID, "knowledge_query", "arguments 解析失败: "+err.Error(), `{"query":"水印","full":true}`)
 		}
 		if args.Query == "" {
-			return callTextErr(req.ID, "错误: query 必填（knowledge_query 入参：query:string, full?:boolean, limit?:int）")
+			return callUsageErr(req.ID, "knowledge_query", "query 必填（knowledge_query 入参：query:string, full?:boolean, limit?:int）", `{"query":"水印","full":true}`)
 		}
 		text, err := s.knowledgeText(args.Query, args.Full, clampLimit(args.Limit))
 		if err != nil {
@@ -741,10 +792,10 @@ func (s *Server) handleToolsCall(req rpcRequest) rpcResponse {
 			Limit int    `json:"limit"`
 		}
 		if err := unmarshalArgs(p.Arguments, &args); err != nil {
-			return callTextErr(req.ID, "错误: arguments 解析失败: "+err.Error())
+			return callUsageErr(req.ID, "env_query", "arguments 解析失败: "+err.Error(), `{"query":"Mac"}`)
 		}
 		if args.Query == "" {
-			return callTextErr(req.ID, "错误: query 必填（env_query 入参：query:string, limit?:int）")
+			return callUsageErr(req.ID, "env_query", "query 必填（env_query 入参：query:string, limit?:int）", `{"query":"Mac"}`)
 		}
 		text, err := s.envText(args.Query, clampLimit(args.Limit))
 		if err != nil {
@@ -754,19 +805,19 @@ func (s *Server) handleToolsCall(req rpcRequest) rpcResponse {
 	case "run_script":
 		var args runScriptArgs
 		if err := unmarshalArgs(p.Arguments, &args); err != nil {
-			return callTextErr(req.ID, "错误: arguments 解析失败（args 数组元素须全为 string）: "+err.Error())
+			return callUsageErr(req.ID, "run_script", "arguments 解析失败（args 数组元素须全为 string）: "+err.Error(), `{"lang":"python","code":"print(1)"}`)
 		}
 		return callText(req.ID, outcomeJSON(s.handleRunScript(args)))
 	case "run_exec":
 		var args runExecArgs
 		if err := unmarshalArgs(p.Arguments, &args); err != nil {
-			return callTextErr(req.ID, "错误: arguments 解析失败（args 数组元素须全为 string）: "+err.Error())
+			return callUsageErr(req.ID, "run_exec", "arguments 解析失败（args 数组元素须全为 string）: "+err.Error(), `{"exe":"go","args":["version"]}`)
 		}
 		return callText(req.ID, outcomeJSON(s.handleRunExec(args)))
 	case "net_fetch":
 		var args netFetchArgs
 		if err := unmarshalArgs(p.Arguments, &args); err != nil {
-			return callTextErr(req.ID, "错误: arguments 解析失败: "+err.Error())
+			return callUsageErr(req.ID, "net_fetch", "arguments 解析失败: "+err.Error(), `{"url":"https://example.com","preview_bytes":2048}`)
 		}
 		b, err := json.Marshal(s.handleNetFetch(args))
 		if err != nil {
@@ -776,7 +827,7 @@ func (s *Server) handleToolsCall(req rpcRequest) rpcResponse {
 	case "wait":
 		var args waitArgs
 		if err := unmarshalArgs(p.Arguments, &args); err != nil {
-			return callTextErr(req.ID, "错误: arguments 解析失败: "+err.Error())
+			return callUsageErr(req.ID, "wait", "arguments 解析失败: "+err.Error(), `{"type":"file-exists","path":"C:/x/app.log","timeout_ms":120000}`)
 		}
 		b, err := json.Marshal(s.handleWait(args))
 		if err != nil {
@@ -786,7 +837,10 @@ func (s *Server) handleToolsCall(req rpcRequest) rpcResponse {
 	case "log":
 		var args logArgs
 		if err := unmarshalArgs(p.Arguments, &args); err != nil {
-			return callTextErr(req.ID, "错误: arguments 解析失败: "+err.Error())
+			return callUsageErr(req.ID, "log", "arguments 解析失败: "+err.Error(), `{"file":"C:/x/app.log","tail":50,"grep":"ERROR"}`)
+		}
+		if strings.TrimSpace(args.File) == "" {
+			return callUsageErr(req.ID, "log", "file 必填（log 入参：file, tail?, grep?, context?, count?, offset?, max_bytes?）", `{"file":"C:/x/app.log","tail":50,"grep":"ERROR"}`)
 		}
 		out, err := s.handleLog(args)
 		if err != nil {
@@ -800,7 +854,10 @@ func (s *Server) handleToolsCall(req rpcRequest) rpcResponse {
 	case "batch":
 		var args batchArgs
 		if err := unmarshalArgs(p.Arguments, &args); err != nil {
-			return callTextErr(req.ID, "错误: arguments 解析失败（args 数组元素须全为 string）: "+err.Error())
+			return callUsageErr(req.ID, "batch", "arguments 解析失败（args 数组元素须全为 string）: "+err.Error(), `{"commands":[{"exe":"git","args":["status"]}]}`)
+		}
+		if len(args.Commands) == 0 {
+			return callUsageErr(req.ID, "batch", "commands 必填（非空数组）", `{"commands":[{"exe":"git","args":["status"]}]}`)
 		}
 		out, err := s.handleBatch(args)
 		if err != nil {
@@ -814,13 +871,40 @@ func (s *Server) handleToolsCall(req rpcRequest) rpcResponse {
 	case "lessons_submit":
 		var args lessonsSubmitArgs
 		if err := unmarshalArgs(p.Arguments, &args); err != nil {
-			return callTextErr(req.ID, "错误: arguments 解析失败: "+err.Error())
+			return callUsageErr(req.ID, "lessons_submit", "arguments 解析失败: "+err.Error(), `{"shard":"general","summary":"摘要","root_cause":"根因","fix":"修法","tags":["wontfix"]}`)
 		}
 		return callText(req.ID, s.handleLessonsSubmit(args))
+	case "list_tags":
+		var args struct {
+			Kind string `json:"kind"`
+		}
+		if err := unmarshalArgs(p.Arguments, &args); err != nil {
+			return callUsageErr(req.ID, "list_tags", "arguments 解析失败: "+err.Error(), `{"kind":"disposition"}`)
+		}
+		tags, err := s.store.ListTags()
+		if err != nil {
+			return callUsageErr(req.ID, "list_tags", err.Error(), `{"kind":"disposition"}`)
+		}
+		list := make([]map[string]string, 0, len(tags))
+		for _, t := range tags {
+			// kind 非空时过滤；未知 kind 返回空集而非报错，便于调用方容错。
+			if args.Kind != "" && t.Kind != args.Kind {
+				continue
+			}
+			list = append(list, map[string]string{"slug": t.Slug, "name": t.Name, "kind": t.Kind})
+		}
+		b, err := json.Marshal(map[string]any{"ok": true, "count": len(list), "tags": list})
+		if err != nil {
+			return callUsageErr(req.ID, "list_tags", "序列化失败: "+err.Error(), `{"kind":"disposition"}`)
+		}
+		return callText(req.ID, string(b))
 	case "grep":
 		var args grepArgs
 		if err := unmarshalArgs(p.Arguments, &args); err != nil {
-			return callTextErr(req.ID, "错误: arguments 解析失败: "+err.Error())
+			return callUsageErr(req.ID, "grep", "arguments 解析失败: "+err.Error(), `{"pattern":"TODO","path":"src/"}`)
+		}
+		if strings.TrimSpace(args.Pattern) == "" {
+			return callUsageErr(req.ID, "grep", "pattern 必填（grep 入参：pattern:string, path?:string, glob?:string, mode?:content|files|count, ignore_case?:bool, max_results?:int）", `{"pattern":"TODO","path":"src/"}`)
 		}
 		text, err := s.handleGrep(args)
 		if err != nil {
@@ -830,7 +914,10 @@ func (s *Server) handleToolsCall(req rpcRequest) rpcResponse {
 	case "glob":
 		var args globArgs
 		if err := unmarshalArgs(p.Arguments, &args); err != nil {
-			return callTextErr(req.ID, "错误: arguments 解析失败: "+err.Error())
+			return callUsageErr(req.ID, "glob", "arguments 解析失败: "+err.Error(), `{"pattern":"**/*.go"}`)
+		}
+		if strings.TrimSpace(args.Pattern) == "" {
+			return callUsageErr(req.ID, "glob", "pattern 必填（glob 入参：pattern:string, path?:string, max_results?:int）", `{"pattern":"**/*.go"}`)
 		}
 		text, err := s.handleGlob(args)
 		if err != nil {
@@ -1134,4 +1221,10 @@ func callText(id json.RawMessage, text string) rpcResponse {
 
 func callTextErr(id json.RawMessage, text string) rpcResponse {
 	return okResult(id, callResult{Content: []contentBlock{{Type: "text", Text: text}}, IsError: true})
+}
+
+// callUsageErr 构造参数面错误：detail + 正确调用示例（AI 可直接照抄重试，
+// 如参数解析失败/必填缺失）。
+func callUsageErr(id json.RawMessage, tool, detail, example string) rpcResponse {
+	return callTextErr(id, fmt.Sprintf("错误: %s；正确调用示例: %s（tool: %s）", detail, example, tool))
 }

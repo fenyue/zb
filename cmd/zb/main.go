@@ -1971,7 +1971,7 @@ func cmdServe(args []string) error {
 	portFile := fs.String("port-file", "", "端口文件路径（默认 ~/.zcode/zb.port；token 写同目录 zb.token）")
 	schedule := fs.String("schedule", "08:30", "每日 analyze 兜底触发时刻 HH:MM（本地时区；空串=禁用；亦支持 HH:MM:SS 秒粒度）")
 	// MCP 工具白名单（2026-11-20）：给只需部分能力的客户端收敛常驻工具面
-	// 与权限面；不传/空/all=全量 12 工具（ZCode install 注册的 `serve --data`
+	// 与权限面；不传/空/all=全量 13 工具（ZCode install 注册的 `serve --data`
 	// 零改动）。ZB_MCP_TOOLS 环境变量兜底（flag 优先，供只能配 env 的客户端）。
 	toolsSpec := fs.String("tools", "", "MCP 工具白名单（逗号分隔；空/all=全量；未知工具名启动报错并列合法名）")
 	if err := fs.Parse(args); err != nil {

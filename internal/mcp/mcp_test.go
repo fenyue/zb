@@ -121,17 +121,20 @@ func TestHandshakeAndToolsCall(t *testing.T) {
 		t.Errorf("capabilities.tools 缺失: %v", ires["capabilities"])
 	}
 
-	// tools/list：十二工具（2026-11-18 +env_query；2026-11-28 +grep/glob；
-	// 2026-12-01 +wait/log/batch）+ schema 契约。
+	// tools/list：十三工具（2026-11-18 +env_query；2026-11-28 +grep/glob；
+	// 2026-12-01 +wait/log/batch；2026-12-03 +list_tags）+ schema 契约。
 	list := result(t, decode(t, lines[1]))
 	tools, _ := list["tools"].([]any)
-	if len(tools) != 12 {
-		t.Fatalf("tools/list 应为 12 工具，实得 %d", len(tools))
+	if len(tools) != 13 {
+		t.Fatalf("tools/list 应为 13 工具，实得 %d", len(tools))
 	}
 	byName := map[string]map[string]any{}
 	for _, tl := range tools {
 		td, _ := tl.(map[string]any)
 		byName[td["name"].(string)] = td
+	}
+	if _, ok := byName["list_tags"]; !ok {
+		t.Errorf("tools/list 缺 list_tags: %v", byName)
 	}
 	lq := byName["lessons_query"]
 	if lq == nil || !strings.Contains(lq["description"].(string), "处置=不处理") {
@@ -366,6 +369,121 @@ func TestPanicRecoveredKeepsServe(t *testing.T) {
 	}
 	if !strings.Contains(logs, "goroutine") {
 		t.Errorf("panic 日志应含 stack 摘要（runtime stack 固有 goroutine 头）:\n%.256s", logs)
+	}
+}
+
+// TestInitializeInstructions：initialize 回协议字段 instructions（动态段含
+// 运行时词表与计数）；空库计数为 0，ListTags 失败路径代码内 fail-open。
+func TestInitializeInstructions(t *testing.T) {
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	lines, _ := runFeed(t, s,
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}`+"\n")
+	if len(lines) != 1 {
+		t.Fatalf("响应行数=%d", len(lines))
+	}
+	ires := result(t, decode(t, lines[0]))
+	ins, _ := ires["instructions"].(string)
+	for _, want := range []string{
+		"使用规则", "wontfix", "list_tags",
+		"lessons 0 条 / knowledge 0 条 / env 0 条",
+	} {
+		if !strings.Contains(ins, want) {
+			t.Errorf("instructions 缺 %q:\n%s", want, ins)
+		}
+	}
+}
+
+// TestListTagsTool：全量=内置词表数；kind=disposition 只回 wontfix；
+// 未知 kind 返回空集且 ok=true（不报错）。
+func TestListTagsTool(t *testing.T) {
+	s := seedStore(t)
+	all, err := s.ListTags()
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_tags","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_tags","arguments":{"kind":"disposition"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_tags","arguments":{"kind":"nope"}}}`,
+	}, "\n") + "\n"
+	lines, _ := runFeed(t, s, input)
+	if len(lines) != 3 {
+		t.Fatalf("响应行数=%d: %v", len(lines), lines)
+	}
+	type tagItem struct {
+		Slug string `json:"slug"`
+		Name string `json:"name"`
+		Kind string `json:"kind"`
+	}
+	type listOut struct {
+		OK    bool      `json:"ok"`
+		Count int       `json:"count"`
+		Tags  []tagItem `json:"tags"`
+	}
+	decodeOut := func(i int) listOut {
+		t.Helper()
+		text, isErr := toolText(t, decode(t, lines[i]))
+		if isErr {
+			t.Fatalf("list_tags 不应 isError: %s", text)
+		}
+		var out listOut
+		if err := json.Unmarshal([]byte(text), &out); err != nil {
+			t.Fatalf("list_tags 输出非法 JSON %q: %v", text, err)
+		}
+		return out
+	}
+	if out := decodeOut(0); !out.OK || out.Count != len(all) || len(out.Tags) != len(all) {
+		t.Errorf("全量应 count=%d: %+v", len(all), out)
+	}
+	if out := decodeOut(1); !out.OK || out.Count != 1 || len(out.Tags) != 1 ||
+		out.Tags[0].Slug != "wontfix" || out.Tags[0].Kind != "disposition" {
+		t.Errorf("disposition 应只回 wontfix: %+v", out)
+	}
+	if out := decodeOut(2); !out.OK || out.Count != 0 || len(out.Tags) != 0 {
+		t.Errorf("未知 kind 应空集 ok=true: %+v", out)
+	}
+}
+
+// TestUsageErrorExamples：参数面错误（必填缺失/畸形 arguments）必须带
+// 「正确调用示例」与 tool 名，AI 可照抄重试。
+func TestUsageErrorExamples(t *testing.T) {
+	s := seedStore(t)
+	cases := []struct{ tool, args string }{
+		{"lessons_query", `{}`},
+		{"knowledge_query", `{"query":123}`},
+		{"run_script", `{"lang":"python","code":123}`},
+		{"lessons_submit", `{"shard":"general","summary":123}`},
+	}
+	reqs := make([]string, 0, len(cases))
+	for i, c := range cases {
+		reqs = append(reqs, fmt.Sprintf(
+			`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":%q,"arguments":%s}}`,
+			i+1, c.tool, c.args))
+	}
+	lines, _ := runFeed(t, s, strings.Join(reqs, "\n")+"\n")
+	if len(lines) != len(cases) {
+		t.Fatalf("响应行数=%d 期望 %d: %v", len(lines), len(cases), lines)
+	}
+	// 执行类工具走池，响应顺序不保证与请求一致，按 id 归档。
+	byID := map[float64]map[string]any{}
+	for _, l := range lines {
+		m := decode(t, l)
+		id, _ := m["id"].(float64)
+		byID[id] = m
+	}
+	for i, c := range cases {
+		m := byID[float64(i+1)]
+		if m == nil {
+			t.Fatalf("%s 无响应", c.tool)
+		}
+		text, isErr := toolText(t, m)
+		if !isErr || !strings.Contains(text, "正确调用示例") || !strings.Contains(text, "tool: "+c.tool) {
+			t.Errorf("%s 参数错误缺行动化示例: isErr=%v text=%s", c.tool, isErr, text)
+		}
 	}
 }
 

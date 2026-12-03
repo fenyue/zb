@@ -113,7 +113,7 @@ func TestSubmitLessonTagFilter(t *testing.T) {
 			summary:     "混有未知标签摘要",
 			wantTags:    []string{"windows"},
 			wantDropped: []string{"go", "zcode"},
-			wantWarning: "已忽略词表外标签: go, zcode（zb tags 查词表），无需重提",
+			wantWarning: "已忽略词表外标签: go, zcode",
 			wantSummary: "仅 Windows: 混有未知标签摘要",
 		},
 		{
@@ -122,7 +122,7 @@ func TestSubmitLessonTagFilter(t *testing.T) {
 			summary:     "混有空白摘要",
 			wantTags:    []string{"cpp", "golang"},
 			wantDropped: []string{"nosuch"},
-			wantWarning: "已忽略词表外标签: nosuch（zb tags 查词表），无需重提",
+			wantWarning: "已忽略词表外标签: nosuch",
 			wantSummary: "混有空白摘要",
 		},
 		{
@@ -131,7 +131,7 @@ func TestSubmitLessonTagFilter(t *testing.T) {
 			summary:     "全部未知摘要",
 			wantTags:    nil,
 			wantDropped: []string{"go", "zcode"},
-			wantWarning: "已忽略词表外标签: go, zcode（zb tags 查词表），无需重提",
+			wantWarning: "已忽略词表外标签: go, zcode",
 			wantSummary: "全部未知摘要",
 		},
 		{
@@ -140,7 +140,7 @@ func TestSubmitLessonTagFilter(t *testing.T) {
 			summary:     "大小写不符摘要",
 			wantTags:    nil,
 			wantDropped: []string{"Windows", "GO"},
-			wantWarning: "已忽略词表外标签: Windows, GO（zb tags 查词表），无需重提",
+			wantWarning: "已忽略词表外标签: Windows, GO",
 			wantSummary: "大小写不符摘要",
 		},
 		{
@@ -187,8 +187,14 @@ func TestSubmitLessonTagFilter(t *testing.T) {
 			if !eq(res.DroppedTags, tc.wantDropped) {
 				t.Errorf("DroppedTags=%v，期望 %v", res.DroppedTags, tc.wantDropped)
 			}
-			if res.Warning != tc.wantWarning {
-				t.Errorf("Warning=%q，期望 %q", res.Warning, tc.wantWarning)
+			if tc.wantWarning == "" {
+				if res.Warning != "" {
+					t.Errorf("Warning=%q，期望无警告", res.Warning)
+				}
+			} else if !strings.Contains(res.Warning, tc.wantWarning) ||
+				!strings.Contains(res.Warning, "合法词表") ||
+				!strings.Contains(res.Warning, "wontfix") {
+				t.Errorf("Warning=%q，期望含 %q 与合法词表(wontfix)", res.Warning, tc.wantWarning)
 			}
 			c, d := candidateOf(t, s, res.CandidateID)
 			if d.Summary != tc.wantSummary || d.Representative != tc.wantSummary {

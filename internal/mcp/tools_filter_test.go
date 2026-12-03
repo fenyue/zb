@@ -1,5 +1,5 @@
 // 工具白名单（--tools）与只读注解测试：list/call 双门过滤、默认全量不变、
-// ParseToolSet 边界（空/去重/未知/大小写敏感）、注解只标查询三工具+grep/glob 共五个。
+// ParseToolSet 边界（空/去重/未知/大小写敏感）、注解只标查询三工具+grep/glob/list_tags 共六个。
 package mcp
 
 import (
@@ -90,8 +90,8 @@ func TestParseToolSetErrorListsAllNames(t *testing.T) {
 		t.Fatal("期望报错")
 	}
 	names := ToolNames()
-	if len(names) != 12 {
-		t.Fatalf("合法工具名应为 12 个，实得 %d: %v", len(names), names)
+	if len(names) != 13 {
+		t.Fatalf("合法工具名应为 13 个，实得 %d: %v", len(names), names)
 	}
 	for _, n := range names {
 		if !strings.Contains(err.Error(), n) {
@@ -116,8 +116,8 @@ func TestToolsListWhitelist(t *testing.T) {
 func TestToolsListDefaultAll(t *testing.T) {
 	s := seedStore(t)
 	lines := runFeedWith(t, NewWithTools(s, "t", nil), `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n")
-	if got := len(toolsOf(t, lines[0])); got != 12 {
-		t.Fatalf("nil 白名单应全量 12 工具，实得 %d", got)
+	if got := len(toolsOf(t, lines[0])); got != 13 {
+		t.Fatalf("nil 白名单应全量 13 工具，实得 %d", got)
 	}
 }
 
@@ -141,7 +141,7 @@ func TestToolsCallDisabled(t *testing.T) {
 func TestReadOnlyAnnotations(t *testing.T) {
 	s := seedStore(t)
 	lines := runFeedWith(t, New(s, "t"), `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n")
-	readOnly := map[string]bool{"lessons_query": true, "knowledge_query": true, "env_query": true, "grep": true, "glob": true}
+	readOnly := map[string]bool{"lessons_query": true, "knowledge_query": true, "env_query": true, "grep": true, "glob": true, "list_tags": true}
 	for _, tl := range toolsOf(t, lines[0]) {
 		name := tl["name"].(string)
 		ann, has := tl["annotations"].(map[string]any)

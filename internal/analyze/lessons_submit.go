@@ -127,7 +127,20 @@ func SubmitLesson(st *store.Store, in LessonSubmitInput, now time.Time) (LessonS
 			return LessonSubmitResult{}, err
 		}
 		if len(dropped) > 0 {
-			warning = fmt.Sprintf("已忽略词表外标签: %s（zb tags 查词表），无需重提", strings.Join(dropped, ", "))
+			// 词表运行时生成（内部仓/开源仓词表不同，禁写死）；ListTags 失败
+			// 回退旧文案，绝不因此让提交失败。
+			validSlugs := []string{}
+			if all, lerr := st.ListTags(); lerr == nil {
+				for _, t := range all {
+					validSlugs = append(validSlugs, t.Slug)
+				}
+			}
+			if len(validSlugs) > 0 {
+				warning = fmt.Sprintf("已忽略词表外标签: %s；合法词表: %s（无需重提，下次直接用这些 slug）",
+					strings.Join(dropped, ", "), strings.Join(validSlugs, ","))
+			} else {
+				warning = fmt.Sprintf("已忽略词表外标签: %s（zb tags 查词表），无需重提", strings.Join(dropped, ", "))
+			}
 		}
 	} else {
 		if err := st.ValidateTags(strings.Join(rawTags, ",")); err != nil {

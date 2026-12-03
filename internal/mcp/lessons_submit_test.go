@@ -155,9 +155,11 @@ func TestLessonsSubmitTagFilterJSON(t *testing.T) {
 	if len(dropped) != 2 || dropped[0] != "go" || dropped[1] != "zcode" {
 		t.Fatalf("dropped_tags 不符: %v", out["dropped_tags"])
 	}
-	wantWarn := "已忽略词表外标签: go, zcode（zb tags 查词表），无需重提"
-	if out["warning"] != wantWarn {
-		t.Fatalf("warning=%q want %q", out["warning"], wantWarn)
+	wantWarn := "已忽略词表外标签: go, zcode"
+	warning, _ := out["warning"].(string)
+	if !strings.Contains(warning, wantWarn) || !strings.Contains(warning, "合法词表") ||
+		!strings.Contains(warning, "wontfix") {
+		t.Fatalf("warning=%q 应含 %q + 合法词表(wontfix)", warning, wantWarn)
 	}
 	c, ok, err := s.GetCandidate(int64(out["candidate_id"].(float64)))
 	if err != nil || !ok {
@@ -181,8 +183,10 @@ func TestLessonsSubmitTagFilterJSON(t *testing.T) {
 	if len(dropped) != 2 || dropped[0] != "go" || dropped[1] != "zcode" {
 		t.Fatalf("全部未知 dropped_tags 不符: %v", out["dropped_tags"])
 	}
-	if out["warning"] != wantWarn {
-		t.Fatalf("全部未知 warning=%q want %q", out["warning"], wantWarn)
+	warning, _ = out["warning"].(string)
+	if !strings.Contains(warning, wantWarn) || !strings.Contains(warning, "合法词表") ||
+		!strings.Contains(warning, "wontfix") {
+		t.Fatalf("全部未知 warning=%q 应含 %q + 合法词表(wontfix)", warning, wantWarn)
 	}
 
 	// 3) 全合法标签：输出与旧形态逐字节一致，不新增任何字段。
