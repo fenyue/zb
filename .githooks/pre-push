@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# 推前本地门禁：与 CI test-windows 等价（gofmt/vet/build/test 全量）。
+# 启用：git config core.hooksPath .githooks
+# 失败即拒推（exit 1），把 CI 红叉前移到本地。
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+
+echo "[pre-push] gofmt..."
+files=$(gofmt -l .)
+if [ -n "$files" ]; then
+  echo "[pre-push] gofmt 未通过，以下文件需格式化：" >&2
+  echo "$files" >&2
+  exit 1
+fi
+
+echo "[pre-push] go vet..."
+go vet ./...
+
+echo "[pre-push] go build..."
+go build ./...
+
+echo "[pre-push] go test（全量，不跳过任何包）..."
+go test ./...
+
+echo "[pre-push] OK"

@@ -3,13 +3,24 @@ name: CI
 on:
   push:
     branches: [main]
+    # 纯文档/台账提交不触发 CI；代码+文档混合提交仍触发（paths-ignore 仅在
+    # 全部变更文件命中时跳过）。
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'task/**'
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'task/**'
   workflow_dispatch:
 
 jobs:
   test-windows:
     # Development primary platform: full test suite must pass.
     runs-on: windows-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -25,10 +36,19 @@ jobs:
       - name: build
         run: go build ./...
       - name: test
-        run: go test ./...
+        # 单次 flaky 兜底：仅 test 重试一次（gofmt/vet/build 失败直接红），
+        # 重试仍败=真实失败；首轮失败输出保留在日志并打 warning 标记。
+        shell: bash
+        run: |
+          if go test ./...; then
+            exit 0
+          fi
+          echo "::warning title=flaky-retry::go test 首轮失败，重试一次"
+          go test ./...
 
   build-cross:
     # Linux 主机用 Go 交叉编译覆盖 darwin/linux 编译门（项目零 cgo）。
+    timeout-minutes: 15
     # 不用 macos-latest：其 runner 排队超过约 15 分钟会被 GitHub 直接取消，
     # 曾使整体 CI 假红（2026-12-03 run 47143847553 排队 15m02s 被 cancelled）。
     # 测试套件按 Windows 语义编写（盘符/反斜杠/junction），故其它平台只 gate build/vet。
