@@ -494,22 +494,40 @@ func TestUsageErrorExamples(t *testing.T) {
 		{"run_script", `{"lang":"python","code":123}`},
 		{"lessons_submit", `{"shard":"general","summary":123}`},
 	}
-	reqs := make([]string, 0, len(cases))
+	pw, out, errCh := pipeServe(t, s)
 	for i, c := range cases {
-		reqs = append(reqs, fmt.Sprintf(
-			`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":%q,"arguments":%s}}`,
-			i+1, c.tool, c.args))
+		if _, err := io.WriteString(pw, reqLine(i+1, c.tool, c.args)); err != nil {
+			t.Fatalf("写请求 %s: %v", c.tool, err)
+		}
 	}
-	lines, _ := runFeed(t, s, strings.Join(reqs, "\n")+"\n")
-	if len(lines) != len(cases) {
-		t.Fatalf("响应行数=%d 期望 %d: %v", len(lines), len(cases), lines)
-	}
-	// 执行类工具走池，响应顺序不保证与请求一致，按 id 归档。
+	// 先收齐全部响应再关 stdin：一次喂完立即 EOF 时，排队中的执行类请求会
+	// 在 closing 置位后回 dropped 帧（生产客户端不会请求未回就关管道），
+	// CI 慢机池排队变长必现（2026-12-04 run 47285586930）。
 	byID := map[float64]map[string]any{}
-	for _, l := range lines {
-		m := decode(t, l)
-		id, _ := m["id"].(float64)
-		byID[id] = m
+	for len(byID) < len(cases) {
+		select {
+		case line := <-out.ch:
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			m := decode(t, line)
+			if id, ok := m["id"].(float64); ok {
+				byID[id] = m
+			}
+		case err := <-errCh:
+			t.Fatalf("Serve 提前退出: %v（已收 %d/%d）", err, len(byID), len(cases))
+		case <-time.After(10 * time.Second):
+			t.Fatalf("等待响应超时（已收 %d/%d）", len(byID), len(cases))
+		}
+	}
+	_ = pw.Close()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("Serve: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("关 stdin 后 Serve 未退出（EOF 收尾卡死）")
 	}
 	for i, c := range cases {
 		m := byID[float64(i+1)]
