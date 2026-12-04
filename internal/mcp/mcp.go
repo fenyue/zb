@@ -14,7 +14,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"zb/internal/parser"
 	"zb/internal/query"
@@ -966,15 +965,11 @@ func filterShard(entries []store.Entry, profile string) []store.Entry {
 	return kept
 }
 
-// searchTop 宽命中（过滤后 >limit）的相关性截断检索：≥3 rune 走 FTS5 rank
-// （bm25），<3 rune 的 LIKE 无 bm25 维持 id 序取前 limit。分流判定必须与
-// query.Search 一致（同词同路径，同构性由窄路径复用 query.Search 保证），
-// 故在此固化该契约——不入 query 包（本改动禁改面，mcp 层最小侵入）。
+// searchTop 宽命中（过滤后 >limit）的相关性截断检索，统一委托
+// query.SearchTop：单/多 token 的分流、种子与 AND 过滤口径只在 query 包
+// 一处维护（历史 mcp 层重复分流的同构契约已收敛，避免两处语义漂移）。
 func (s *Server) searchTop(kind, q string, limit int) ([]store.Entry, error) {
-	if utf8.RuneCountInString(q) >= 3 {
-		return s.store.SearchMatchTop(kind, store.FTSPhrase(q), limit)
-	}
-	return s.store.SearchLikeTop(kind, "%"+store.EscapeLike(q)+"%", limit)
+	return query.SearchTop(s.store, kind, q, limit)
 }
 
 // lessonsText 生成 lessons_query 文本：条目行形如 "#ce1e 08-23 | 摘要 | 根因 | 正确模式"
@@ -1038,7 +1033,7 @@ func (s *Server) lessonsText(q, profile string, limit int) (string, error) {
 		if profile != "" {
 			suffix = fmt.Sprintf("（profile=%s 过滤后 0 条）", profile)
 		}
-		fmt.Fprintf(&b, "无命中（lessons, q=%q）%s。\n建议：换关键词重试（错误码/库名/中文短语）或试英文术语。", q, suffix)
+		fmt.Fprintf(&b, "无命中（lessons, q=%q）%s。\n建议：换关键词重试（错误码/库名/中文短语）或试英文术语；多词按 AND 命中，可减少词或换关键词。", q, suffix)
 		return b.String(), nil
 	}
 	if profile != "" {
@@ -1107,7 +1102,7 @@ func (s *Server) knowledgeText(q string, full bool, limit int) (string, error) {
 	}
 	var b strings.Builder
 	if len(entries) == 0 {
-		fmt.Fprintf(&b, "无命中（knowledge, q=%q）。\n建议：换关键词重试（方案名/工具名/中文短语）或试英文术语。", q)
+		fmt.Fprintf(&b, "无命中（knowledge, q=%q）。\n建议：换关键词重试（方案名/工具名/中文短语）或试英文术语；多词按 AND 命中，可减少词或换关键词。", q)
 		return b.String(), nil
 	}
 	fmt.Fprintf(&b, "共 %d 条命中（knowledge, q=%q）\n", total, q)
@@ -1162,7 +1157,7 @@ func (s *Server) envText(q string, limit int) (string, error) {
 	}
 	var b strings.Builder
 	if len(entries) == 0 {
-		fmt.Fprintf(&b, "无命中（env, q=%q）。\n建议：换关键词重试（主机名/平台/工具名/中文短语）。", q)
+		fmt.Fprintf(&b, "无命中（env, q=%q）。\n建议：换关键词重试（主机名/平台/工具名/中文短语）；多词按 AND 命中，可减少词或换关键词。", q)
 		return b.String(), nil
 	}
 	fmt.Fprintf(&b, "共 %d 条命中（env, q=%q）\n", total, q)

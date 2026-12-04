@@ -239,6 +239,42 @@ func TestNoHitSuggestion(t *testing.T) {
 	}
 }
 
+// TestLessonsQueryMultiTokenAndHandle：多词 AND（不要求连续）与 #handle
+// 精确寻址在 MCP 面可用；lesson 句柄查 knowledge 必须 kind 隔离为无命中。
+func TestLessonsQueryMultiTokenAndHandle(t *testing.T) {
+	s := seedStore(t)
+	m, err := s.HandleMap()
+	if err != nil {
+		t.Fatal(err)
+	}
+	es, err := s.ListShard("experiment")
+	if err != nil || len(es) != 1 {
+		t.Fatalf("experiment 应 1 条: n=%d err=%v", len(es), err)
+	}
+	h := m[es[0].EntryID]
+	call := func(name, args string) (string, bool) {
+		lines, _ := runFeed(t, s, reqLine(1, name, args))
+		return toolText(t, decode(t, lines[0]))
+	}
+	text, isErr := call("lessons_query", `{"query":"示例 一"}`)
+	if isErr || !strings.Contains(text, "共 1 条命中") ||
+		!strings.Contains(text, "08-24 | 示例条目一") {
+		t.Errorf("多词 AND 应命中 lesson #1: isErr=%v\n%s", isErr, text)
+	}
+	text, isErr = call("lessons_query", `{"query":"#`+h+`"}`)
+	if isErr || !strings.Contains(text, "#"+h) || !strings.Contains(text, "08-24") {
+		t.Errorf("#handle 应命中 lesson #1: isErr=%v\n%s", isErr, text)
+	}
+	text, isErr = call("knowledge_query", `{"query":"#`+h+`"}`)
+	if isErr || !strings.Contains(text, "无命中") {
+		t.Errorf("lesson 句柄查 knowledge 应 kind 隔离为无命中: isErr=%v\n%s", isErr, text)
+	}
+	text, isErr = call("lessons_query", `{"query":"示例 不存在词"}`)
+	if isErr || !strings.Contains(text, "无命中") || !strings.Contains(text, "AND") {
+		t.Errorf("多词含不存在词应无命中且提示 AND 语义: isErr=%v\n%s", isErr, text)
+	}
+}
+
 func TestProfileFilter(t *testing.T) {
 	s := seedStore(t)
 	// "示例" 命中 lesson#1（shard=experiment）：profile=experiment 保留，profile=cpp 过滤为空。

@@ -1,6 +1,7 @@
 package query
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -125,5 +126,113 @@ func TestQueryOutputContainsHandle(t *testing.T) {
 	}
 	if got, err := s.ResolveHandle(m[e.EntryID]); err != nil || got.EntryID != e.EntryID {
 		t.Fatalf("handle 应解析回同条: %+v %v", got, err)
+	}
+}
+
+// TestQueryMultiTokenAND：多词按 AND 命中（不要求词在原文中连续）；
+// 含不存在词时 0 命中；全短词多词走 LIKE 种子 + Go 侧过滤。
+func TestQueryMultiTokenAND(t *testing.T) {
+	s := seedQueryStore(t)
+	out := runQuery(t, s, store.KindLesson, "条目 示例", false) // 全短词 → LIKE 种子 + AND 过滤
+	if !strings.Contains(out, "共 1 条命中") || !strings.Contains(out, "ref=1") {
+		t.Errorf("全短词多词应 AND 命中 ref=1:\n%s", out)
+	}
+	out = runQuery(t, s, store.KindLesson, "示例条 一", false) // FTS 种子 + 短词过滤
+	if !strings.Contains(out, "共 1 条命中") || !strings.Contains(out, "ref=1") {
+		t.Errorf("FTS 种子 + 短词过滤应命中 ref=1:\n%s", out)
+	}
+	out = runQuery(t, s, store.KindLesson, "示例 不存在词", false)
+	if !strings.Contains(out, "共 0 条命中") {
+		t.Errorf("含不存在词应 0 命中:\n%s", out)
+	}
+}
+
+// seedHandleStore 用固定 entry_id 覆盖显式/纯 hex 句柄与 kind 隔离
+// （随机 entry_id 的 canonical handle 不可预知，断言不便）。
+func seedHandleStore(t *testing.T) *store.Store {
+	t.Helper()
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	seed := []store.Payload{
+		{Kind: store.KindLesson, Shard: "general", Ref: "1", EntryID: "zb_h_1_ce1e",
+			Title: "句柄命中条目", Body: "1 | 09-10 | 句柄命中条目 | 根因 | 模式"},
+		{Kind: store.KindKnowledge, Shard: "kb", Ref: "kb-1", EntryID: "zb_h_2_ab12",
+			Title: "知识条目", Body: "# 知识条目\n"},
+	}
+	for i, p := range seed {
+		op, _, err := s.PutEntry(p)
+		if err != nil || op != store.OpAdd {
+			t.Fatalf("灌入 %d: op=%s err=%v", i, op, err)
+		}
+	}
+	return s
+}
+
+// TestQueryHandleToken：显式 #handle 与无 # 纯 hex 均精确命中；handle 按
+// kind 隔离（lesson 句柄查 knowledge 必须 0 条）。
+func TestQueryHandleToken(t *testing.T) {
+	s := seedHandleStore(t)
+	out := runQuery(t, s, store.KindLesson, "#ce1e", false)
+	if !strings.Contains(out, "共 1 条命中") || !strings.Contains(out, "entry_id=zb_h_1_ce1e") {
+		t.Errorf("显式 #handle 应精确命中 lesson:\n%s", out)
+	}
+	out = runQuery(t, s, store.KindLesson, "ce1e", false) // 无 # 纯 hex 同口径
+	if !strings.Contains(out, "共 1 条命中") || !strings.Contains(out, "entry_id=zb_h_1_ce1e") {
+		t.Errorf("纯 hex handle 应命中:\n%s", out)
+	}
+	out = runQuery(t, s, store.KindKnowledge, "#ce1e", false)
+	if !strings.Contains(out, "共 0 条命中") {
+		t.Errorf("lesson 句柄查 knowledge 应 kind 隔离为 0:\n%s", out)
+	}
+	out = runQuery(t, s, store.KindKnowledge, "#ab12", false)
+	if !strings.Contains(out, "共 1 条命中") || !strings.Contains(out, "entry_id=zb_h_2_ab12") {
+		t.Errorf("knowledge 自身句柄应命中:\n%s", out)
+	}
+}
+
+// TestQueryExplicitHandleNotFound：显式 #handle 无匹配必须 fail-closed 报
+// 可读错误（不回退普通分词搜索）。
+func TestQueryExplicitHandleNotFound(t *testing.T) {
+	s := seedHandleStore(t)
+	var b strings.Builder
+	err := Run(s, store.KindLesson, "#"+strings.Repeat("f", 40), false, 0, &b)
+	if err == nil || !strings.Contains(err.Error(), "无匹配") {
+		t.Fatalf("显式 #handle 无匹配应报错: err=%v out=%q", err, b.String())
+	}
+}
+
+// TestSearchTopMultiTokenTruncates：多词 SearchTop 用宽窗口种子取候选 →
+// AND 过滤 → 截 limit；精确命中总数由 Search 给出。
+func TestSearchTopMultiTokenTruncates(t *testing.T) {
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	for i := 1; i <= 5; i++ {
+		id := fmt.Sprintf("zb_top_%d_%04x", i, i)
+		op, _, err := s.PutEntry(store.Payload{
+			Kind: store.KindLesson, Shard: "general", Ref: fmt.Sprintf("%d", i), EntryID: id,
+			Title: "多词种子 截断样本", Body: fmt.Sprintf("%d | 09-10 | 多词种子 截断样本 | r | f", i),
+		})
+		if err != nil || op != store.OpAdd {
+			t.Fatalf("灌入 %d: op=%s err=%v", i, op, err)
+		}
+	}
+	all, err := Search(s, store.KindLesson, "多词种子 截断样本")
+	if err != nil || len(all) != 5 {
+		t.Fatalf("Search 应 5 条: n=%d err=%v", len(all), err)
+	}
+	top, err := SearchTop(s, store.KindLesson, "多词种子 截断样本", 2)
+	if err != nil || len(top) != 2 {
+		t.Fatalf("SearchTop limit=2 应 2 条: n=%d err=%v", len(top), err)
+	}
+	for _, e := range top {
+		if e.Kind != store.KindLesson {
+			t.Fatalf("SearchTop 混入非 lesson: %+v", e)
+		}
 	}
 }

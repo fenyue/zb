@@ -61,7 +61,7 @@ func TestHandleMapResolveRoundtrip(t *testing.T) {
 	seen := map[string]bool{}
 	for _, id := range ids {
 		h := m[id]
-		if len(h) < minHandleLen || strings.Contains(h, "_") || h != strings.ToLower(h) {
+		if len(h) < MinHandleLen || strings.Contains(h, "_") || h != strings.ToLower(h) {
 			t.Fatalf("handle 形态不符（≥4/小写/无下划线）: id=%s h=%q", id, h)
 		}
 		if seen[h] {

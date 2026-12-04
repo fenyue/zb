@@ -24,8 +24,8 @@ import (
 	"unicode/utf8"
 )
 
-// minHandleLen 是 handle 最小长度（字符）。
-const minHandleLen = 4
+// MinHandleLen 是 handle 最小长度（字符）。
+const MinHandleLen = 4
 
 // normalizeHandle 统一 handle/entry_id 的比较形态：trim、去前导 '#'、去 '_'、小写。
 // 例："#CE1E" → "ce1e"；"zb_host_1789063371767_ce1e" → "zbhost1789063371767ce1e"。
@@ -58,7 +58,7 @@ func (s *Store) HandleMap() (map[string]string, error) {
 	return shortestHandles(ids), nil
 }
 
-// shortestHandles 计算每条的 canonical handle：最短后缀 s（≥minHandleLen）使 s
+// shortestHandles 计算每条的 canonical handle：最短后缀 s（≥MinHandleLen）使 s
 // 不是任何其它条目的后缀。全库几百条量级，O(条目数×ID长度) 的表构建足够。
 // 归一化后仍无法与其它 ID 区分（理论边界：不同 entry_id 去 '_' 后同形）时
 // 退回完整原 ID——ResolveHandle 对其会 fail-closed 列出候选，不静默选一条。
@@ -69,7 +69,7 @@ func shortestHandles(ids []string) map[string]string {
 	for i, id := range ids {
 		n := normalizeHandle(id)
 		norm[i] = n
-		for l := minHandleLen; l <= len(n); l++ {
+		for l := MinHandleLen; l <= len(n); l++ {
 			suffixCount[n[len(n)-l:]]++
 		}
 	}
@@ -77,7 +77,7 @@ func shortestHandles(ids []string) map[string]string {
 	for i, id := range ids {
 		n := norm[i]
 		h := ""
-		for l := minHandleLen; l <= len(n); l++ {
+		for l := MinHandleLen; l <= len(n); l++ {
 			if suffixCount[n[len(n)-l:]] == 1 {
 				h = n[len(n)-l:]
 				break
@@ -99,9 +99,9 @@ func (s *Store) ResolveHandle(h string) (Entry, error) {
 	if norm == "" {
 		return Entry{}, fmt.Errorf("handle 不能为空（给 entry_id 的最短唯一后缀，如 ce1e）")
 	}
-	if utf8.RuneCountInString(norm) < minHandleLen {
+	if utf8.RuneCountInString(norm) < MinHandleLen {
 		return Entry{}, fmt.Errorf("handle 至少 %d 字符（得 %q，归一化后 %d 个字符）",
-			minHandleLen, h, utf8.RuneCountInString(norm))
+			MinHandleLen, h, utf8.RuneCountInString(norm))
 	}
 
 	rows, err := s.index.Query(`SELECT ` + entryCols + ` FROM entry ORDER BY id`)
