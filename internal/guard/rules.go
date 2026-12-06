@@ -1727,7 +1727,7 @@ func reasonSed(h *ruleHit) string {
 }
 
 func reasonSleep(h *ruleHit) string {
-	return "【zb 围栏】拒绝执行：sleep N 轮询空转（近 7 天实测 84 次共 4.8 小时，中位一次白等 4 分钟）。\n建议：等后台任务用 TaskOutput(block=true) 单次阻塞等待；跑脚本/命令用 mcp__zb__run_script（自带超时阻塞取回）；确需轮询改单进程内循环+进度输出。"
+	return "【zb 围栏】拒绝执行：sleep N 轮询空转（近 7 天实测 84 次共 4.8 小时，中位一次白等 4 分钟）。\n建议：等日志标记/端口/进程/文件条件优先 mcp__zb__wait（timeout_ms 按预计总时长一次给足，单次条件等待）；等后台任务用 TaskOutput(block=true) 单次阻塞等待；跑脚本/命令用 mcp__zb__run_script（自带超时阻塞取回）；确需轮询改单进程内循环+进度输出。"
 }
 
 func reasonRedirectSrc(h *ruleHit) string {

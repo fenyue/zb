@@ -31,8 +31,26 @@ const gitDiffTimeout = 500 * time.Millisecond
 func dispatchCheckShell(prompt, subagentType, cwd, projectRoot string) (reason string, denied bool) {
 	refs := guard.ExtractDispatchRefs(prompt)
 	exists := make(map[string]bool, len(refs))
+	type missRef struct{ text, path string }
+	var missing []missRef
 	for _, r := range refs {
-		exists[r.Text] = dispatchRefExists(r.Path, cwd, projectRoot)
+		ok := dispatchRefExists(r.Path, cwd, projectRoot)
+		exists[r.Text] = ok
+		if !ok {
+			missing = append(missing, missRef{r.Text, r.Path})
+		}
+	}
+	if len(missing) > 0 {
+		// stat 全败回退：git 文件清单按 basename 检索（12-06 审计：被拒锚点
+		// 95% 文件实际在项目子目录/同名多处——存在性校验只管「在不在」，
+		// 位置真伪由 reviewer 兜底，任务书口径）。git 不可用/超时返回空集
+		// → 维持原判 fail-closed，不因回退引入新放行。
+		names := gitTrackedBasenames(cwd)
+		for _, m := range missing {
+			if _, hit := names[filepath.Base(m.path)]; hit {
+				exists[m.text] = true
+			}
+		}
 	}
 	bad := guard.CheckDispatch(guard.DispatchInput{
 		Prompt:       prompt,
@@ -64,6 +82,32 @@ func dispatchRefExists(refPath, cwd, projectRoot string) bool {
 		}
 	}
 	return false
+}
+
+// gitTrackedBasenames 一次 git ls-files（含未跟踪非忽略文件）取全项目
+// 文件名集合；非 git 目录/起进程失败/超 500ms（沿用 gitDiffTimeout 预算
+// ——hook 同步路径，宁可维持原判不可拖慢派发）返回 nil。
+func gitTrackedBasenames(dir string) map[string]struct{} {
+	if strings.TrimSpace(dir) == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), gitDiffTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "ls-files", "--cached", "--others", "--exclude-standard")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	names := make(map[string]struct{})
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		names[filepath.Base(line)] = struct{}{}
+	}
+	return names
 }
 
 // planCheckTemplatePath 项目计划模板路径（骨架回传来源；读不到给要点指引）。

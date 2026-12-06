@@ -157,13 +157,15 @@ func TestIsPlanFilePath(t *testing.T) {
 	}{
 		{"F:/code/proj/task/2026-11-03-x.md", "F:/code/proj", true},
 		{`F:\code\proj\task\2026-11-03-x.md`, `F:\code\proj`, true},
-		{"F:/code/proj/task/sub.md", "F:/code/proj", true},          // task 下任意 .md 均算
-		{"F:/code/proj/task/x.MD", "F:/code/proj", false},           // 后缀大小写敏感（.md 小写契约）
-		{"F:/code/proj/internal/guard/x.md", "F:/code/proj", false}, // 非 task/
-		{"F:/code/proj/taskx.md", "F:/code/proj", false},            // task/ 需目录边界
-		{"F:/other/task/x.md", "F:/code/proj", false},               // 根前缀不匹配
-		{"task/x.md", "", false},                                    // 空根 fail-open
-		{"F:/code/proj/task/_TEMPLATE.md", "F:/code/proj", true},    // 模板路径形态上属 task/*.md（壳侧已存在文件放行兜底）
+		{"F:/code/proj/task/sub.md", "F:/code/proj", true},                // task/ 直接子文件
+		{"F:/code/proj/task/ledger/BUG-001.md", "F:/code/proj", false},    // 子目录文档不算计划（12-06 A8）
+		{"F:/code/proj/task/design/acceptance.md", "F:/code/proj", false}, // architect 三件套落子目录不拦
+		{"F:/code/proj/task/x.MD", "F:/code/proj", false},                 // 后缀大小写敏感（.md 小写契约）
+		{"F:/code/proj/internal/guard/x.md", "F:/code/proj", false},       // 非 task/
+		{"F:/code/proj/taskx.md", "F:/code/proj", false},                  // task/ 需目录边界
+		{"F:/other/task/x.md", "F:/code/proj", false},                     // 根前缀不匹配
+		{"task/x.md", "", false},                                          // 空根 fail-open
+		{"F:/code/proj/task/_TEMPLATE.md", "F:/code/proj", true},          // 模板路径形态上属 task/*.md（壳侧已存在文件放行兜底）
 	}
 	for _, c := range cases {
 		if got := IsPlanFilePath(c.fp, c.root); got != c.want {

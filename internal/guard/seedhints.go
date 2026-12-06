@@ -38,7 +38,7 @@ func SeedHints() []Hint {
 		{"H-002", "Access is denied",
 			"Windows 并发占用（rename/删除被句柄挡）：先确认目标无进程占用再重试，禁循环重试。zb query --kind lesson --q \"Access is denied\" 查看正确模式。", nil, "", "Bash|Write|Edit|ApplyPatch"},
 		{"H-003", `UnicodeDecodeError|gbk`,
-			"Windows Python 默认 GBK：环境加 PYTHONUTF8=1 重跑一次。zb query --kind lesson --q \"PYTHONUTF8\" 查看正确模式。", nil, "", "Bash|Write|Edit|ApplyPatch"},
+			"Windows Python 默认 GBK：命令行加 -X utf8（python -I 隔离模式隐含 -E 会忽略 PYTHONUTF8 环境变量，环境变量方式对 -I 无效）。zb query --kind lesson --q \"PYTHONUTF8\" 查看正确模式。", nil, "", "Bash|Write|Edit|ApplyPatch"},
 		// H-004 签名修正（2026-11-26）：ZCode 真实失败文本两种形态——"File has
 		// not been read yet. Read it first before writing to it." 与 "File has
 		// been modified since read, either by the user or by a linter. ..."。

@@ -631,3 +631,74 @@ func TestGuardRunDiffCheckAddCommitCompound(t *testing.T) {
 		})
 	}
 }
+
+// TestGuardRunDispatchRefFallback A1 修复（12-06 审计：被拒锚点 ≈95% 文件
+// 实际在项目子目录/同名多处）：stat 全败后按 git ls-files basename 回退
+// 检索；git 不可用/非 git 目录维持原判 fail-closed。端到端走 guardRun，
+// fixture 口径同 gitFixture（git 缺失 skip）。
+func TestGuardRunDispatchRefFallback(t *testing.T) {
+	prompt := func(ref string) string {
+		return "修 " + ref + " 的超时逻辑，Edit 前先 Read 目标窗口（按锚点 ±15 行窄读）。"
+	}
+	t.Run("子目录裸名锚点经git回退放行", func(t *testing.T) {
+		proj, data := guardTestEnv(t)
+		if !gitFixture(t, proj, map[string]string{"internal/x/decoder.cpp": "int x;"}) {
+			return
+		}
+		var out, errBuf bytes.Buffer
+		code := guardRun([]string{"--data", data, "--dir", proj},
+			strings.NewReader(workflowStdin(proj, prompt("decoder.cpp:794"), "coder")), &out, &errBuf, guard.AnalyzeSession)
+		if code != 0 {
+			t.Fatalf("裸名锚点文件在子目录应放行，exit=%d（stderr=%q）", code, errBuf.String())
+		}
+	})
+	t.Run("未跟踪新文件锚点放行", func(t *testing.T) {
+		proj, data := guardTestEnv(t)
+		if !gitFixture(t, proj, map[string]string{"a_seed.txt": "a"}) {
+			return
+		}
+		if err := os.WriteFile(filepath.Join(proj, "task_note_new.md"), []byte("# 计划"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var out, errBuf bytes.Buffer
+		code := guardRun([]string{"--data", data, "--dir", proj},
+			strings.NewReader(workflowStdin(proj, prompt("task_note_new.md:1"), "coder")), &out, &errBuf, guard.AnalyzeSession)
+		if code != 0 {
+			t.Fatalf("未跟踪文件应经 --others 放行，exit=%d（stderr=%q）", code, errBuf.String())
+		}
+	})
+	t.Run("真不存在仍拒", func(t *testing.T) {
+		proj, data := guardTestEnv(t)
+		if !gitFixture(t, proj, map[string]string{"real.go": "package a"}) {
+			return
+		}
+		var out, errBuf bytes.Buffer
+		code := guardRun([]string{"--data", data, "--dir", proj},
+			strings.NewReader(workflowStdin(proj, prompt("ghost_missing_file.cpp:1"), "coder")), &out, &errBuf, guard.AnalyzeSession)
+		if code != 2 || !strings.Contains(errBuf.String(), "不存在") {
+			t.Fatalf("真不存在应仍拒，exit=%d（stderr=%q）", code, errBuf.String())
+		}
+	})
+	t.Run("非git目录维持原判", func(t *testing.T) {
+		proj, data := guardTestEnv(t) // 无 .git：回退检索返回 nil，不得引入放行
+		var out, errBuf bytes.Buffer
+		code := guardRun([]string{"--data", data, "--dir", proj},
+			strings.NewReader(workflowStdin(proj, prompt("absent_no_track.cpp:1"), "coder")), &out, &errBuf, guard.AnalyzeSession)
+		if code != 2 || !strings.Contains(errBuf.String(), "不存在") {
+			t.Fatalf("非 git 目录应维持原判拒，exit=%d（stderr=%q）", code, errBuf.String())
+		}
+	})
+	t.Run("带目录分量锚点basename命中放行", func(t *testing.T) {
+		proj, data := guardTestEnv(t)
+		if !gitFixture(t, proj, map[string]string{"internal/guard/guard.go": "package guard"}) {
+			return
+		}
+		var out, errBuf bytes.Buffer
+		// 目录分量写错但 basename 在项目内 → 存在性放行（位置真伪 reviewer 兜底）
+		code := guardRun([]string{"--data", data, "--dir", proj},
+			strings.NewReader(workflowStdin(proj, prompt("wrong/dir/guard.go:87"), "coder")), &out, &errBuf, guard.AnalyzeSession)
+		if code != 0 {
+			t.Fatalf("basename 命中应放行，exit=%d（stderr=%q）", code, errBuf.String())
+		}
+	})
+}

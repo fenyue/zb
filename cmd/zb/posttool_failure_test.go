@@ -27,6 +27,42 @@ import (
 // failureEditErr Edit 锚点失效的真实错误文本（ZCode db tool_usage 实弹形态）。
 const failureEditErr = `String to replace not found in file. String: "old`
 
+// TestHintResponseTextEditLikeFallback Edit/Write 成功对象响应不兜底
+// （12-06 审计 A3：originalFile 等全文字段进 8KB 匹配窗=31.5% hint 误命中
+// 源）；其他工具对象响应兜底行为不变；失败 string 响应与 content 数组通道
+// 两态都不受影响。
+func TestHintResponseTextEditLikeFallback(t *testing.T) {
+	editOK := `{"filePath":"a.go","originalFile":"package a\n// gbk 乱码样本 not been read yet","oldString":"x","newString":"y","structuredPatch":[]}`
+	otherOK := `{"customField":"gbk not been read yet"}`
+	cases := []struct {
+		name      string
+		resp      string
+		tool      string
+		wantSub   string
+		wantEmpty bool
+	}{
+		{"Edit 成功对象不兜底", editOK, "Edit", "", true},
+		{"小写 write 同门控", editOK, "write", "", true},
+		{"Edit 失败 string 不受影响", `"has been modified since read."`, "Edit", "has been modified", false},
+		{"其他工具对象仍兜底", otherOK, "Bash", "gbk", false},
+		{"Edit 对象 content 数组通道保留", `{"content":[{"type":"text","text":"真实提示文本"}]}`, "Edit", "真实提示文本", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := hintResponseText(json.RawMessage(c.resp), c.tool)
+			if c.wantEmpty {
+				if got != "" {
+					t.Fatalf("应返回空，得 %q", got)
+				}
+				return
+			}
+			if !strings.Contains(got, c.wantSub) {
+				t.Fatalf("应含 %q，得 %q", c.wantSub, got)
+			}
+		})
+	}
+}
+
 // failurePayload 失败载荷构造（sessionID 空=不带键）。键序与 camelCase 展开
 // 细节无关紧要——分流只认 hook_event_name 与 error/error_details。
 func failurePayload(sessionID string) string {
@@ -110,8 +146,8 @@ func TestFailureHintPayload(t *testing.T) {
 			if err := json.Unmarshal(got, &m); err != nil {
 				t.Fatalf("副本应为合法 JSON: %v（%q）", err, got)
 			}
-			if hintResponseText(m["tool_response"]) != c.wantResp {
-				t.Fatalf("tool_response 回读应 %q，得 %q", c.wantResp, hintResponseText(m["tool_response"]))
+			if hintResponseText(m["tool_response"], "Edit") != c.wantResp {
+				t.Fatalf("tool_response 回读应 %q，得 %q", c.wantResp, hintResponseText(m["tool_response"], "Edit"))
 			}
 			var orig map[string]any
 			if err := json.Unmarshal([]byte(c.in), &orig); err != nil {
@@ -204,7 +240,7 @@ func TestPosttoolFailureDispatch(t *testing.T) {
 	if err := json.Unmarshal([]byte(calls[0].stdin), &hintIn); err != nil {
 		t.Fatalf("hint 收到的应为合法 JSON: %v", err)
 	}
-	if got := hintResponseText(hintIn["tool_response"]); got != failureEditErr {
+	if got := hintResponseText(hintIn["tool_response"], "Edit"); got != failureEditErr {
 		t.Fatalf("hint 应收到错误文本合成的 tool_response，得 %q", got)
 	}
 	if string(hintIn["hook_event_name"]) != `"PostToolUseFailure"` {

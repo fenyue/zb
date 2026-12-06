@@ -1820,7 +1820,7 @@ func hintRun(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	// --data 是 db 目录（与 guard/inject 同参口径），规则文件与留痕在其父
 	// =数据根（与 guard-hits.jsonl 同级，B2 契约）。
 	dataRoot := filepath.Dir(*data)
-	text := hintResponseText(payload.ToolResponse)
+	text := hintResponseText(payload.ToolResponse, payload.ToolName)
 	if text == "" && toolCmd.Command == "" {
 		return 0 // 两面皆空=无匹配面（一面有文本仍可命中命令面规则）
 	}
@@ -1882,7 +1882,11 @@ func hintRun(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 // 事件流常见 content 数组形态）。三态兼容：string 直接用；数组逐元素取
 // .text 拼接（Anthropic/MCP content 形态）；对象先取 content[].text 再取
 // stdout/stderr，全空兜底整体 JSON 序列化（结构化字段仍可能含可匹配文本）。
-func hintResponseText(rr json.RawMessage) string {
+// 兜底例外：Edit/Write 的成功响应是无上述字段的结构化对象（originalFile/
+// newString/structuredPatch 等全文字段），整体序列化会让文件全文进 8KB
+// 匹配窗（12-06 审计：Win 31.5% hint 误命中即此）——这两类工具对象形态
+// 一律不兜底（失败响应是 string 形态，走第一支不受影响）。
+func hintResponseText(rr json.RawMessage, toolName string) string {
 	if len(rr) == 0 {
 		return ""
 	}
@@ -1919,12 +1923,25 @@ func hintResponseText(rr json.RawMessage) string {
 	if b.Len() > 0 {
 		return b.String()
 	}
+	if isEditLikeTool(toolName) {
+		return "" // Edit/Write 成功对象响应：全文进匹配窗=hint 误命中源，不兜底
+	}
 	// 无已知字段：整体序列化兜底（key 名本身也参与签名匹配）。
 	out, err := json.Marshal(obj)
 	if err != nil {
 		return string(rr)
 	}
 	return string(out)
+}
+
+// isEditLikeTool 判定是否 Edit/Write 系工具（客户端大小写两种形态都有，
+// 统一小写比较；空白容错）。
+func isEditLikeTool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "edit", "write":
+		return true
+	}
+	return false
 }
 
 // contentTexts 拼接 content 数组各元素的 text 字段（跳过 image 等非文本块）。

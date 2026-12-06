@@ -39,7 +39,14 @@ func IsPlanFilePath(filePath, projectRoot string) bool {
 		return false
 	}
 	rel := fp[len(root)+1:]
-	return strings.HasPrefix(rel, "task/") && strings.HasSuffix(rel, ".md")
+	if !strings.HasPrefix(rel, "task/") || !strings.HasSuffix(rel, ".md") {
+		return false
+	}
+	// 只认 task/ 直接子文件（12-06 审计 A8：子目录文档——tester 的 BUG 报告、
+	// architect 约定的 design/acceptance——被误当计划要求凑骨架）；嵌套一层
+	// 即不算计划文件。
+	rest := rel[len("task/"):]
+	return !strings.Contains(rest, "/")
 }
 
 // planNumItemRe 领域致命项的数字编号行形态（「1. 」「2、」）；序号后须有
