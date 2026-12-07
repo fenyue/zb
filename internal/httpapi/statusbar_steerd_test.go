@@ -1,8 +1,9 @@
 package httpapi
 
-// statusbar_steerd_test.go：/api/statusbar/summary 两个字段的用例（2026-11-26
-// 插话机制完善任务 1＋2）——steer_consumed（已被模型读到的插话清单）与
-// off_peak_running（闲时运行态＋按 sid 缓存）。
+// statusbar_steerd_test.go：/api/statusbar/summary 插话相关字段的用例（2026-11-26
+// 插话机制完善任务 1＋2；2026-12-07 增 steer_drain_at 与 7d 窗口）——
+// steer_consumed（已被模型读到的插话清单）、steer_injected_at（注入时刻基线）、
+// steer_drain_at（回合边界信号）与 off_peak_running（闲时运行态＋按 sid 缓存）。
 //
 // 测试零真实环境：ZCode db 与 tasks-index.sqlite 都在 t.TempDir() 现建（列名
 // 与索引名照 2026-11-26 真库只读取证原样照抄——EXPLAIN QUERY PLAN 的结论只在
@@ -94,8 +95,9 @@ func (d *steerdDB) exec(query string, args ...any) {
 	}
 }
 
-// steer 插一行 session_input：带注入标记时 status='cancelled'（与
-// steer.markInjected 落库形态一致）；reason 空串＝未注入的普通行。
+// steer 插一行 session_input：带注入标记时 status='cancelled'（旧引擎形态；
+// 2026-11-30 起 markInjected 保持 admitted——清单查询只看 status_reason 与
+// time_updated，两种形态等价）；reason 空串＝promoted 队列行（回合边界信号）。
 func (d *steerdDB) steer(id, sid, reason string, updatedMS int64) {
 	status := "cancelled"
 	if reason == "" {
@@ -201,19 +203,19 @@ func steerdPlan(t *testing.T, db *sql.DB, query string, args ...any) []string {
 }
 
 // TestStatusbarSteerConsumedConditions 逐条件分辨：只有四条件齐（本会话∧已
-// 注入标记∧24h 内∧其后确有主线完成请求）的 id 进清单；每个反例只差一个条件。
+// 注入标记∧7d 窗内∧其后确有主线完成请求）的 id 进清单；每个反例只差一个条件。
 func TestStatusbarSteerConsumedConditions(t *testing.T) {
 	d := steerdOpenDB(t, steerdZCodeSchema)
 	now := time.Now()
 	at := func(dur time.Duration) int64 { return now.Add(dur).UnixMilli() }
 	const in = "zb-steer-injected"
 
-	// 正例会话：四条件齐的四种形态全进清单，按 id 升序。
+	// 正例会话：四条件齐的四种形态全进清单，按注入时刻倒序（新在前）。
 	const sid = "sess_A"
 	d.steer("c_ok", sid, in, at(-time.Hour))
 	d.req("r_ok", sid, "main_turn", "completed", at(-time.Hour)+106)
-	d.steer("c_edge24", sid, in, at(-statusbarSteerWindow+time.Minute)) // 贴 24h 下界之内
-	d.req("r_edge24", sid, "main_turn", "completed", at(-statusbarSteerWindow+time.Minute)+1)
+	d.steer("c_edge7d", sid, in, at(-statusbarSteerWindow+time.Minute)) // 贴 7d 下界之内
+	d.req("r_edge7d", sid, "main_turn", "completed", at(-statusbarSteerWindow+time.Minute)+1)
 	d.steer("c_same_ms", sid, in, at(-3*time.Hour))
 	d.req("r_same_ms", sid, "main_turn", "completed", at(-3*time.Hour)) // 与注入同毫秒：>= 含等号
 	d.steer("c_retry", sid, in, at(-2*time.Hour))
@@ -240,7 +242,7 @@ func TestStatusbarSteerConsumedConditions(t *testing.T) {
 		{"n_subagent", in, at(-15 * time.Minute), []reqSpec{{"subagent", "completed", 10}}},                   // 其后只有子代理请求
 		{"n_error", in, at(-14 * time.Minute), []reqSpec{{"main_turn", "error", 10}}},                         // 其后只有出错请求
 		{"n_cancel", in, at(-13 * time.Minute), []reqSpec{{"main_turn", "cancelled", 10}}},                    // 其后只有被取消请求
-		{"n_stale24", in, at(-statusbarSteerWindow - time.Second), []reqSpec{{"main_turn", "completed", 10}}}, // 超 24h
+		{"n_stale7d", in, at(-statusbarSteerWindow - time.Second), []reqSpec{{"main_turn", "completed", 10}}}, // 超 7d
 		{"n_noinject", "", at(-5 * time.Minute), []reqSpec{{"main_turn", "completed", 10}}},                   // 无注入标记
 	}
 	for _, n := range negs {
@@ -256,7 +258,7 @@ func TestStatusbarSteerConsumedConditions(t *testing.T) {
 
 	ts := steerdServer(t, WithZCodeDB(d.path))
 	_, m := steerdSummary(t, ts, "?sid="+sid)
-	want := []string{"c_edge24", "c_ok", "c_retry", "c_same_ms"}
+	want := []string{"c_ok", "c_retry", "c_same_ms", "c_edge7d"}
 	if got := steerdList(t, m); !reflect.DeepEqual(got, want) {
 		t.Fatalf("sess_A 清单=%v, want %v", got, want)
 	}
@@ -276,8 +278,9 @@ func TestStatusbarSteerConsumedConditions(t *testing.T) {
 	}
 }
 
-// TestStatusbarSteerConsumedCap 上限 50＋升序：倒序插入证明排序来自 ORDER BY
-// 而非 rowid；未消费行混在其间不得占名额。
+// TestStatusbarSteerConsumedCap 上限 50＋按注入时刻倒序：乱序 id 插入证明排序
+// 来自 ORDER BY 而非 rowid/字母序；未消费行混在其间不得占名额，且截断保住
+// 最新的 50 条（7d 窗下 id 非时间序，按 id 截断会挤掉最新行）。
 func TestStatusbarSteerConsumedCap(t *testing.T) {
 	d := steerdOpenDB(t, steerdZCodeSchema)
 	now := time.Now().UnixMilli()
@@ -294,19 +297,20 @@ func TestStatusbarSteerConsumedCap(t *testing.T) {
 		d.steer(id, sid, "zb-steer-injected", now-int64(200-i)*1000)
 		d.req("r_"+id, sid, "main_turn", "completed", now-int64(200-i)*1000+5)
 	}
-	for i := 1; i <= 66 && len(want) < statusbarSteerConsumedMax; i++ {
+	// 注入时刻随 i 增大→最新在前：65,64,…（跳过 11 的倍数），取前 50。
+	for i := 66; i >= 1 && len(want) < statusbarSteerConsumedMax; i-- {
 		if i%11 != 0 {
 			want = append(want, fmt.Sprintf("m_%03d", i))
 		}
 	}
-	if len(want) != statusbarSteerConsumedMax || want[len(want)-1] != "m_054" {
-		t.Fatalf("期望集构造有误：n=%d last=%s", len(want), want[len(want)-1])
+	if len(want) != statusbarSteerConsumedMax || want[0] != "m_065" || want[len(want)-1] != "m_012" {
+		t.Fatalf("期望集构造有误：n=%d first=%s last=%s", len(want), want[0], want[len(want)-1])
 	}
 	ts := steerdServer(t, WithZCodeDB(d.path))
 	_, m := steerdSummary(t, ts, "?sid="+sid)
 	got := steerdList(t, m)
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("清单 n=%d first=%v last=%v, want n=%d 升序前 50（last %s）",
+		t.Fatalf("清单 n=%d first=%v last=%v, want n=%d 按注入时刻倒序前 50（last %s）",
 			len(got), got[:1], got[len(got)-1:], len(want), want[len(want)-1])
 	}
 	// SQL 里的 LIMIT 与常量同源（防两处各写各的漂移）。
@@ -342,6 +346,9 @@ func TestStatusbarSteerConsumedFailOpen(t *testing.T) {
 			if string(m["steer_consumed"]) != "[]" {
 				t.Errorf("%s summary%q: steer_consumed=%s, want []", c.name, q, m["steer_consumed"])
 			}
+			if string(m["steer_drain_at"]) != "0" {
+				t.Errorf("%s summary%q: steer_drain_at=%s, want 0", c.name, q, m["steer_drain_at"])
+			}
 			if string(m["off_peak_running"]) != "false" {
 				t.Errorf("%s summary%q: off_peak_running=%s, want false", c.name, q, m["off_peak_running"])
 			}
@@ -359,6 +366,9 @@ func TestStatusbarSteerConsumedFailOpen(t *testing.T) {
 		code, m := steerdSummary(t, ts, q)
 		if code != 200 || string(m["steer_consumed"]) != "[]" {
 			t.Errorf("summary%q: code=%d steer_consumed=%s, want 200 + []", q, code, m["steer_consumed"])
+		}
+		if string(m["steer_drain_at"]) != "0" {
+			t.Errorf("summary%q: steer_drain_at=%s, want 0（无合法 sid 不得触发清理）", q, m["steer_drain_at"])
 		}
 	}
 	// 对照：带合法 sid 即出数（证明上面为空是因为没 sid，不是查不出）。
@@ -418,6 +428,98 @@ func TestStatusbarSteerInjectedAt(t *testing.T) {
 	}
 }
 
+// TestStatusbarSteerDrainAt 回合边界信号＝本会话最近一条 promoted sendText 行
+// 的 time_updated（ms）：delivery 不设限（真库 30 天 promoted sendText 里
+// startNow 1168 条为主、queue 仅 28 条，两类同为用户消息进入正式投递）；
+// 别的会话／非 promoted／kind 不符的行不得成为信号；无行/无合法 sid/坏库
+// 恒 0（fail-open：注入侧据此不触发清理）。
+func TestStatusbarSteerDrainAt(t *testing.T) {
+	d := steerdOpenDB(t, steerdZCodeSchema)
+	now := time.Now().UnixMilli()
+	const sid = "sess_drain"
+	// promoted sendText 行＝回合边界（steer() 的 reason 空串形态为 queue
+	// delivery），取最新一条。
+	d.steer("p_old", sid, "", now-120_000)
+	d.steer("p_new", sid, "", now-30_000)
+	// 已注入行（status 非 promoted）更新更晚：不得顶替 drain 信号。
+	d.steer("inj_latest", sid, "zb-steer-injected", now-5_000)
+	// 别的会话的 promoted 行（时间更新）：按会话隔离，不得混入。
+	d.steer("p_other", "sess_other", "", now-1_000)
+	// P0 修复：delivery=startNow（用户发新消息即 promote 的主流形态）必须算
+	// 回合边界，且成为本会话最新信号。
+	d.exec(`INSERT INTO session_input (id, session_id, kind, delivery, payload, status, status_reason, time_created, time_updated)
+		VALUES (?, ?, ?, ?, '', 'promoted', NULL, ?, ?)`,
+		"p_startnow", sid, "sendText", "startNow", now-12_000, now-12_000)
+	// delivery=guide 同为用户消息投递形态：计入（不是最新）。
+	d.exec(`INSERT INTO session_input (id, session_id, kind, delivery, payload, status, status_reason, time_created, time_updated)
+		VALUES (?, ?, ?, ?, '', 'promoted', NULL, ?, ?)`,
+		"p_guide", sid, "sendText", "guide", now-20_000, now-20_000)
+	// kind 不是 sendText 的 promoted 行（更新更晚）：不算回合边界。
+	d.exec(`INSERT INTO session_input (id, session_id, kind, delivery, payload, status, status_reason, time_created, time_updated)
+		VALUES (?, ?, ?, ?, '', 'promoted', NULL, ?, ?)`,
+		"p_kind", sid, "backgroundNotification", "queue", now-2_000, now-2_000)
+	// 只有 guide 形态的会话：同样出数（delivery 不过滤）。
+	d.exec(`INSERT INTO session_input (id, session_id, kind, delivery, payload, status, status_reason, time_created, time_updated)
+		VALUES (?, ?, ?, ?, '', 'promoted', NULL, ?, ?)`,
+		"g_only", "sess_guide", "sendText", "guide", now-8_000, now-8_000)
+
+	ts := steerdServer(t, WithZCodeDB(d.path))
+	_, m := steerdSummary(t, ts, "?sid="+sid)
+	var got int64
+	if err := json.Unmarshal(m["steer_drain_at"], &got); err != nil {
+		t.Fatalf("steer_drain_at=%s: %v", m["steer_drain_at"], err)
+	}
+	if got != now-12_000 {
+		t.Fatalf("steer_drain_at=%d, want %d（本会话最新 promoted sendText 行）", got, now-12_000)
+	}
+	_, m = steerdSummary(t, ts, "?sid=sess_guide")
+	if string(m["steer_drain_at"]) != fmt.Sprintf("%d", now-8_000) {
+		t.Fatalf("guide delivery 也应算回合边界：%s", m["steer_drain_at"])
+	}
+	_, m = steerdSummary(t, ts, "?sid=sess_other")
+	if string(m["steer_drain_at"]) != fmt.Sprintf("%d", now-1_000) {
+		t.Fatalf("别的会话应各算各的 drain：%s", m["steer_drain_at"])
+	}
+	// 查无会话／无 sid／非法 sid：恒 0 字面量（fail-open）。
+	for _, q := range []string{"?sid=sess_none", "", "?sid=a/b"} {
+		code, m := steerdSummary(t, ts, q)
+		if code != 200 || string(m["steer_drain_at"]) != "0" {
+			t.Errorf("summary%q: code=%d steer_drain_at=%s, want 200 + 0", q, code, m["steer_drain_at"])
+		}
+	}
+	// SQL 红线：字面量不得进 SQL（全参数据绑定）；P0 修复后不得再按 delivery 过滤。
+	for _, lit := range []string{"sendText", "promoted"} {
+		if strings.Contains(statusbarSteerDrainSQL, "'"+lit+"'") {
+			t.Fatalf("drain SQL 含字面量 %q（应走绑定参数）", lit)
+		}
+	}
+	if strings.Contains(statusbarSteerDrainSQL, "delivery") {
+		t.Fatalf("drain SQL 不得按 delivery 过滤（startNow 是主流形态，只认 kind+status）")
+	}
+}
+
+// TestStatusbarSteerWindowSevenDays 锁窗口常量＝7d（2026-12-07 由 24h 放宽）：
+// 6d23h 内的注入行进清单，超 7d 一行不进（两组只差窗口一个条件）。
+func TestStatusbarSteerWindowSevenDays(t *testing.T) {
+	if statusbarSteerWindow != 7*24*time.Hour {
+		t.Fatalf("statusbarSteerWindow=%v, want 168h", statusbarSteerWindow)
+	}
+	d := steerdOpenDB(t, steerdZCodeSchema)
+	now := time.Now()
+	at := func(dur time.Duration) int64 { return now.Add(dur).UnixMilli() }
+	const in = "zb-steer-injected"
+	const sid = "sess_7d"
+	d.steer("w_in", sid, in, at(-6*24*time.Hour-time.Hour))
+	d.req("r_w_in", sid, "main_turn", "completed", at(-6*24*time.Hour-time.Hour)+10)
+	d.steer("w_out", sid, in, at(-7*24*time.Hour-time.Second))
+	d.req("r_w_out", sid, "main_turn", "completed", at(-7*24*time.Hour-time.Second)+10)
+	ts := steerdServer(t, WithZCodeDB(d.path))
+	_, m := steerdSummary(t, ts, "?sid="+sid)
+	if got := steerdList(t, m); !reflect.DeepEqual(got, []string{"w_in"}) {
+		t.Fatalf("清单=%v, want [w_in]（窗口 7d）", got)
+	}
+}
+
 // TestStatusbarSteerConsumedQueryPlan 锁计划（领域致命项 5：summary 1 秒轮询）：
 // 真库索引集下两表都必须走 session_id 索引定位，不得出现任何 SCAN。
 func TestStatusbarSteerConsumedQueryPlan(t *testing.T) {
@@ -450,6 +552,27 @@ func TestStatusbarSteerConsumedQueryPlan(t *testing.T) {
 		"+mu.query_source", "mu.query_source"), "+mu.status", "mu.status")
 	t.Logf("无 + 提示的对照计划：%q", steerdPlan(t, d.db, control,
 		"sess_p", "zb-steer-injected", 0, "main_turn", "completed"))
+}
+
+// TestStatusbarSteerDrainQueryPlan 锁 drain 聚合查询计划（同样 1 秒轮询）：
+// 必须走 session_input 的会话索引定位，不得出现任何 SCAN。
+func TestStatusbarSteerDrainQueryPlan(t *testing.T) {
+	d := steerdOpenDB(t, steerdZCodeSchema)
+	plan := steerdPlan(t, d.db, statusbarSteerDrainSQL, "sess_p", "sendText", "promoted")
+	saw := false
+	for _, line := range plan {
+		if strings.Contains(line, "SCAN") {
+			t.Errorf("计划含全表/全索引扫描：%q（全计划 %q）", line, plan)
+		}
+		if strings.Contains(line, "USING INDEX session_input_session_") &&
+			strings.Contains(line, "session_id=?") {
+			saw = true
+		}
+	}
+	if !saw {
+		t.Fatalf("drain 查询应走 session_input 会话索引：%q", plan)
+	}
+	t.Logf("计划：%q", plan)
 }
 
 // TestStatusbarOffPeakRunning 假 tasks-index：仅本会话最新一行票 status=

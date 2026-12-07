@@ -248,33 +248,131 @@
     });
   }
 
-  // ---------- 插话气泡收尾（2026-11-26 任务 1）＋ 闲时段（任务 2） ----------
-  // 数据面都在 summary：steer_consumed＝本会话「已被模型读到」的插话 id 清单
-  // （服务端四条件，含「注入后确有主线完成请求」这条红线）；off_peak_running
-  // ＝本会话是否挂着 running 闲时票（服务端按 sid 缓存 10s）。
+  // ---------- 插话气泡灰显保留与回合末清理（2026-12-07）＋ 闲时段 ----------
+  // 数据面都在 summary：
+  //   - steer_consumed＝本会话「已被模型读到」的插话 id 清单（服务端四条件，
+  //     含「注入后确有主线完成请求」这条红线）；
+  //   - steer_injected_at＝id→注入时刻（ms），正文基线与「已送达」时刻来源；
+  //   - steer_drain_at＝本会话最近一条 promoted sendText 行的 time_updated
+  //     （ms），回合边界信号（回合末引擎 auto-drain／用户发新消息即 promote
+  //     都会产生；0＝无信号，旧服务端无该字段恒 0，不参与边沿比较）；
+  //   - off_peak_running＝本会话是否挂着 running 闲时票（服务端按 sid 缓存 10s）。
   //
-  // 气泡收尾只做一件事：点掉清单里各 id 对应待发送气泡的原生删除按钮
-  // （宿主 deleteQueueItem 命令；window.zcode 没有队列类桥，DOM 点击是唯一
-  // 入口；testid 出自安装包静态分析、真机未验——漂移即什么都不点＝现状）。
+  // 行为（2026-12-07 用户拍板方案 A）：插话被模型读到后不再立即点删，先灰显
+  // 保留（class+右上角「已送达 HH:MM」overlay 角标，正文零位移；ZCode
+  // re-render 会重建气泡 DOM，故每 tick 对清单内、基线匹配的气泡幂等重打标记）；
+  // 回合边界（steer_drain_at 值变化）才批量点删「上一 tick 起已标记∧基线匹配
+  // ∧按钮可用」的气泡。脚本重载后首个 tick 只记 drain 基线不清理（防误删）。
   // 不变量：
   //   ① id 先过白名单正则再拼选择器（清单来自本机服务端，仍不信任其形态）；
-  //   ② 气泡的 data-session-id 必须等于清单所属会话——多窗口/多 pane 绝不点
+  //   ② 气泡的 data-session-id 必须等于清单所属会话——多窗口/多 pane 绝不碰
   //      别的会话的气泡；不等＝跳过（不点也不记完成）；
   //   ③ 同 id 至多点 8 次或自首次点击起 2 分钟，超出放弃；
   //   ④ 元素不存在＝已移除，记完成（之后不再查）；
   //   ⑤ 本段任何异常静默、不波及其余 tick 逻辑；dispose 后在途回调不再点；
-  //   ⑥ 注入后被改过的气泡不删（正文时间基线比对，见 steerBaseline）；无基线不删。
+  //   ⑥ 注入后被改过的气泡不删也不灰显（正文时间基线比对，见 steerBaseline）；
+  //      无基线不删不灰显。
   var STEER_MAX_TRIES = 8;             // 同 id 点击上限（点了没反应如 revision stale，防无限点）
   var STEER_GIVEUP_MS = 2 * 60 * 1000; // 自首次点击起的放弃时限
   // 插话 id 形态白名单（真库实测 42 位：字母前缀_8 位 hex-UUID），与后端清单
   // 的 id 白名单同值。
   var STEER_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
-  var steerDone = Object.create(null);  // 已处理完的 id（已消失／不存在／放弃）
-  var steerTries = Object.create(null); // 进行中 id → {n 已点次数, first 首次点击时刻}
+  // 灰显标记：class+属性双写（宿主 re-render 可能只抹其一）；角标是正文列
+  // 末尾的独立流式行（2026-12-07 真机反馈：右上角 overlay 会压住气泡自带的
+  // 操作按钮，改为流式布局零重叠）。
+  var STEER_MARK_CLASS = 'zb-steer-delivered';
+  var STEER_MARK_ATTR = 'data-zb-steer-delivered';
+  var STEER_BADGE_CLASS = 'zb-steer-badge-row';
+  var STEER_BADGE_LEGACY = 'data-zb-steer-badge'; // 旧版 overlay 角标，只用于清理/迁移
+  var STEER_STYLE_ID = 'zb-steer-delivered-style';
+  var STEER_STYLE = '.zb-steer-delivered{opacity:.55;filter:grayscale(1)}'
+    + '.zb-steer-badge-row{font-size:11px;line-height:1.4;margin-top:2px;'
+    + 'opacity:.6;white-space:nowrap}';
+  var steerDone = Object.create(null);    // 已处理完的 id（已消失／不存在／放弃）
+  var steerTries = Object.create(null);   // 进行中 id → {n 已点次数, first 首次点击时刻}
+  var steerPending = Object.create(null); // drain 边沿确定的待清 id（上一 tick 起已标记才进）
+  var steerLastDrain = null;              // 上一 tick 的 steer_drain_at；null=尚未取到基线
+  var steerLastDrainSid = null;           // 该基线所属会话；切会话即重置基线，不跨会话比较
 
   function steerGiveUp(id) {
     steerDone[id] = 1;
     delete steerTries[id];
+    delete steerPending[id];
+  }
+
+  function steerEnsureStyle() {
+    try {
+      if (document.getElementById && document.getElementById(STEER_STYLE_ID)) return;
+      var st = document.createElement('style');
+      st.setAttribute('id', STEER_STYLE_ID);
+      st.textContent = STEER_STYLE;
+      var head = document.head || document.documentElement;
+      if (head) head.appendChild(st);
+    } catch (eStyle) { /* 样式注入失败仍可标记（只是没有灰显观感） */ }
+  }
+
+  function steerBadgeOf(el) {
+    if (!el.querySelector) return null;
+    return el.querySelector('.' + STEER_BADGE_CLASS) || el.querySelector('[' + STEER_BADGE_LEGACY + ']');
+  }
+
+  function steerMarked(el) {
+    return !!(el.getAttribute(STEER_MARK_ATTR) && steerBadgeOf(el));
+  }
+
+  function steerUnmark(el) {
+    try {
+      if (el.classList) el.classList.remove(STEER_MARK_CLASS);
+      el.removeAttribute(STEER_MARK_ATTR);
+      var sels = ['.' + STEER_BADGE_CLASS, '[' + STEER_BADGE_LEGACY + ']'];
+      for (var s = 0; s < sels.length; s++) {
+        var badges = el.querySelectorAll ? el.querySelectorAll(sels[s]) : [];
+        for (var i = 0; i < badges.length; i++) {
+          if (badges[i].parentNode) badges[i].parentNode.removeChild(badges[i]);
+        }
+      }
+    } catch (eUnmark) { /* 静默：摘标记失败不得波及其他 tick 逻辑 */ }
+  }
+
+  // steerClock 把注入时刻 ms 格式化成本地 HH:MM；非法→空串（角标只写「已送达」）。
+  function steerClock(ms) {
+    if (typeof ms !== 'number' || !isFinite(ms)) return '';
+    var d = new Date(ms);
+    if (isNaN(d.getTime())) return '';
+    var p2 = function (n) { return n < 10 ? '0' + n : '' + n; };
+    return p2(d.getHours()) + ':' + p2(d.getMinutes());
+  }
+
+  // steerMark 幂等重打灰显标记：class/属性缺失（re-render 重建）即补；角标
+  // 追加到正文列（span.flex-col）末尾的独立流式行，已有则只更新文字、不重复
+  // 建。旧版 overlay 角标（2026-12-07 首版）一律清除：热更替后残留会压住
+  // 气泡自带的操作按钮。
+  function steerMark(el, injAt) {
+    steerEnsureStyle();
+    if (el.classList) el.classList.add(STEER_MARK_CLASS);
+    el.setAttribute(STEER_MARK_ATTR, '1');
+    var col = el.querySelector ? el.querySelector('span.flex-col') : null;
+    var legacies = el.querySelectorAll ? el.querySelectorAll('[' + STEER_BADGE_LEGACY + ']') : [];
+    for (var k = 0; k < legacies.length; k++) {
+      if (legacies[k].parentNode) legacies[k].parentNode.removeChild(legacies[k]);
+    }
+    var b = steerBadgeOf(el);
+    if (b && (!b.classList || !b.classList.contains(STEER_BADGE_CLASS) || (col && b.parentNode !== col))) {
+      if (b.parentNode) b.parentNode.removeChild(b);
+      b = null;
+    }
+    var hhmm = steerClock(injAt);
+    var txt = '已送达' + (hhmm ? ' ' + hhmm : '');
+    if (!b) {
+      b = document.createElement('div');
+      if (b.classList) b.classList.add(STEER_BADGE_CLASS);
+      else b.setAttribute('class', STEER_BADGE_CLASS);
+      b.textContent = txt;
+      var host = col || el;
+      if (host.appendChild) host.appendChild(b);
+    } else if (b.textContent !== txt) {
+      b.textContent = txt;
+    }
   }
 
   // 注入后被编辑的识别（2026-11-26 引擎取证）：注入后再编辑气泡，引擎只改
@@ -298,9 +396,42 @@
   var STEER_HIST_IDLE_MS = 10 * 60 * 1000; // 气泡消失后快照再留 10 分钟
   var steerHist = Object.create(null);     // id → {lastSeen, overflow, pts:[{at, text}]}
 
+  // steerWithoutBadges 临时摘除 node 内的角标节点后执行 fn（读正文），finally
+  // 恢复原节点：角标不得进正文基线——否则打标后基线失配会被误判「用户编辑」
+  // 而永不清理（本次改流式角标后的隐藏雷）。新版 class 与旧版 attr 一并摘。
+  function steerWithoutBadges(node, fn) {
+    var badges = [];
+    var add = function (sel) {
+      if (!node.querySelectorAll) return;
+      var list = node.querySelectorAll(sel);
+      for (var i = 0; i < list.length; i++) {
+        if (badges.indexOf(list[i]) < 0) badges.push(list[i]);
+      }
+    };
+    add('.' + STEER_BADGE_CLASS);
+    add('[' + STEER_BADGE_LEGACY + ']');
+    var parents = [];
+    for (var i = 0; i < badges.length; i++) {
+      parents.push(badges[i].parentNode);
+      if (badges[i].parentNode) badges[i].parentNode.removeChild(badges[i]);
+    }
+    try {
+      return fn();
+    } finally {
+      for (var j = 0; j < badges.length; j++) {
+        if (parents[j]) parents[j].appendChild(badges[j]);
+      }
+    }
+  }
+
   function steerBodyText(el) {
     var col = el.querySelector('span.flex-col');
-    return ((col || el).textContent || '').replace(/\s+/g, '');
+    var node = col || el; // 找不到正文列时退回整个 li（多认不漏认）
+    // 采样与比对前必须剔除自家角标（流式行＋旧版 overlay），否则角标文字会
+    // 进基线：打标后每拍正文多一段「已送达 HH:MM」→误判被编辑→永不清理。
+    return steerWithoutBadges(node, function () {
+      return (node.textContent || '').replace(/\s+/g, '');
+    });
   }
 
   // steerSnapshots 给本会话当前在 DOM 里的气泡拍快照（先清过期项再拍：已消失
@@ -353,6 +484,51 @@
     return null;
   }
 
+  // steerArmDrain 在 drain 边沿挑出本批待清 id：上一 tick 起已标记（保证用户
+  // 至少看过一拍灰显）∧ 基线仍匹配（未被编辑）∧ 属于本会话。本 tick 新进
+  // 清单的气泡不算——标记 pass 在清理之后跑，本 tick 新标记的下一边界才可清。
+  function steerArmDrain(list, sid, ats) {
+    for (var i = 0; i < list.length; i++) {
+      var id = list[i];
+      if (typeof id !== 'string' || !STEER_ID_RE.test(id) || steerDone[id]) continue;
+      var el = document.querySelector('li[data-queue-item-id="' + id + '"]');
+      if (!el) { steerGiveUp(id); continue; } // 元素不存在＝已移除
+      var host = el.closest ? el.closest('[data-session-id]') : null;
+      if (!host || host.getAttribute('data-session-id') !== sid) continue; // 不是本会话的气泡
+      if (!steerMarked(el)) continue; // 未灰显过：等下一个回合边界
+      var base = steerBaseline(id, ats ? ats[id] : undefined);
+      if (base === null || steerBodyText(el) !== base) continue; // 编辑过：永不自动删
+      steerPending[id] = 1;
+    }
+  }
+
+  // steerCleanPending 逐 tick 消费待清集合：点删沿用原流程（次数/时限/按钮
+  // 可用门槛），失败下个 tick 重试；编辑/无基线/元素消失一律出集合并放弃。
+  function steerCleanPending(sid, ats, now) {
+    for (var id in steerPending) {
+      if (steerDone[id]) { delete steerPending[id]; continue; }
+      var t = steerTries[id];
+      if (t && now - t.first >= STEER_GIVEUP_MS) { steerGiveUp(id); continue; } // 超时放弃
+      var el = document.querySelector('li[data-queue-item-id="' + id + '"]');
+      if (!el) { steerGiveUp(id); continue; } // 元素不存在＝已移除
+      var host = el.closest ? el.closest('[data-session-id]') : null;
+      if (!host || host.getAttribute('data-session-id') !== sid) { delete steerPending[id]; continue; } // 切会话
+      var base = steerBaseline(id, ats ? ats[id] : undefined);
+      if (base === null || steerBodyText(el) !== base) { // 点删前最后一次基线核对
+        steerUnmark(el);
+        steerGiveUp(id);
+        continue;
+      }
+      var btn = el.querySelector('[data-testid="v4-queue-item-delete-' + id + '"]') ||
+        el.querySelector('button[data-testid*="queue-item-delete"]');
+      if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue; // 派发中/编辑中：等下个 tick
+      if (!t) t = steerTries[id] = { n: 0, first: now };
+      t.n++;
+      btn.click();
+      if (t.n >= STEER_MAX_TRIES) steerGiveUp(id); // 点满仍挂着：放弃
+    }
+  }
+
   // steerSweep 每次成功拿到 summary 后由 render 调一次；sid＝清单所属会话
   // （readSid 现读，读不到/draft＝null 直接返回）。
   function steerSweep(j, sid) {
@@ -364,24 +540,33 @@
       if (!Array.isArray(j.steer_consumed)) return;
       var list = j.steer_consumed;
       var ats = j.steer_injected_at && typeof j.steer_injected_at === 'object' ? j.steer_injected_at : null;
+      // 回合边界：同会话内值变化且非首 tick 才武装清理；先清上一 tick 起
+      // 就灰显的，再标记本 tick 新进清单的（同 tick 不删，至少可见一拍）。
+      // drain 基线按会话隔离：切到别的会话后的首个 tick 只记该会话基线。
+      // 0＝无信号（查询失败/无 promoted 行）：不参与比较也不更新基线——
+      // 否则 0→T 首拍恢复会被当变化（绕过首 tick 基线）、T→0 瞬断成伪边沿。
+      var drain = (typeof j.steer_drain_at === 'number' && isFinite(j.steer_drain_at)) ? j.steer_drain_at : 0;
+      if (drain > 0) {
+        var crossed = steerLastDrainSid === sid && steerLastDrain !== null && drain !== steerLastDrain;
+        steerLastDrainSid = sid;
+        steerLastDrain = drain;
+        if (crossed) steerArmDrain(list, sid, ats);
+      }
+      if (Object.keys(steerPending).length) steerCleanPending(sid, ats, now);
       for (var i = 0; i < list.length; i++) {
         var id = list[i];
         if (typeof id !== 'string' || !STEER_ID_RE.test(id) || steerDone[id]) continue;
-        var t = steerTries[id];
-        if (t && now - t.first >= STEER_GIVEUP_MS) { steerGiveUp(id); continue; } // 超时放弃
         var el = document.querySelector('li[data-queue-item-id="' + id + '"]');
         if (!el) { steerGiveUp(id); continue; } // 元素不存在＝已移除
         var host = el.closest ? el.closest('[data-session-id]') : null;
         if (!host || host.getAttribute('data-session-id') !== sid) continue; // 不是本会话的气泡
         var base = steerBaseline(id, ats ? ats[id] : undefined);
-        if (base === null || steerBodyText(el) !== base) { steerGiveUp(id); continue; } // 无基线/注入后被改过：不删
-        var btn = el.querySelector('[data-testid="v4-queue-item-delete-' + id + '"]') ||
-          el.querySelector('button[data-testid*="queue-item-delete"]');
-        if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true') continue; // 派发中/编辑中：等下个 tick
-        if (!t) t = steerTries[id] = { n: 0, first: now };
-        t.n++;
-        btn.click();
-        if (t.n >= STEER_MAX_TRIES) steerGiveUp(id); // 点满仍挂着：放弃
+        if (base === null || steerBodyText(el) !== base) { // 无基线/注入后被改过：不灰显不删
+          steerUnmark(el);
+          steerGiveUp(id);
+          continue;
+        }
+        steerMark(el, ats ? ats[id] : undefined);
       }
     } catch (e) { /* 静默：本段异常禁波及其余 tick 逻辑 */ }
   }
@@ -421,16 +606,19 @@
   }
 
   // render 终值同步直写（无 rAF/异步插值）；j 形状见 /api/statusbar/summary。
-  function render(j) {
+  // sid 是请求发出时捕获的会话（tick 闭包透传），不是响应到达时现读：清单与
+  // drain 都由服务端按该 sid 查出，响应在途切会话时若现读，会把 A 的 drain
+  // 值记成 B 的基线→下一拍伪边沿误清 B 的气泡。
+  function render(j, sid) {
     if (disposed) return; // 换代竞态：dispose 后 pending fetch 禁再建 UI（防双 bar）
     var anchor = ensureBar();
     if (!anchor) return;
     lastSummary = j;
     renderOffPeak(j);
-    // 插话气泡收尾：清单是服务端按某个会话查的，这里配同一 pane 现读的 sid
-    // （清单与请求取自同一 tick 的 anchor；中途切会话时上面的归属校验自会
-    // 拦下别的会话的气泡）。两段各自吞异常，render 其余逻辑不受影响。
-    steerSweep(j, readSid(anchor));
+    // 插话气泡灰显/清理只认请求 sid：气泡归属仍逐条校验 data-session-id
+    // （别的会话的清单 id 即使同名也不碰）。两段各自吞异常，render 其余逻辑
+    // 不受影响。
+    steerSweep(j, sid);
     var tok = (typeof j.tok_s === 'number' && isFinite(j.tok_s))
       ? j.tok_s.toFixed(1) : '–';
     refs.speed.textContent = '⚡ ' + tok + ' tok/s';
@@ -1209,12 +1397,24 @@
     rmById(SIDE_ID);
     rmById(OV_ID);
     rmById(HOT_SCRIPT_ID);
+    rmById(STEER_STYLE_ID); // 灰显样式死节点：换代后新实例按需重注，回滚不残留
     bar = null; pop = null; sideBtn = null;
-    // 插话收尾三张表随实例清空（换代/回滚复活后从零计次，不跨实例记忆；
-    // 快照清空后，换代瞬间前后注入的气泡无基线＝不删，退回现状）
+    // 插话收尾状态随实例清空（换代/回滚复活后从零计次，不跨实例记忆；
+    // 快照清空后，换代瞬间前后注入的气泡无基线＝不灰显不删，退回现状）。
+    // 灰显标记一并摘除：属性与 class 分别查（宿主 re-render 可能只抹其一），
+    // 回滚到不含本功能的旧脚本时不残留灰气泡。
+    try {
+      var marked = document.querySelectorAll('li[' + STEER_MARK_ATTR + ']');
+      for (var iMark = 0; iMark < marked.length; iMark++) steerUnmark(marked[iMark]);
+      marked = document.querySelectorAll('li.' + STEER_MARK_CLASS);
+      for (var iClass = 0; iClass < marked.length; iClass++) steerUnmark(marked[iClass]);
+    } catch (eMark) { /* dispose 链路禁炸 */ }
     steerDone = Object.create(null);
     steerTries = Object.create(null);
     steerHist = Object.create(null);
+    steerPending = Object.create(null);
+    steerLastDrain = null;
+    steerLastDrainSid = null;
   }
 
   // resume 复活已被 dispose 的本实例（新实例启动失败时由其 boot 调用）：
@@ -1320,14 +1520,15 @@
     var anchor = ensureBar();
     if (anchor) {
       // 会话 pane root 带 data-session-id（t??"draft"）：合法且非 draft 才带
-      // ?sid= 精准会话；读不到/draft 无参，服务端自然回落焦点三档。
+      // ?sid= 精准会话；读不到/draft 无参，服务端自然回落焦点三档。sid 在
+      // 本 tick 闭包里捕获并随响应透传给 render——响应在途切会话时不现读。
       var sid = readSid(anchor);
       fetch(BASE + '/api/statusbar/summary' + (sid ? '?sid=' + encodeURIComponent(sid) : '')).then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
       }).then(function (j) {
         failCnt = 0;
-        render(j);
+        render(j, sid);
       }).catch(function () {
         failCnt++;
         if (failCnt >= FAIL_HIDE_AFTER) setVis(false); // 隐身不删，恢复即重现

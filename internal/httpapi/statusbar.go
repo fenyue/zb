@@ -134,8 +134,8 @@ type statusbarSummary struct {
 	LastTurnAt       *string `json:"last_turn_at"`
 	UpdatedAt        string  `json:"updated_at"`
 	// SteerConsumed（2026-11-26 任务 1）＝本会话已被模型读到的插话 id
-	// （session_input.id，升序、上限 statusbarSteerConsumedMax）：注入侧据此
-	// 点掉对应待发送气泡的原生删除按钮。四条件见 statusbarSteerConsumedSQL；
+	// （session_input.id，按注入时刻倒序、上限 statusbarSteerConsumedMax）：
+	// 注入侧据此标记/清理对应待发送气泡。四条件见 statusbarSteerConsumedSQL；
 	// 恒为数组（无 sid/查无/失败皆 []，绝不 null）。
 	SteerConsumed []string `json:"steer_consumed"`
 	// SteerInjectedAt 与 SteerConsumed 一一对应：id→注入时刻（ms）。注入侧
@@ -143,6 +143,12 @@ type statusbarSummary struct {
 	// 被用户编辑过（引擎只改内存、库无痕）→不删，防静默丢输入。恒为映射
 	// （无 sid/查无/失败皆 {}，绝不 null）。
 	SteerInjectedAt map[string]int64 `json:"steer_injected_at"`
+	// SteerDrainAt（2026-12-07）＝本会话最近一条 promoted sendText 行的
+	// time_updated（ms），无则 0：回合边界信号（回合末引擎 auto-drain／用户
+	// 发新消息即 promote 都会产生）。注入侧维护上一 tick 值，值变化且非首
+	// tick 时才批量清理「已灰显送达∧基线匹配」的气泡（0＝无信号，不参与
+	// 边沿比较）；失败/无 sid 恒 0（fail-open：不触发清理＝退回灰显保留）。
+	SteerDrainAt int64 `json:"steer_drain_at"`
 	// OffPeakRunning（任务 2）＝本会话是否挂着 running 闲时票（stale.
 	// OffPeakSessionRunning，按 sid 缓存 10s）：注入侧据此渲染琥珀色「闲时」
 	// 段并提示插话代价。查询失败/无合法 sid 恒 false（fail-open：宁可不提示，
@@ -170,7 +176,7 @@ func (a *API) handleStatusbarSummary(w http.ResponseWriter, r *http.Request) {
 		// pane 的 data-session-id）：精确分支与「合法 sid 但回落三档」分支都
 		// 填；无 sid/非法 sid 的三档回落恒空/false——焦点会话可能是别的窗口
 		// 的会话，宁缺勿错（不得误删/误报别的会话）。
-		resp.SteerConsumed, resp.SteerInjectedAt = a.steerConsumedWithAt(sid)
+		resp.SteerConsumed, resp.SteerInjectedAt, resp.SteerDrainAt = a.steerConsumedWithAt(sid)
 		resp.OffPeakRunning = a.offPeakRunning(sid)
 		if s, cnt, ok := a.statusbarSummaryBySID(sid); ok {
 			resp.TokS = &s.TokS
@@ -215,7 +221,11 @@ func (a *API) handleStatusbarSummary(w http.ResponseWriter, r *http.Request) {
 // 注入时刻窗口（SQL 的 LIMIT 由前者格式化而来，单一事实源）。
 const (
 	statusbarSteerConsumedMax = 50
-	statusbarSteerWindow      = 24 * time.Hour
+	// statusbarSteerWindow 于 2026-12-07 由 24h 放宽到 7d：灰显保留后气泡
+	// 要等回合边界才清理，窗口过短会让「已送达但还没到清理点」的行退出
+	// 清单→灰显标记消失。放宽只多不少：更多行进清单只会多标记/多清理，
+	// 清理仍以「正文基线匹配」为准入，不产生新的删除面。
+	statusbarSteerWindow = 7 * 24 * time.Hour
 )
 
 // statusbarSteerIDRe 是进清单的插话 id 形态白名单（与注入侧 STEER_ID_RE 同
@@ -225,7 +235,8 @@ var statusbarSteerIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 // statusbarSteerConsumedSQL 取「已被模型读到的插话」清单（2026-11-26 任务
 // 1）：本会话 session_input 里 status_reason='zb-steer-injected'（steer.
 // markInjected 的标记即清单来源）∧ 注入时刻 time_updated 在窗内 ∧ 其后确有
-// 主线完成请求 的 id，升序。全参数化（sid/标记/窗口起点/来源/状态都是绑定
+// 主线完成请求 的 id，按注入时刻倒序（新在前：7d 窗下 id 非时间序，按 id
+// 截断可能挤掉最新行）。全参数化（sid/标记/窗口起点/来源/状态都是绑定
 // 值，SQL 红线）。
 //
 // 红线「未确认消费不得删」——MAX 子查询即条件④「其后确有模型请求」：注入
@@ -266,7 +277,7 @@ WHERE si.session_id = ?1 AND si.status_reason = ?2 AND si.time_updated >= ?3
   AND si.time_updated <= (SELECT MAX(mu.started_at) FROM model_usage mu
                           WHERE mu.session_id = ?1
                             AND +mu.query_source = ?4 AND +mu.status = ?5)
-ORDER BY si.id LIMIT %d`, statusbarSteerConsumedMax)
+ORDER BY si.time_updated DESC LIMIT %d`, statusbarSteerConsumedMax)
 
 // steerConsumedRow 是清单一行：插话 id 与其注入时刻（ms）。
 type steerConsumedRow struct {
@@ -275,8 +286,8 @@ type steerConsumedRow struct {
 }
 
 // steerConsumedRowsOn 在调用方给的只读连接上取清单（吃连接不负责开关）。任何
-// 失败（缺表/缺列/老 schema/坏库/锁忙）→空切片：fail-open，注入侧据此什么
-// 都不点＝退回现状。
+// 失败（缺表/缺列/老 schema/坏库/锁忙）→空切片：fail-open，注入侧据此不
+// 标记不点＝退回现状（气泡保留），方向安全。
 func steerConsumedRowsOn(db *sql.DB, sid string, now time.Time) []steerConsumedRow {
 	out := []steerConsumedRow{}
 	rows, err := db.Query(statusbarSteerConsumedSQL, sid, "zb-steer-injected",
@@ -301,7 +312,7 @@ func steerConsumedRowsOn(db *sql.DB, sid string, now time.Time) []steerConsumedR
 	return out
 }
 
-// steerConsumedOn 取清单的 id 序列（升序）。
+// steerConsumedOn 取清单的 id 序列（按注入时刻倒序）。
 func steerConsumedOn(db *sql.DB, sid string, now time.Time) []string {
 	rs := steerConsumedRowsOn(db, sid, now)
 	out := make([]string, 0, len(rs))
@@ -311,30 +322,60 @@ func steerConsumedOn(db *sql.DB, sid string, now time.Time) []string {
 	return out
 }
 
+// statusbarSteerDrainSQL 取本会话最近一条「已正式投递」的用户消息行
+// time_updated（ms）：回合边界信号（2026-12-07）。真库复核（30 天 promoted
+// sendText 1168 条）：delivery 以 startNow 为主（用户发新消息即 promote，
+// time_created≈time_updated，p50 0.2s），queue 仅 28 条——两类同为用户消息
+// 进入正式投递，都是干净回合边界，故不按 delivery 过滤，只认
+// kind='sendText' ∧ status='promoted'（≡ MAX(time_updated)）。全参数化
+// （session_id/kind/status 都是绑定值）；查询由
+// session_input_session_status_idx(session_id,status) 定位本会话 promoted
+// 区间，再按 kind 残余过滤并求 MAX——该区间行量＝会话用户消息数，1 秒轮询
+// 成本可忽略。计划由 TestStatusbarSteerDrainQueryPlan 锁。无行→NULL→0
+// （fail-open）。
+var statusbarSteerDrainSQL = `SELECT MAX(si.time_updated)
+FROM session_input si
+WHERE si.session_id = ?1 AND si.kind = ?2 AND si.status = ?3`
+
+// steerDrainAtOn 在调用方给的只读连接上取回合边界信号（吃连接不负责开关）。
+// 任何失败（缺表/缺列/老 schema/坏库/锁忙）→0：注入侧据此不触发清理＝退回
+// 「灰显保留」，方向安全（少删不多删）。
+func steerDrainAtOn(db *sql.DB, sid string) int64 {
+	var at sql.NullInt64
+	if err := db.QueryRow(statusbarSteerDrainSQL, sid, "sendText", "promoted").Scan(&at); err != nil || !at.Valid {
+		return 0
+	}
+	return at.Int64
+}
+
 // steerConsumedWithAt 取 sid 会话的插话已消费清单及其注入时刻（id→ms，与
-// 清单一一对应）：自开自关一次 ro 连接（同 statusbarSummaryBySID 口径）。
-// zcodeDB 未配置→空切片＋空映射（恒非 nil：JSON 为 [] 与 {}）。
-func (a *API) steerConsumedWithAt(sid string) ([]string, map[string]int64) {
+// 清单一一对应），外加回合边界信号 steer_drain_at（本会话最近一条 promoted
+// sendText 行的 time_updated，ms，无则 0）：自开自关一次 ro 连接（同
+// statusbarSummaryBySID 口径），两条查询共用同一连接——drain 查询由
+// (session_id,status) 索引定位本会话 promoted 区间后求 MAX；该区间行量＝
+// 会话用户消息数，成本可忽略，1 秒轮询无需另设缓存。zcodeDB 未配置→空切片
+// ＋空映射＋0（恒非 nil：JSON 为 [] 与 {}）。
+func (a *API) steerConsumedWithAt(sid string) ([]string, map[string]int64, int64) {
 	ids, ats := []string{}, map[string]int64{}
 	if sid == "" || a.zcodeDB == "" {
-		return ids, ats
+		return ids, ats, 0
 	}
 	db, err := sql.Open("sqlite", analyze.RoDSN(a.zcodeDB))
 	if err != nil {
-		return ids, ats
+		return ids, ats, 0
 	}
 	defer db.Close()
 	for _, r := range steerConsumedRowsOn(db, sid, time.Now()) {
 		ids = append(ids, r.ID)
 		ats[r.ID] = r.At
 	}
-	return ids, ats
+	return ids, ats, steerDrainAtOn(db, sid)
 }
 
 // steerConsumed 取 sid 会话的插话已消费清单（仅 id）。测试与基准用；handler
-// 走 steerConsumedWithAt 一次查询出 id 与注入时刻。
+// 走 steerConsumedWithAt 一次连接出 id、注入时刻与回合边界信号。
 func (a *API) steerConsumed(sid string) []string {
-	ids, _ := a.steerConsumedWithAt(sid)
+	ids, _, _ := a.steerConsumedWithAt(sid)
 	return ids
 }
 
