@@ -1710,6 +1710,10 @@ window.ZB_MOCK = {
         cache_hit_pct: 98.1, turns: 2, requests: 120,
         session_started_at: new Date(Date.now() - 7200000).toISOString(),
         last_turn_at: new Date(Date.now() - 300000).toISOString(),
+        // 末轮会话（2026-12-09）：running=false 的空闲态样例，开始比结束早
+        // 60s；契约字段必须齐（真实端点恒输出两键）。
+        last_turn_started_at: new Date(Date.now() - 360000).toISOString(),
+        turn_running: false,
         context_window: 450000,
         updated_at: new Date().toISOString() };
       if (/^[A-Za-z0-9_-]{1,255}$/.test(sbSid) && sbSid !== 'draft') sbSum.sid = sbSid;

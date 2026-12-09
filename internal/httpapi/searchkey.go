@@ -18,6 +18,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"zb/internal/mcpbridge"
 )
 
 // zcodeConfigPath 返回 <home>/.zcode/cli/config.json（与 cliops.ConfigPath
@@ -67,8 +69,9 @@ func fingerprint(key string) *string {
 	return &fp
 }
 
-// exaKeyFromConfig 从 config map 提取 mcp.servers.exa.headers["x-api-key"]
-// （逐层类型断言，任一缺失 → ok=false）。
+// exaKeyFromConfig 从 config map 提取 mcp.servers.exa 的 x-api-key：
+// http 形态读 headers["x-api-key"]；桥接形态读 env.ZB_BRIDGE_UPSTREAM.headers
+// （桥接后 headers 已移入桥接条目的 env）。逐层类型断言，任一缺失 → ok=false。
 func exaKeyFromConfig(cfg map[string]any) (string, bool) {
 	mcp, ok := cfg["mcp"].(map[string]any)
 	if !ok {
@@ -81,6 +84,14 @@ func exaKeyFromConfig(cfg map[string]any) (string, bool) {
 	entry, ok := servers["exa"].(map[string]any)
 	if !ok {
 		return "", false
+	}
+	if mcpbridge.IsBridged(entry) {
+		spec, _, err := mcpbridge.ParseBridged(entry)
+		if err != nil {
+			return "", false
+		}
+		key, ok := spec.Headers["x-api-key"]
+		return key, ok
 	}
 	headers, ok := entry["headers"].(map[string]any)
 	if !ok {
@@ -155,21 +166,33 @@ func setExaKey(path, key string) (bool, error) {
 			mcp["servers"] = servers
 		}
 		if old, ok := servers["exa"].(map[string]any); ok {
-			// 存量 URL 规范化（fail-open 判据）：旧 exa.ai 形态重存 key 时
-			// 升级到标准 URL（含 dynamicHighlights beta）；自托管/变体注册
-			//（不含 exa.ai）与空 URL 一律不动，已规范 URL 幂等不置 changed。
-			if raw, _ := old["url"].(string); raw != "" && raw != exaServerURL && strings.Contains(raw, "exa.ai") {
-				old["url"] = exaServerURL
-				changed = true
-			}
-			headers, _ := old["headers"].(map[string]any)
-			if headers == nil {
-				headers = map[string]any{}
-				old["headers"] = headers
-			}
-			if prev, _ := headers["x-api-key"].(string); prev != key {
-				headers["x-api-key"] = key
-				changed = true
+			if mcpbridge.IsBridged(old) {
+				// 桥接形态：URL/Key 在 env.ZB_BRIDGE_UPSTREAM 里，原位改写并
+				// 同步 ZB_BRIDGE_ORIGINAL（detach 还原后仍是新 Key）。
+				bChanged, berr := setBridgedExaKey(old, key)
+				if berr != nil {
+					return false, berr
+				}
+				if bChanged {
+					changed = true
+				}
+			} else {
+				// 存量 URL 规范化（fail-open 判据）：旧 exa.ai 形态重存 key 时
+				// 升级到标准 URL（含 dynamicHighlights beta）；自托管/变体注册
+				//（不含 exa.ai）与空 URL 一律不动，已规范 URL 幂等不置 changed。
+				if raw, _ := old["url"].(string); raw != "" && raw != exaServerURL && strings.Contains(raw, "exa.ai") {
+					old["url"] = exaServerURL
+					changed = true
+				}
+				headers, _ := old["headers"].(map[string]any)
+				if headers == nil {
+					headers = map[string]any{}
+					old["headers"] = headers
+				}
+				if prev, _ := headers["x-api-key"].(string); prev != key {
+					headers["x-api-key"] = key
+					changed = true
+				}
 			}
 		} else {
 			// 数字一律 float64：与 json.Unmarshal 读回动态类型一致，
@@ -187,6 +210,69 @@ func setExaKey(path, key string) (bool, error) {
 		return false, nil
 	}
 	if err := saveConfigJSONAtomic(path, cfg); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// exaEntryURL 取 exa 条目的上游 URL：http 形态读 url；桥接形态读
+// env.ZB_BRIDGE_UPSTREAM.url（顶层 url 已移入 env）。解析失败返回空串，
+// 调用方按「URL 为空」跳过形态检查（与变体注册的 fail-open 语义一致）。
+func exaEntryURL(entry map[string]any) string {
+	if entry == nil {
+		return ""
+	}
+	if mcpbridge.IsBridged(entry) {
+		spec, _, err := mcpbridge.ParseBridged(entry)
+		if err != nil {
+			return ""
+		}
+		return spec.URL
+	}
+	raw, _ := entry["url"].(string)
+	return raw
+}
+
+// setBridgedExaKey 更新桥接形态条目的上游 URL/Key：两者同时写进
+// ZB_BRIDGE_UPSTREAM；Key（以及被规范化的 URL）同步写进 ZB_BRIDGE_ORIGINAL，
+// 保证 detach 还原后仍是新值。返回是否发生变更（未变更不写盘）。
+// 错误信息只含结构描述，不含 Key/URL 值。
+func setBridgedExaKey(entry map[string]any, key string) (bool, error) {
+	spec, original, err := mcpbridge.ParseBridged(entry)
+	if err != nil {
+		return false, fmt.Errorf("读取桥接 exa 条目: %w", err)
+	}
+	changed := false
+	if raw := spec.URL; raw != "" && raw != exaServerURL && strings.Contains(raw, "exa.ai") {
+		spec.URL = exaServerURL
+		changed = true
+	}
+	if spec.Headers == nil {
+		spec.Headers = map[string]string{}
+	}
+	if prev := spec.Headers["x-api-key"]; prev != key {
+		spec.Headers["x-api-key"] = key
+		changed = true
+	}
+	// ORIGINAL 同步：url 与 headers.x-api-key 任一与 UPSTREAM 不一致都算变更
+	// 并写盘（修复历史版本留下的陈旧 ORIGINAL；否则 detach 会还原出旧 Key）。
+	if origURL, _ := original["url"].(string); origURL != spec.URL {
+		original["url"] = spec.URL
+		changed = true
+	}
+	origHeaders, _ := original["headers"].(map[string]any)
+	if origHeaders == nil {
+		origHeaders = map[string]any{}
+		original["headers"] = origHeaders
+	}
+	if prev, _ := origHeaders["x-api-key"].(string); prev != key {
+		origHeaders["x-api-key"] = key
+		changed = true
+	}
+	if !changed {
+		return false, nil
+	}
+	if err := mcpbridge.RewriteBridged(entry, spec, original); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -497,7 +583,7 @@ func CheckExaEntryURL(home string) (ok bool, detail string, err error) {
 		return true, "", nil
 	}
 	entryMap, _ := entry.(map[string]any)
-	rawURL, _ := entryMap["url"].(string)
+	rawURL := exaEntryURL(entryMap)
 	if rawURL == "" {
 		return true, "", nil
 	}

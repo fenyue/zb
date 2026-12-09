@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"zb/internal/guard"
+	"zb/internal/mcpbridge"
 )
 
 // ConfigPath 返回 <home>/.zcode/cli/config.json。
@@ -205,6 +206,9 @@ type InstallReport struct {
 	// 旧注册清理计数：指向"其他 zb.exe 路径"的残留（exe 迁移后防双注入）。
 	RemovedStaleHooks   int
 	RemovedStaleServers int
+	// BridgeRefreshed 本次 install 刷新的桥接条目数（command 刷成当前 exe
+	// 路径，必须先于旧注册清理；见 refreshBridgeEntries）。
+	BridgeRefreshed int
 }
 
 // Install 幂等注册 hook 与 MCP：①hooks.enabled=true + SessionStart 注入
@@ -359,6 +363,10 @@ func InstallWith(home, exePath, dataDir string, opts InstallOpts) (*InstallRepor
 
 	mcp := mapField(cfg, "mcp")
 	servers := mapField(mcp, "servers")
+	// 桥接条目刷新必须先于旧注册清理（2026-12-09）：exe 迁移后桥接条目
+	// 的 command 仍指旧路径，removeStaleMCPServers 会把它当旧注册删掉；
+	// 先刷成当前 exe 路径即保住条目（幂等：同路径不计数）。
+	rep.BridgeRefreshed = refreshBridgeEntries(servers, exePath)
 	rep.RemovedStaleServers = removeStaleMCPServers(servers, exePath)
 	want := map[string]any{
 		"command": exePath,
@@ -402,7 +410,10 @@ type UninstallReport struct {
 	// HookStopRemoved Stop 自动续接点 hook 是否被移除（2026-11-04）。
 	HookStopRemoved bool
 	MCPRemoved      bool
-	Existed         bool // config.json 原本是否存在
+	// BridgeRestored 本次 uninstall 还原的桥接条目数（ZB_BRIDGE_ORIGINAL →
+	// 原 http 条目；等价 detach，含滚动备份）。
+	BridgeRestored int
+	Existed        bool // config.json 原本是否存在
 }
 
 // Uninstall 移除本 exe 的 hook 与 MCP 注册（command 匹配本 exe），其他
@@ -420,6 +431,25 @@ func Uninstall(home, exePath string) (*UninstallReport, error) {
 	if !existed {
 		return rep, nil // 无配置=无注册，幂等成功
 	}
+	// 先找出「桥接形态且 command 指向本 exe」的条目：卸载等价 detach，恢复
+	// 成 http 形态（否则用户卸载后 exa 仍是 stdio → zb bridge 进程继续被拉
+	// 起）。内容要改动，写前先滚动备份（与 adopt/detach 同口径）。
+	var bridged []string
+	if mcp, ok := cfg["mcp"].(map[string]any); ok {
+		if servers, ok := mcp["servers"].(map[string]any); ok {
+			for name, v := range servers {
+				entry, ok := v.(map[string]any)
+				if ok && mcpbridge.IsBridged(entry) && samePath(cmdString(entry["command"]), exePath) {
+					bridged = append(bridged, name)
+				}
+			}
+		}
+	}
+	if len(bridged) > 0 {
+		if err := backupConfigRolling(path); err != nil {
+			return nil, err
+		}
+	}
 	if hooks, ok := cfg["hooks"].(map[string]any); ok {
 		if events, ok := hooks["events"].(map[string]any); ok {
 			rep.HookRemoved = removeEventHook(events, "SessionStart", exePath)
@@ -436,10 +466,23 @@ func Uninstall(home, exePath string) (*UninstallReport, error) {
 				delete(servers, "zb")
 				rep.MCPRemoved = true
 			}
+			for _, name := range bridged {
+				entry, ok := servers[name].(map[string]any)
+				if !ok {
+					continue
+				}
+				original, rerr := restoreBridgedEntry(entry)
+				if rerr != nil {
+					return nil, fmt.Errorf("还原桥接条目 mcp.servers.%s: %w（可从 %s.bridge.bak-* 手工恢复）", name, rerr, path)
+				}
+				servers[name] = original
+				rep.BridgeRestored++
+			}
 		}
 	}
 	if !rep.HookRemoved && !rep.PreToolUseRemoved && !rep.PostToolUseRemoved &&
-		!rep.PostToolUseFailureRemoved && !rep.UserPromptSubmitRemoved && !rep.HookStopRemoved && !rep.MCPRemoved {
+		!rep.PostToolUseFailureRemoved && !rep.UserPromptSubmitRemoved && !rep.HookStopRemoved &&
+		!rep.MCPRemoved && rep.BridgeRestored == 0 {
 		return rep, nil // 没有自己的注册：不重写文件（保 mtime 稳定）
 	}
 	if err := saveConfigAtomic(path, cfg); err != nil {
@@ -896,12 +939,17 @@ func removePostToolLegacyHooks(events map[string]any, eventKey, exePath string, 
 
 // removeStaleMCPServers 删除 mcp.servers 中指向"其他 zb.exe 路径"的
 // server 条目（含非 "zb" 命名的旧残留 key）；他人 server 不动。
+// 指向本 exe 且 args 含 "bridge" 的桥接条目是合法注册，绝不当旧注册删除
+// （exe 迁移场景由 InstallWith 先 refreshBridgeEntries 刷 command）。
 // 返回删除条数。
 func removeStaleMCPServers(servers map[string]any, exePath string) int {
 	removed := 0
 	for name, v := range servers {
 		sm, ok := v.(map[string]any)
 		if !ok {
+			continue
+		}
+		if mcpbridge.IsBridged(sm) && samePath(cmdString(sm["command"]), exePath) {
 			continue
 		}
 		if isStaleZbCommand(cmdString(sm["command"]), exePath) {

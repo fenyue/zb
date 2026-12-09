@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"zb/internal/mcpbridge"
 	"zb/internal/serve"
 )
 
@@ -227,6 +228,13 @@ func countStatus(rep *DoctorReport, status string) int {
 // TestProbeDefaultPort 直调覆盖。
 func TestMain(m *testing.M) {
 	defaultPortProbe = func(string) (portState, string) { return portFree, "" }
+	// adopt 的缓存预热在测试里一律用毫秒级策略：绝大多数用例的夹具 URL 不是
+	// 真实可达上游，不能按生产 10s→20s 等；预热专用用例会自行覆盖。
+	bridgeWarmPolicy = mcpbridge.Policy{
+		ConnectTimeouts: []time.Duration{time.Millisecond},
+		ControlTimeouts: []time.Duration{time.Millisecond},
+		ControlBudget:   3 * time.Millisecond,
+	}
 	os.Exit(m.Run())
 }
 

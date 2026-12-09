@@ -24,6 +24,7 @@ internal/
   parser/ store/ query/  知识条目解析、SQLite 双库、检索
   inject/ mcp/ serve/    hook 注入、MCP 工具、服务生命周期
   httpapi/               Web UI / REST（static/ 前端零构建）
+  mcpbridge/             http MCP 的 stdio 桥接（连接重试 + 缓存回放）
   guard/                 围栏规则与路径分析
   ops/                   每日 integrate / tune 确定性引擎
   ledger/ exp/ memory/   项目台账、实验循环、记忆压缩

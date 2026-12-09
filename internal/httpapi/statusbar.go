@@ -132,7 +132,14 @@ type statusbarSummary struct {
 	// 回落分支都走 sessionTimeBounds），查不出→nil→前端显示占位符。
 	SessionStartedAt *string `json:"session_started_at"`
 	LastTurnAt       *string `json:"last_turn_at"`
-	UpdatedAt        string  `json:"updated_at"`
+	// LastTurnStartedAt／TurnRunning（2026-12-09 末轮会话）：TurnRunning=true
+	// 表示最后完成回合之后有一条 15 分钟内 promoted 的 sendText 消息（回合
+	// 进行中，turn_usage 尚未落行），此时 LastTurnStartedAt=该消息 time_created
+	// 且前端显示「开始 -」；LastTurnAt 语义不变（仍是最后完成回合的结束时间，
+	// 进行中也可为 null）。缺表/缺列/查询失败→false + nil（fail-open，绝不 500）。
+	LastTurnStartedAt *string `json:"last_turn_started_at"`
+	TurnRunning       bool    `json:"turn_running"`
+	UpdatedAt         string  `json:"updated_at"`
 	// SteerConsumed（2026-11-26 任务 1）＝本会话已被模型读到的插话 id
 	// （session_input.id，按注入时刻倒序、上限 statusbarSteerConsumedMax）：
 	// 注入侧据此标记/清理对应待发送气泡。四条件见 statusbarSteerConsumedSQL；
@@ -200,6 +207,8 @@ func (a *API) handleStatusbarSummary(w http.ResponseWriter, r *http.Request) {
 			resp.Requests = cnt.Requests
 			resp.SessionStartedAt = cnt.SessionStart
 			resp.LastTurnAt = cnt.LastTurn
+			resp.LastTurnStartedAt = cnt.LastTurnStart
+			resp.TurnRunning = cnt.TurnRunning
 			// providerId 仅在 row 包装层，sample 拿不到→单键 modelId 匹配
 			// （providerModelRules 各 modelId 窗口值无歧义冲突，见 helper 注释）。
 			resp.ContextWindow = contextWindowFor(s.Model, "")
@@ -222,7 +231,7 @@ func (a *API) handleStatusbarSummary(w http.ResponseWriter, r *http.Request) {
 			resp.CacheHitPct = sess.CacheHitAvgPct
 			if db, err := sql.Open("sqlite", analyze.RoDSN(a.zcodeDB)); err == nil {
 				resp.SessionStartedAt = sessionStartTime(db, sess.ID)
-				resp.LastTurnAt = sessionLastTurn(db, sess.ID)
+				resp.LastTurnStartedAt, resp.LastTurnAt, resp.TurnRunning = sessionTurnState(db, sess.ID)
 				db.Close()
 			}
 		}
@@ -615,6 +624,11 @@ type statusbarSidCounts struct {
 	CacheHitAvg  *float64 // 会话累计 Σcache_read/Σinput（sessionCacheHitAvg 同源）
 	SessionStart *string  // RFC3339：session.time_created（T6）
 	LastTurn     *string  // RFC3339：turn_usage MAX(completed_at)，model_usage 兜底（T6）
+	// LastTurnStart（2026-12-09）：进行中=该回合消息 time_created，否则=最后
+	// 完成回合 started_at（缺列→nil）；TurnRunning=是否正在对话（见
+	// sessionTurnState）。
+	LastTurnStart *string
+	TurnRunning   bool
 }
 
 // statusbarSidSQL 拼按会话取最新完成行的 SQL：usageLiveBaseSQL（sessExpr=
@@ -684,12 +698,17 @@ func (a *API) statusbarSummaryBySID(sid string) (usageLiveSample, statusbarSidCo
 	if err != nil || len(out) == 0 {
 		return usageLiveSample{}, statusbarSidCounts{}, false
 	}
+	// 末轮三态与 T6 起止时间共用同一 ro 连接（sessionTurnState 内含
+	// turn_usage/session_input 两次探测+查询，1s 轮询量级可接受）。
+	lastStart, lastEnd, running := sessionTurnState(db, sid)
 	return out[0].usageLiveSample, statusbarSidCounts{
-		Turns:        countBySession(db, sid, "turn_usage", "session_id"),
-		Requests:     countBySession(db, sid, "model_usage", "session_id"),
-		CacheHitAvg:  sessionCacheHitAvg(db, sid, cols["cache_read_input_tokens"]),
-		SessionStart: sessionStartTime(db, sid),
-		LastTurn:     sessionLastTurn(db, sid),
+		Turns:         countBySession(db, sid, "turn_usage", "session_id"),
+		Requests:      countBySession(db, sid, "model_usage", "session_id"),
+		CacheHitAvg:   sessionCacheHitAvg(db, sid, cols["cache_read_input_tokens"]),
+		SessionStart:  sessionStartTime(db, sid),
+		LastTurn:      lastEnd,
+		LastTurnStart: lastStart,
+		TurnRunning:   running,
 	}, true
 }
 
@@ -735,26 +754,87 @@ func sessionStartTime(db *sql.DB, sid string) *string {
 	return rfc3339Millis(ms.Int64)
 }
 
-// sessionLastTurn 是最后一轮完成时间（T6）：turn_usage MAX(completed_at)；
-// 表/列缺失→model_usage MAX(completed_at) 兜底（「最近一次完成请求」近似，
-// 回合完成=其末请求完成，两者正常情况下同步落库）。查询失败→nil fail-open。
+// sessionLastTurn 是最后一轮完成时间（T6，last_turn_at 的单值视图）：
+// turn_usage MAX(completed_at)；表/列缺失→model_usage MAX(completed_at) 兜底
+// （「最近一次完成请求」近似，回合完成=其末请求完成，两者正常情况下同步
+// 落库）。查询失败→nil fail-open。2026-12-09 起实现收敛到 sessionTurnState
+// 的结束时间分量——单点维护，防两条口径漂移。
 func sessionLastTurn(db *sql.DB, sid string) *string {
+	_, ended, _ := sessionTurnState(db, sid)
+	return ended
+}
+
+// statusbarTurnRunningWindow 是「进行中」判定的新鲜度窗口（15 分钟，沿用焦点
+// 会话 pinned≤15min 的现行口径）：最后完成回合之后即使有 promoted 的
+// sendText 消息，超窗即不算进行中。真库取证（2026-12-09）：249 个会话存在
+// 「promoted 消息晚于最后完成回合」的历史残留，绝大多数是数月前旧会话；无
+// 窗口会把它们永远显示成进行中。
+const statusbarTurnRunningWindow = 15 * time.Minute
+
+// sessionTurnState 是「末轮会话」展示三态（2026-12-09）：started=最后一轮
+// 开始时间、ended=最后完成回合的结束时间（last_turn_at 语义不变）、running=
+// 是否有回合进行中。后两者恒按「最后完成回合」取值，进行中时 ended 也不变。
+//
+// 进行中的判定（turn_usage 只在回合结束时落行，进行中回合没有行，只能
+// 推断）：session_input 存在 kind='sendText' ∧ status='promoted' ∧
+// time_created > 最后完成回合的 completed_at（无完成回合时只要存在）∧
+// time_created > now-15min 的行；命中时 started=该行 time_created。一手依据
+// （2026-12-09 只读探针）：已结束回合的 turn_usage.started_at 与对应用户消息
+// session_input.time_created 相差 ≤144ms，故「最后回合之后已提交、尚未落
+// 回合行」的新鲜用户消息即进行中的可靠信号。
+//
+// 缺表/缺列/查询失败一律 fail-open：running=false、started 退回最后完成回合
+// 的 started_at（缺列→nil）、ended 沿用 turn_usage 缺 completed_at 列时对
+// model_usage MAX(completed_at) 的现状兜底。sid 与全部比较值绑定参数（SQL
+// 红线）；running 查询由 (session_id,status) 索引定位本会话 promoted 区间
+// （同 statusbarSteerDrainSQL 的成本量级）。
+func sessionTurnState(db *sql.DB, sid string) (started, ended *string, running bool) {
+	var lastCompletedMs int64
+	hasCompleted := false
 	if cols, err := probeTableCols(db, "turn_usage"); err == nil && cols["completed_at"] {
+		startExpr := "NULL"
+		if cols["started_at"] {
+			startExpr = "started_at"
+		}
+		var startMS, endMS sql.NullInt64
+		if err := db.QueryRow(
+			"SELECT "+startExpr+", completed_at FROM turn_usage WHERE session_id = ?"+
+				" ORDER BY completed_at DESC LIMIT 1", sid).Scan(&startMS, &endMS); err == nil && endMS.Valid {
+			hasCompleted = true
+			lastCompletedMs = endMS.Int64
+			ended = rfc3339Millis(endMS.Int64)
+			if startMS.Valid {
+				started = rfc3339Millis(startMS.Int64)
+			}
+		}
+	} else {
 		var ms sql.NullInt64
 		if err := db.QueryRow(
-			"SELECT MAX(completed_at) FROM turn_usage WHERE session_id = ?", sid).
+			"SELECT MAX(completed_at) FROM model_usage WHERE session_id = ?", sid).
 			Scan(&ms); err == nil && ms.Valid {
-			return rfc3339Millis(ms.Int64)
+			hasCompleted = true
+			lastCompletedMs = ms.Int64
+			ended = rfc3339Millis(ms.Int64)
 		}
-		return nil
 	}
-	var ms sql.NullInt64
-	if err := db.QueryRow(
-		"SELECT MAX(completed_at) FROM model_usage WHERE session_id = ?", sid).
-		Scan(&ms); err != nil {
-		return nil
+	if cols, err := probeTableCols(db, "session_input"); err == nil &&
+		cols["session_id"] && cols["kind"] && cols["status"] && cols["time_created"] {
+		q := `SELECT time_created FROM session_input
+			WHERE session_id = ? AND kind = ? AND status = ? AND time_created > ?`
+		args := []any{sid, "sendText", "promoted",
+			time.Now().Add(-statusbarTurnRunningWindow).UnixMilli()}
+		if hasCompleted {
+			q += " AND time_created > ?"
+			args = append(args, lastCompletedMs)
+		}
+		q += " ORDER BY time_created DESC LIMIT 1"
+		var ms sql.NullInt64
+		if err := db.QueryRow(q, args...).Scan(&ms); err == nil && ms.Valid {
+			running = true
+			started = rfc3339Millis(ms.Int64)
+		}
 	}
-	return rfc3339Millis(ms.Int64)
+	return started, ended, running
 }
 
 // zcodeProviderConfigPath 是 ZCode 用户级 provider 配置（contextWindow 的

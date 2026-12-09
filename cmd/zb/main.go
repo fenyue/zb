@@ -3,7 +3,9 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -30,6 +32,7 @@ import (
 	"zb/internal/latency"
 	"zb/internal/ledger"
 	"zb/internal/mcp"
+	"zb/internal/mcpbridge"
 	"zb/internal/ops"
 	"zb/internal/parser"
 	"zb/internal/paths"
@@ -207,6 +210,12 @@ func main() {
 		// cmd/zb/agent_cli.go 自理（clone 的 dst 已存在/model 非法必须 exit 2，
 		// 禁走 main 的 err→exit 1 路径）。
 		os.Exit(cmdAgent(os.Args[2:]))
+	case "bridge":
+		// 远程 HTTP MCP 桥接（2026-12-09）：无子命令=ZCode 按 config.json
+		// 条目拉起的 stdio 桥接进程（stdout 只写 JSON-RPC 帧）；adopt/detach/
+		// status 维护条目。退出码 0/1/2 由 cmdBridge 自理（未知子命令必须 2，
+		// 禁走 main 的 err→exit 1 路径）。
+		os.Exit(cmdBridge(os.Args[2:]))
 	case "help", "-h", "--help":
 		usage()
 	default:
@@ -315,6 +324,16 @@ func usage() {
                                                    （读-改-写合并，幂等；路径全绝对）
   zb uninstall [--home H]                          移除本 exe 的 hook/MCP 注册（保留他人的）
   zb doctor [--home H] [--data D]                  体检（PASS/FAIL/SKIP+总结，任一 FAIL exit 1）
+  zb bridge adopt <name> [--home H] [--data D]     远程 HTTP MCP 桥接（2026-12-09）：把
+                                                   mcp.servers.<name> 从 http 切为 stdio
+                                                   （command=本 exe，本地应答 initialize/ping，
+                                                   上游连接 10s→20s 退避重试；密钥仍只存
+                                                   config.json；重启 ZCode 生效）
+  zb bridge detach <name> [--home H]               还原 adopt 前的条目（含全部原始键）
+  zb bridge status [name] [--home H] [--data D]    打印各 server 桥接状态（单行 JSON：
+                                                   bridged/direct/absent）
+  zb bridge [--data D] --name <name>               stdio 桥接进程（ZCode 按条目拉起；stdout
+                                                   只写 JSON-RPC 帧，日志走 stderr）
   zb ui [--data D] [--port-file P]                 开浏览器访问 Web UI（serve 未活则临时拉起，
                                                    Ctrl-C 退出并停止临时 serve）
   zb statusbar check|install|remove [--asar P] [--dataroot P] [--port N]
@@ -2482,6 +2501,9 @@ func cmdInstall(args []string) error {
 	if rep.RemovedStaleHooks > 0 || rep.RemovedStaleServers > 0 {
 		fmt.Printf("旧路径注册清理: hook %d 条、MCP server %d 个（防双注入）\n", rep.RemovedStaleHooks, rep.RemovedStaleServers)
 	}
+	if rep.BridgeRefreshed > 0 {
+		fmt.Printf("桥接条目: 刷新 %d 个的 command → %s（重启 ZCode 生效）\n", rep.BridgeRefreshed, exeAbs)
+	}
 	// 子代理 tools 自适应（搜索 key 配置轮）：按 config.json 现状
 	//（mcp.servers.exa 条目存在=启用，不深查 headers——Authorization 等
 	// 变体注册不误剔）定点增删 scout/architect 的 exa 引用——新机无
@@ -2584,6 +2606,247 @@ func cmdDoctor(args []string) error {
 		return fmt.Errorf("doctor 存在 FAIL 项（exit %d）", code)
 	}
 	return nil
+}
+
+// cmdBridge 是 `zb bridge` 子命令族入口：无二级词（或直接给 flag）=运行
+// stdio 桥接进程（ZCode 按 config.json 条目拉起）；adopt/detach/status
+// 维护 mcp.servers.<name>。退出码 0/1/2 自理。
+func cmdBridge(args []string) int {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return cmdBridgeRun(args)
+	}
+	switch args[0] {
+	case "adopt":
+		return cmdBridgeAdopt(args[1:])
+	case "detach":
+		return cmdBridgeDetach(args[1:])
+	case "status":
+		return cmdBridgeStatus(args[1:])
+	default:
+		fmt.Fprintf(os.Stderr, "未知 bridge 子命令: %s（可用: adopt/detach/status；无子命令=运行 stdio 桥接）\n", args[0])
+		return 2
+	}
+}
+
+// cmdBridgeRun 运行 stdio 桥接（--data/--name 与 dataFlag 口径一致）。
+func cmdBridgeRun(args []string) int {
+	fs := flag.NewFlagSet("bridge", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	data := dataFlag(fs)
+	name := fs.String("name", "", "上游服务器名（与 config.json 的 mcp.servers 键一致，如 exa）")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if len(fs.Args()) > 0 {
+		fmt.Fprintf(os.Stderr, "zb bridge: 未识别的参数: %s（先运行 zb bridge adopt <name>）\n", strings.Join(fs.Args(), " "))
+		return 2
+	}
+	dataAbs, err := filepath.Abs(*data)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "zb bridge: 解析 --data 失败: %v\n", err)
+		return 2
+	}
+	return mcpbridge.RunFromEnv(context.Background(), os.Stdin, os.Stdout, os.Stderr, dataAbs, *name)
+}
+
+// takeBridgeName 取出 bridge 子命令的位置参数 <name>（允许放在 flag 前；
+// flag 包遇到首个非 flag 即停止解析，故名字必须先摘出来）。args 首元素
+// 是 flag 时返回空名，由调用方在 fs.Parse 后用 fs.Arg(0) 兜底（支持
+// `status --home H exa` 这种 flag 在前的写法）。
+func takeBridgeName(args []string) (name string, rest []string) {
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		return args[0], args[1:]
+	}
+	return "", args
+}
+
+// cmdBridgeAdopt 把 mcp.servers.<name> 从 http 形态切到桥接形态。
+func cmdBridgeAdopt(args []string) int {
+	fs := flag.NewFlagSet("bridge adopt", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	home := homeFlag(fs)
+	data := dataFlag(fs)
+	name, rest := takeBridgeName(args)
+	if err := fs.Parse(rest); err != nil {
+		return 2
+	}
+	if name == "" {
+		if fs.NArg() == 1 {
+			name = fs.Arg(0)
+		} else {
+			fmt.Fprintln(os.Stderr, "用法: zb bridge adopt <name> [--home H] [--data D]")
+			return 2
+		}
+	} else if fs.NArg() > 0 {
+		fmt.Fprintln(os.Stderr, "用法: zb bridge adopt <name> [--home H] [--data D]")
+		return 2
+	}
+	homeAbs, err := absHome(*home)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: 解析用户主目录: %v\n", err)
+		return 1
+	}
+	exeAbs, err := absExe()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: 解析 exe 路径: %v\n", err)
+		return 1
+	}
+	dataAbs, err := filepath.Abs(*data)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: 解析 --data: %v\n", err)
+		return 1
+	}
+	cfgPath := cliops.ConfigPath(homeAbs)
+	prior := ""
+	if list, serr := cliops.BridgeStatuses(cfgPath, exeAbs, dataAbs); serr == nil {
+		for _, st := range list {
+			if st.Name == name {
+				prior = st.State
+			}
+		}
+	}
+	changed, err := cliops.BridgeAdopt(cfgPath, exeAbs, dataAbs, name)
+	if err != nil {
+		if errors.Is(err, cliops.ErrBridgeEntryNotFound) {
+			fmt.Fprintf(os.Stderr, "ERROR: mcp.servers.%s 不存在（先配置该 server 再 adopt）\n", name)
+			return 1
+		}
+		fmt.Fprintf(os.Stderr, "ERROR: 切换 mcp.servers.%s 为桥接形态: %v\n", name, err)
+		return 1
+	}
+	// 三种情况分开说：新切换 / 已桥接且刷新了 exe/数据目录 / 已桥接且无需写盘。
+	switch {
+	case prior == "bridged" && changed:
+		fmt.Printf("mcp.servers.%s 已刷新 exe/数据目录（command → %s；重启 ZCode 生效；缓存预热结果见 stderr）\n", name, exeAbs)
+	case prior == "bridged":
+		fmt.Printf("mcp.servers.%s 已是桥接形态且 exe/数据目录均为最新（无需写盘）\n", name)
+	default:
+		fmt.Printf("mcp.servers.%s 已切换为桥接形态（command → %s；重启 ZCode 生效；缓存预热结果见 stderr）\n", name, exeAbs)
+	}
+	return 0
+}
+
+// cmdBridgeDetach 从 env.ZB_BRIDGE_ORIGINAL 还原 adopt 前的条目。
+func cmdBridgeDetach(args []string) int {
+	fs := flag.NewFlagSet("bridge detach", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	home := homeFlag(fs)
+	name, rest := takeBridgeName(args)
+	if err := fs.Parse(rest); err != nil {
+		return 2
+	}
+	if name == "" {
+		if fs.NArg() == 1 {
+			name = fs.Arg(0)
+		} else {
+			fmt.Fprintln(os.Stderr, "用法: zb bridge detach <name> [--home H]")
+			return 2
+		}
+	} else if fs.NArg() > 0 {
+		fmt.Fprintln(os.Stderr, "用法: zb bridge detach <name> [--home H]")
+		return 2
+	}
+	homeAbs, err := absHome(*home)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: 解析用户主目录: %v\n", err)
+		return 1
+	}
+	changed, err := cliops.BridgeDetach(cliops.ConfigPath(homeAbs), name)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: 还原 mcp.servers.%s: %v\n", name, err)
+		return 1
+	}
+	if changed {
+		fmt.Printf("mcp.servers.%s 已还原为 adopt 前的条目（重启 ZCode 生效）\n", name)
+	} else {
+		fmt.Printf("mcp.servers.%s 无需还原（条目不存在或不是桥接形态）\n", name)
+	}
+	return 0
+}
+
+// bridgeStatusJSON 是 `zb bridge status` 的单行输出形状（CacheAge 转毫秒）。
+type bridgeStatusJSON struct {
+	Name           string `json:"name"`
+	State          string `json:"state"`
+	ExePath        string `json:"exePath,omitempty"`
+	ExeExists      bool   `json:"exeExists"`
+	CommandMatches bool   `json:"commandMatches"`
+	CacheAgeMS     int64  `json:"cacheAgeMs"`
+}
+
+// cmdBridgeStatus 打印各 server 的桥接状态（单行 JSON；可选 name 过滤）。
+func cmdBridgeStatus(args []string) int {
+	fs := flag.NewFlagSet("bridge status", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	home := homeFlag(fs)
+	data := dataFlag(fs)
+	name, rest := takeBridgeName(args)
+	if err := fs.Parse(rest); err != nil {
+		return 2
+	}
+	if name == "" {
+		switch fs.NArg() {
+		case 0:
+		case 1:
+			name = fs.Arg(0)
+		default:
+			fmt.Fprintln(os.Stderr, "用法: zb bridge status [name] [--home H] [--data D]")
+			return 2
+		}
+	} else if fs.NArg() > 0 {
+		fmt.Fprintln(os.Stderr, "用法: zb bridge status [name] [--home H] [--data D]")
+		return 2
+	}
+	homeAbs, err := absHome(*home)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: 解析用户主目录: %v\n", err)
+		return 1
+	}
+	exeAbs, err := absExe()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: 解析 exe 路径: %v\n", err)
+		return 1
+	}
+	dataAbs, err := filepath.Abs(*data)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: 解析 --data: %v\n", err)
+		return 1
+	}
+	list, err := cliops.BridgeStatuses(cliops.ConfigPath(homeAbs), exeAbs, dataAbs)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: 读取桥接状态: %v\n", err)
+		return 1
+	}
+	if name != "" {
+		selected := make([]cliops.BridgeStatus, 0, 1)
+		for _, st := range list {
+			if st.Name == name {
+				selected = append(selected, st)
+			}
+		}
+		if len(selected) == 0 {
+			selected = append(selected, cliops.BridgeStatus{Name: name, State: "absent"})
+		}
+		list = selected
+	}
+	out := make([]bridgeStatusJSON, 0, len(list))
+	for _, st := range list {
+		out = append(out, bridgeStatusJSON{
+			Name:           st.Name,
+			State:          st.State,
+			ExePath:        st.ExePath,
+			ExeExists:      st.ExeExists,
+			CommandMatches: st.CommandMatches,
+			CacheAgeMS:     st.CacheAge.Milliseconds(),
+		})
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: 序列化桥接状态: %v\n", err)
+		return 1
+	}
+	fmt.Println(string(raw))
+	return 0
 }
 
 func cmdUI(args []string) error {

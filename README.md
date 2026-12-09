@@ -84,7 +84,8 @@ bash scripts/build.sh          # Windows: scripts\build.cmd
 ```
 
 `install` 默认改写 `~/.zcode/cli/config.json`（可用 `--home` 指到临时目录做演练）；
-`uninstall` 只移除本 exe 的注册，不影响其他工具。跨平台装机、双机同步、数据迁移
+`uninstall` 只移除本 exe 的注册，不影响其他工具；指向本 exe 的桥接条目会先
+还原为原 http 条目。跨平台装机、双机同步、数据迁移
 与卸载回滚的完整步骤见 [docs/SETUP.md](docs/SETUP.md)。
 
 ### 数据根
@@ -129,13 +130,14 @@ bash scripts/build.sh          # Windows: scripts\build.cmd
 | `zb hint` | PostToolUse 报错时恰时注入教训 |
 | `zb posttool` / `zb steer` / `zb hook-stop` | 其余 hook 入口（见 `zb help`） |
 | `zb rule` | 围栏规则与路径白名单管理 |
-| `zb install` / `zb uninstall` / `zb doctor` | 注册 / 注销 / 体检 |
+| `zb install` / `zb uninstall` / `zb doctor` | 注册 / 注销（指向本 exe 的桥接条目先还原） / 体检 |
 
 ### 服务 / UI
 
 | 命令 | 作用 |
 | --- | --- |
 | `zb serve [--data D] [--port N] [--tools=a,b]` | MCP stdio + HTTP UI/API |
+| `zb bridge [adopt\|detach <name> \| status]` | http MCP 的 stdio 桥接（连接重试 + 本地缓存回放；adopt 切换 / detach 还原） |
 | `zb ui [--data D]` | 打开浏览器 UI |
 | `zb analyze [--since D] [--until D] [--backfill]` | 用量聚合 + 错误聚类 + 会话体检 |
 | `zb obs-report ...` | 观测报告（四指标 + 注入字节） |
@@ -189,7 +191,7 @@ bash scripts/build.sh          # Windows: scripts\build.cmd
 
 **Token 速度状态条**（ZCode 输入框下方，实拍）：实时显示输出速率、上下文占用
 （K + 百分比）、缓存命中率、本会话轮次与请求数；点击展开详情浮层——生成速度、
-首字延迟、会话开始 / 末轮完成 / 数据时刻（见浮层）：
+首字延迟、会话开始 / 末轮会话（开始 - 结束，进行中显示开始 -）/ 数据时刻（见浮层）：
 
 ![状态条实拍](docs/screenshots/statusbar-live.png)
 

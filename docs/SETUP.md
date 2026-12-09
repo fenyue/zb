@@ -140,7 +140,27 @@ zb uninstall        # 只移除本 exe 的 hook/MCP 注册，不影响其他工�
 数据根不会自动删除；确认不再需要后手动删。若曾用 `zb cutover` 切换过旧 md
 机制，可 `zb cutover --rollback` 还原（AGENTS.md 快照 + 目录归位）。
 
-## ⑩ 常见问题
+## ⑩ exa 连接桥接（可选）
+
+ZCode 连 http MCP 的首个请求硬顶 5 秒且不重试，网络慢时容易超时，超时的会话
+整场用不上该工具。`zb bridge adopt exa` 把 exa 条目改成由 zb 转发：连接阶段先
+给 10 秒、不通再试一次给 20 秒（规则写死在代码里）；initialize / tools/list 用
+本地缓存（`<db 目录的同级>/bridge/exa/cache.json`）应答，adopt 时联网预热一次
+（失败只告警，首次会话仍会同步请求上游），刷新失败后后台按 30s/60s/120s 重试。
+重试与失败留痕在同目录 `retry.jsonl`（密钥已脱敏）。
+
+```bash
+zb bridge adopt exa    # 切换（只动 exa 一个条目），重启 ZCode 生效
+zb bridge status      # 查看桥接状态（单行 JSON）
+zb bridge detach exa  # 还原为原 http 条目
+```
+
+切换/还原前会备份 `config.json.bridge.bak-<时间>`：**整份配置的副本，含明文
+密钥**，滚动留 3 份，不需要时请手工删除。`zb uninstall` 也会先还原指向本 exe
+的桥接条目；`zb doctor` 有「桥接入口」检查。已知局限：取消请求的通知不会映射
+到上游（影响很小）；缓存无硬过期，工具清单可无限回放。**macOS 真机未验**。
+
+## ⑪ 常见问题
 
 **hook 不生效**：ZCode 只在启动时读配置——改完 `install`/`uninstall` 需重启
 ZCode。`zb doctor` 可核对注册与 exe 路径是否一致。

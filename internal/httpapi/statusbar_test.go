@@ -6,6 +6,7 @@ package httpapi
 // WithStatusbarAsar 注入，禁触碰真机 Program Files 与真实 ~/.zcode。
 
 import (
+	"database/sql"
 	"encoding/binary"
 	"encoding/json"
 	"io"
@@ -135,6 +136,28 @@ func TestStatusbarSummaryFixture(t *testing.T) {
 // 10000/100.0）恒异于 fallback，用作「精确命中」的分辨信号。
 func TestStatusbarSummaryBySID(t *testing.T) {
 	dbPath := buildLiveFixture(t, true, true, 10000)
+	// 2026-12-09 末轮会话：buildLiveFixture 的 turn_usage 无 started_at 列
+	// （本用例补列并给两会话的末轮行确定值），且无 session_input 表→
+	// turn_running 恒 false（缺表 fail-open）；last_turn_started_at=各会话
+	// MAX(completed_at) 那行的 started_at：sess_l=t_l3 1700000010500、
+	// sess_b=t_b1 1700000014500。
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	for _, q := range []string{
+		`ALTER TABLE turn_usage ADD COLUMN started_at INTEGER`,
+		`UPDATE turn_usage SET started_at = 1700000010500
+			WHERE session_id = 'sess_l' AND completed_at = 1700000013000`,
+		`UPDATE turn_usage SET started_at = 1700000014500
+			WHERE session_id = 'sess_b' AND completed_at = 1700000015000`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			db.Close()
+			t.Fatalf("exec %q: %v", q, err)
+		}
+	}
+	db.Close()
 	ts := httptest.NewServer(newTestAPI(t, seedStore(t), WithZCodeDB(dbPath)).Handler())
 	defer ts.Close()
 
@@ -145,7 +168,8 @@ func TestStatusbarSummaryBySID(t *testing.T) {
 		return map[string]any{"ok": m["ok"], "tok_s": m["tok_s"], "ttft_ms": m["ttft_ms"],
 			"ctx_tokens": m["ctx_tokens"], "cache_hit_pct": m["cache_hit_pct"],
 			"turns": m["turns"], "requests": m["requests"],
-			"session_started_at": m["session_started_at"], "last_turn_at": m["last_turn_at"]}
+			"session_started_at": m["session_started_at"], "last_turn_at": m["last_turn_at"],
+			"last_turn_started_at": m["last_turn_started_at"], "turn_running": m["turn_running"]}
 	}
 	get := func(t *testing.T, query string) map[string]any {
 		t.Helper()
@@ -170,7 +194,8 @@ func TestStatusbarSummaryBySID(t *testing.T) {
 	// 会话起止=sess_l 同值（焦点恰为 sess_l）。
 	fallback := map[string]any{"ok": true, "tok_s": 100.0, "ttft_ms": 4520.0,
 		"ctx_tokens": 50000.0, "cache_hit_pct": 51.7, "turns": nil, "requests": nil,
-		"session_started_at": rfc(1700000000000), "last_turn_at": rfc(1700000013000)}
+		"session_started_at": rfc(1700000000000), "last_turn_at": rfc(1700000013000),
+		"last_turn_started_at": rfc(1700000010500), "turn_running": false}
 
 	// ① 合法 sid 精确返回该会话值：sess_b→lb0（异于 fallback 即证精确）；
 	// sess_l→lu0（与 fallback 数值同形，焦点恰好重合）。T4：sess_b→turn_usage
@@ -182,11 +207,13 @@ func TestStatusbarSummaryBySID(t *testing.T) {
 	eq(t, get(t, "?sid=sess_b"), map[string]any{"ok": true, "tok_s": 33.3,
 		"ttft_ms": 800.0, "ctx_tokens": 10000.0, "cache_hit_pct": 100.0,
 		"turns": 1.0, "requests": 1.0,
-		"session_started_at": rfc(1700000001000), "last_turn_at": rfc(1700000015000)}, "sid=sess_b")
+		"session_started_at": rfc(1700000001000), "last_turn_at": rfc(1700000015000),
+		"last_turn_started_at": rfc(1700000014500), "turn_running": false}, "sid=sess_b")
 	eq(t, get(t, "?sid=sess_l"), map[string]any{"ok": true, "tok_s": 100.0,
 		"ttft_ms": 4520.0, "ctx_tokens": 50000.0, "cache_hit_pct": 51.7,
 		"turns": 3.0, "requests": 6.0,
-		"session_started_at": rfc(1700000000000), "last_turn_at": rfc(1700000013000)}, "sid=sess_l")
+		"session_started_at": rfc(1700000000000), "last_turn_at": rfc(1700000013000),
+		"last_turn_started_at": rfc(1700000010500), "turn_running": false}, "sid=sess_l")
 
 	// ② 非法 sid 形态（符号/超长/带斜杠/空值）一律回落三档且 200。
 	for _, bad := range []string{"draft!!", strings.Repeat("a", 256), "a/b", ""} {
@@ -201,6 +228,119 @@ func TestStatusbarSummaryBySID(t *testing.T) {
 
 	// ④ 合法形态但 model_usage 无该会话行→回落三档。
 	eq(t, get(t, "?sid=sess_missing"), fallback, "sid=sess_missing")
+}
+
+// TestStatusbarSummaryTurnRunning 覆盖「末轮会话」进行中推断（2026-12-09）：
+// 在一个临时库里造 session/turn_usage/session_input/model_usage 最小表，验证
+// ①最后完成回合后 10s 的 promoted sendText→进行中，开始=该消息时间、结束仍是
+// 最后完成回合；②同形态消息但在 16 分钟前（超 15min 新鲜窗）→不进行中，开始
+// 退回最后完成回合 started_at；③无完成回合+新鲜消息→进行中且 last_turn_at
+// =null（回合结束时间尚未落行）。列类型照 buildLiveFixture 的真库子集。
+func TestStatusbarSummaryTurnRunning(t *testing.T) {
+	now := time.Now().UnixMilli()
+	rfc := func(ms int64) string { return time.UnixMilli(ms).UTC().Format(time.RFC3339) }
+	// build 建最小库：turnCompleted<=0 时该会话不造完成回合行（case ③）；
+	// promoted 为各 promoted sendText 行的 time_created（同值写 time_updated）。
+	build := func(t *testing.T, sess string, turnStarted, turnCompleted int64, promoted ...int64) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "db.sqlite")
+		db, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatalf("sql.Open: %v", err)
+		}
+		defer db.Close()
+		must := func(q string, args ...any) {
+			t.Helper()
+			if _, err := db.Exec(q, args...); err != nil {
+				t.Fatalf("exec %q: %v", q, err)
+			}
+		}
+		must(`CREATE TABLE session(id TEXT PRIMARY KEY, title TEXT, time_created INTEGER)`)
+		must(`INSERT INTO session(id,title,time_created) VALUES(?,?,?)`, sess, "末轮会话", now-3600000)
+		must(`CREATE TABLE turn_usage(session_id TEXT, turn_id TEXT, model_request_count INTEGER,
+			status TEXT, started_at INTEGER, completed_at INTEGER)`)
+		if turnCompleted > 0 {
+			must(`INSERT INTO turn_usage(session_id,turn_id,model_request_count,status,started_at,completed_at)
+				VALUES(?,?,?,?,?,?)`, sess, "t1", 1, "completed", turnStarted, turnCompleted)
+		}
+		must(`CREATE TABLE session_input (
+			id TEXT PRIMARY KEY NOT NULL, session_id TEXT NOT NULL, kind TEXT NOT NULL,
+			delivery TEXT NOT NULL, payload TEXT NOT NULL DEFAULT '', admitted_sequence INTEGER,
+			promoted_sequence INTEGER, promoted_message_id TEXT, status TEXT NOT NULL,
+			status_reason TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL)`)
+		for i, at := range promoted {
+			must(`INSERT INTO session_input(id,session_id,kind,delivery,payload,admitted_sequence,
+				promoted_sequence,promoted_message_id,status,status_reason,time_created,time_updated)
+				VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+				"si"+strconv.Itoa(i), sess, "sendText", "startNow", "", i+1, i+1, "", "promoted", "", at, at)
+		}
+		// sid 精确分支要求 model_usage 有该会话的有效完成行（statusbarSummaryBySID
+		// 前置条件），与末轮三态无关：恒造一行最近完成请求。
+		must(`CREATE TABLE model_usage(id TEXT PRIMARY KEY, session_id TEXT, model_id TEXT,
+			started_at INTEGER, input_tokens INTEGER, output_tokens INTEGER, status TEXT,
+			agent TEXT, query_source TEXT, first_token_at INTEGER, completed_at INTEGER,
+			time_to_first_token_ms INTEGER)`)
+		must(`INSERT INTO model_usage(id,session_id,model_id,started_at,input_tokens,output_tokens,
+			status,agent,query_source,first_token_at,completed_at,time_to_first_token_ms)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, "m1", sess, "GLM-5.3", now-60000, 1000, 100,
+			"completed", "zcode-agent", "main_turn", now-59900, now-59000, 100)
+		return path
+	}
+	get := func(t *testing.T, query string, dbPath string) map[string]any {
+		t.Helper()
+		ts := httptest.NewServer(newTestAPI(t, seedStore(t), WithZCodeDB(dbPath)).Handler())
+		defer ts.Close()
+		code, m := getJSON(t, ts.URL+"/api/statusbar/summary"+query)
+		if code != 200 || m["ok"] != true {
+			t.Fatalf("GET summary%q: code=%d m=%#v", query, code, m)
+		}
+		return m
+	}
+
+	// ① 最后完成回合（started now-8min / completed now-7min）后 10s 发来
+	// promoted 消息→进行中；开始=消息时刻，结束仍是最后完成回合。
+	completedStart, completedEnd, msgAt := now-480000, now-420000, now-10000
+	m := get(t, "?sid=sess_run", build(t, "sess_run", completedStart, completedEnd, msgAt))
+	if m["turn_running"] != true {
+		t.Fatalf("① turn_running = %#v, 期望 true", m["turn_running"])
+	}
+	if got, want := m["last_turn_started_at"], rfc(msgAt); got != want {
+		t.Fatalf("① last_turn_started_at = %#v, 期望 %s", got, want)
+	}
+	if got, want := m["last_turn_at"], rfc(completedEnd); got != want {
+		t.Fatalf("① last_turn_at = %#v, 期望 %s（结束语义不变）", got, want)
+	}
+
+	// ② 同形态消息但在 16 分钟前（>15min 窗口）→不进行中；开始退回最后
+	// 完成回合的 started_at。
+	completedEnd = now - 20*60*1000
+	completedStart = completedEnd - 60000
+	staleAt := completedEnd + 4*60*1000 // 回合后 4 分钟，但距今 16 分钟
+	m = get(t, "?sid=sess_idle", build(t, "sess_idle", completedStart, completedEnd, staleAt))
+	if m["turn_running"] != false {
+		t.Fatalf("② turn_running = %#v, 期望 false", m["turn_running"])
+	}
+	if got, want := m["last_turn_started_at"], rfc(completedStart); got != want {
+		t.Fatalf("② last_turn_started_at = %#v, 期望 %s（最后完成回合 started_at）", got, want)
+	}
+	if got, want := m["last_turn_at"], rfc(completedEnd); got != want {
+		t.Fatalf("② last_turn_at = %#v, 期望 %s", got, want)
+	}
+
+	// ③ 无完成回合（turn_usage 该会话无行）+ 10s 前消息→进行中且 last_turn_at
+	// =null（结束要等回合落行；turn_usage 已有 completed_at 列，不回退
+	// model_usage）。
+	noneAt := now - 10000
+	m = get(t, "?sid=sess_new", build(t, "sess_new", 0, 0, noneAt))
+	if m["turn_running"] != true {
+		t.Fatalf("③ turn_running = %#v, 期望 true", m["turn_running"])
+	}
+	if got, want := m["last_turn_started_at"], rfc(noneAt); got != want {
+		t.Fatalf("③ last_turn_started_at = %#v, 期望 %s", got, want)
+	}
+	if v, ok := m["last_turn_at"]; !ok || v != nil {
+		t.Fatalf("③ last_turn_at 应存在且显式 null，got %#v", v)
+	}
 }
 
 func TestStatusbarConfigRoundTrip(t *testing.T) {

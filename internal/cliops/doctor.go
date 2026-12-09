@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -22,6 +23,7 @@ import (
 	"unicode/utf16"
 
 	"zb/internal/httpapi"
+	"zb/internal/mcpbridge"
 	"zb/internal/store"
 )
 
@@ -213,6 +215,11 @@ func Doctor(home, dataDir, exePath string) *DoctorReport {
 		r.add("MCP 注册", StatusPass, fmt.Sprintf("mcp.servers.zb → %s serve", exePath))
 	}
 
+	// ②' 桥接入口（2026-12-09）：mcp.servers 里的桥接条目逐个核对 env 能否
+	// 解析、command 指向的 exe 是否存在、缓存年龄。未 adopt=SKIP（不是错）；
+	// 解析失败/exe 缺失=FAIL（症状与会话缺 exa 相同，必须显式暴露）。
+	r.addCheckBridge(cfg, existed, dataDir)
+
 	// ③ 库可开 + entry 计数（无库文件=FAIL 提示 import；Open 只对已有库无副作用）。
 	indexPath := filepath.Join(dataDir, store.IndexDBFile)
 	if _, err := os.Stat(indexPath); os.IsNotExist(err) {
@@ -367,6 +374,82 @@ func Doctor(home, dataDir, exePath string) *DoctorReport {
 	// "none"；单文件读失败跳过（fail-open）。
 	r.addCheckMemoryIndex(home)
 	return r
+}
+
+// addCheckBridge 是 doctor ②'「桥接入口」检查：对 mcp.servers 里每个桥接
+// 条目核对 env.ZB_BRIDGE_* 能否解析、command 指向的 exe 是否存在、缓存文件
+// 年龄。无桥接条目=SKIP（未 adopt 不是错误）；解析失败或 exe 缺失=FAIL
+// （该症状与「会话缺 exa」相同，必须显式暴露而不是静默）。缓存缺失不算
+// FAIL（桥接会退化为首启同步请求上游）。
+func (r *DoctorReport) addCheckBridge(cfg map[string]any, existed bool, dataDir string) {
+	if cfg == nil || !existed {
+		r.add("桥接入口", StatusSkip, "config.json 不可读/不存在，跳过")
+		return
+	}
+	mcp, _ := cfg["mcp"].(map[string]any)
+	servers, _ := mcp["servers"].(map[string]any)
+	names := make([]string, 0, len(servers))
+	for name, v := range servers {
+		entry, ok := v.(map[string]any)
+		if ok && mcpbridge.IsBridged(entry) {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		r.add("桥接入口", StatusSkip, "无桥接条目（zb bridge adopt <name> 启用）")
+		return
+	}
+	sort.Strings(names)
+	// 缓存路径按条目自身 args 的 --data/--name 解析（桥接进程实际用的值），
+	// 不用 CLI 的 --data 推导：doctor 的 --data 与条目 adopt 时的数据目录可
+	// 能不同（多数据根/迁移场景）。
+	var failParts, okParts, failNames []string
+	for _, name := range names {
+		entry, _ := servers[name].(map[string]any)
+		if _, _, perr := mcpbridge.ParseBridged(entry); perr != nil {
+			failParts = append(failParts, fmt.Sprintf("%s: %v", name, perr))
+			failNames = append(failNames, name)
+			continue
+		}
+		exe := cmdString(entry["command"])
+		if info, serr := os.Stat(exe); serr != nil || info.IsDir() {
+			failParts = append(failParts, fmt.Sprintf("%s: command 指向的 exe 不存在或不可用: %s", name, exe))
+			failNames = append(failNames, name)
+			continue
+		}
+		args, _ := entry["args"].([]any)
+		entryData, entryName, argsOK := mcpbridge.ParseBridgeArgs(args)
+		if !argsOK {
+			failParts = append(failParts, fmt.Sprintf("%s: args 缺少 --data/--name，无法定位缓存目录", name))
+			failNames = append(failNames, name)
+			continue
+		}
+		if info, serr := os.Stat(entryData); serr != nil || !info.IsDir() {
+			failParts = append(failParts, fmt.Sprintf("%s: args 指向的数据目录不存在或不是目录: %s", name, entryData))
+			failNames = append(failNames, name)
+			continue
+		}
+		cachePath := filepath.Join(filepath.Dir(entryData), "bridge", entryName, mcpbridge.CacheFileName)
+		if info, serr := os.Stat(cachePath); serr == nil {
+			okParts = append(okParts, fmt.Sprintf("%s: 缓存年龄 %s", name, time.Since(info.ModTime()).Round(time.Minute)))
+		} else if os.IsNotExist(serr) {
+			okParts = append(okParts, fmt.Sprintf("%s: 无缓存（首启同步请求上游）", name))
+		} else {
+			failParts = append(failParts, fmt.Sprintf("%s: 缓存不可读: %v", name, serr))
+			failNames = append(failNames, name)
+		}
+	}
+	if len(failParts) > 0 {
+		detail := strings.Join(failParts, "；")
+		if len(okParts) > 0 {
+			detail += "（正常项：" + strings.Join(okParts, "；") + "）"
+		}
+		detail += "；修复：检查 mcp.servers." + strings.Join(failNames, "、") +
+			" 的 env 后重启 ZCode；或运行 zb bridge detach <name>；或从 config.json.bridge.bak-* 手工恢复"
+		r.add("桥接入口", StatusFail, detail)
+		return
+	}
+	r.add("桥接入口", StatusPass, strings.Join(okParts, "；"))
 }
 
 // 注入面体积体检阈值（doctor ⑨⑩；提案 #1/#5 配套防线）。

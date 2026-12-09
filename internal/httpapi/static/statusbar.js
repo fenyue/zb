@@ -710,7 +710,8 @@
       '<span style="opacity:.75">上下文</span><b>' + fmtCtx(j) + ' tokens</b>' +
       '<span style="opacity:.75">缓存命中</span><b>' + cache + '</b>' +
       '<span style="opacity:.75">会话开始</span><b>' + esc(fmtClock(j.session_started_at)) + '</b>' +
-      '<span style="opacity:.75">末轮完成</span><b>' + esc(fmtClock(j.last_turn_at)) + '</b>' +
+      '<span style="opacity:.75">末轮会话</span><b>' + esc(fmtClock(j.last_turn_started_at) +
+        (j.turn_running === true ? ' -' : ' - ' + fmtClock(j.last_turn_at))) + '</b>' +
       '<span style="opacity:.75">数据时刻</span><b>' + esc(fmtClock(j.updated_at)) + '</b>' +
       '</div>' +
       // 闲时代价提示行（任务 2）：仅 off_peak_running === true 出现；文案与
