@@ -614,6 +614,10 @@
     var anchor = ensureBar();
     if (!anchor) return;
     lastSummary = j;
+    // 失败徽标段（2026-12-08）：计数来自 summary 标量；curSid 记请求时捕获的
+    // sid（徽标点击立即拉列表用，禁响应到达时现读）。
+    curSid = sid;
+    renderFail(j);
     renderOffPeak(j);
     // 插话气泡灰显/清理只认请求 sid：气泡归属仍逐条校验 data-session-id
     // （别的会话的清单 id 即使同名也不碰）。两段各自吞异常，render 其余逻辑
@@ -692,8 +696,7 @@
     var j = lastSummary || {};
     // 字号受 /statusbar 设置页 font_size 驱动（T10）：数据行=fs-1、标题=
     // fs-2、脚注=fs-3（默认 16 → 15/14/13，与硬编码期观感等效）。
-    var fs = (cfg && typeof cfg.font_size === 'number' && cfg.font_size >= 8)
-      ? cfg.font_size : 16;
+    var fs = uiFontSize();
     var tok = (typeof j.tok_s === 'number' && isFinite(j.tok_s))
       ? j.tok_s.toFixed(1) : '–';
     var ttft = (typeof j.ttft_ms === 'number' && isFinite(j.ttft_ms))
@@ -743,6 +746,9 @@
     if (ev) { ev.stopPropagation(); ev.preventDefault(); }
     if (pop && pop.isConnected) { closePop(); return; }
     if (!bar || !bar.isConnected) return;
+    // 双向互斥：失败浮层开着时点状态条先收它——否则两面板叠放，且失败浮层
+    // 继续每秒拉列表（空轮询）。
+    closeFailPop();
     pop = document.createElement('div');
     pop.id = POP_ID;
     pop.style.cssText = POP_BASE + popTheme();
@@ -753,6 +759,317 @@
     document.addEventListener('click', popOutside, true);
     document.addEventListener('keydown', popKey, true);
     window.addEventListener('resize', closePop);
+  }
+
+  // ---------- 失败请求徽标与浮层（2026-12-08） ----------
+  // summary 只带标量 fail_count/fail_last_at（0=无失败）；点击「⚠ N」开独立
+  // 浮层，打开期间每 tick 拉 /api/statusbar/failures?sid= 取列表。口径与
+  // 服务端同源：当前会话＋直接子会话、status='error'、排除闲时哨兵与取消。
+  // 不变量：
+  //   ① error_message 来自第三方 provider，是**不可信文本**——一律
+  //      createElement+textContent 渲染，本段禁用 innerHTML（XSS 红线，结构
+  //      断言见 statusbarjs_test.go）；
+  //   ② 徽标 N=0 整段（含前置分隔点）隐藏；徽标点击 stopPropagation，不触
+  //      发整条 bar 的详情浮层；
+  //   ③ 仅浮层打开时拉列表（无合法 sid 视为空列表），拉取失败显示
+  //      「(状态条服务未响应)」，空列表显示「无失败记录」；
+  //   ④ 同 (agent,error_type,message) 聚合为一行「×N」：服务端按
+  //      started_at DESC 下发，故组内首次出现的时刻即最新（末次）时间；
+  //   ⑤ 面板 position:fixed 不参与流布局、无入场动画（终值同步直写不变量）；
+  //   ⑥ dispose/徽标消失即收浮层；在途响应按序号丢弃（防旧列表覆盖新列表）。
+  var FAIL_POP_ID = 'zb-statusbar-fail-pop';
+  var FAIL_STYLE_ID = 'zb-statusbar-fail-style';
+
+  // uiFontSize 设置页 font_size 的统一取法（状态条/两个浮层同源；T10 口径：
+  // ≥8 才认，缺省 16）。失败浮层内部类用 em 相对这根等比缩放；闭包内函数
+  // 声明提升，popHTML（主详情浮层）同用此根。
+  function uiFontSize() {
+    return (cfg && typeof cfg.font_size === 'number' && cfg.font_size >= 8)
+      ? cfg.font_size : 16;
+  }
+  var FAIL_MAX_MSG = 500; // 单条错误全文展示上限（超出截断+…；真机样本 max 192）
+  var failPop = null;     // 失败浮层（打开时才存在）
+  var failRows = null;    // 最近一次列表（null=尚未拉到）
+  var failErr = false;    // 最近一次拉取失败标记
+  var failSeq = 0;        // 在途请求序号：只认最新一次响应
+  var failTotal = 0;      // summary 的全量失败数（徽标 N／浮层「共 X 条」来源）
+  var failStamp = '';     // 上次渲染的内容签名（未变不重建 DOM，保滚动/选区）
+  var curSid = null;      // 最近一次 render 的请求 sid（徽标点击立即拉取用）
+
+  // 徽标用琥珀警示色（与闲时段同源，每 tick 重取跟随主题）；面板只定排版，
+  // 亮暗底色仍走 POP_BASE+popTheme（与主详情浮层同一判法）。
+  var FAIL_STYLE = '.zb-sb-fail{white-space:nowrap;cursor:pointer}'
+    + '.zb-sb-fail-pop{max-height:min(60vh,320px);overflow-y:auto;overflow-x:hidden;'
+    + 'white-space:normal;user-select:text;-webkit-user-select:text}'
+    + '.zb-sb-fail-note{font-size:0.69em;opacity:.65;padding:2px 0}'
+    + '.zb-sb-fail-row{padding:5px 0;border-top:1px solid rgba(128,128,128,0.25)}'
+    + '.zb-sb-fail-head{font-size:0.69em;opacity:.75;margin-bottom:2px}'
+    + '.zb-sb-fail-msg{font-size:0.75em;white-space:pre-wrap;word-break:break-word}';
+
+  function failEnsureStyle() {
+    try {
+      if (document.getElementById && document.getElementById(FAIL_STYLE_ID)) return;
+      var st = document.createElement('style');
+      st.setAttribute('id', FAIL_STYLE_ID);
+      st.textContent = FAIL_STYLE;
+      var head = document.head || document.documentElement;
+      if (head) head.appendChild(st);
+    } catch (eStyle) { /* 样式注入失败仍可弹层（只是没有排版观感） */ }
+  }
+
+  // failN 从 summary 取失败数（非数字/负/non-finite→0，fail-open 隐藏）。
+  function failN(j) {
+    var n = j ? j.fail_count : 0;
+    return (typeof n === 'number' && isFinite(n) && n > 0) ? Math.floor(n) : 0;
+  }
+
+  // renderFail 失败徽标段：N=0 整段隐藏（含分隔点）；徽标懒建挂在 bar 末尾
+  // （bar 被宿主挪走后 createBar 重建 refs，自然跟着重建）。
+  function renderFail(j) {
+    if (!refs) return;
+    if (!refs.faildot) {
+      refs.faildot = mkSpan(bar, '·');
+      refs.fail = mkSpan(bar, '');
+      refs.fail.className = 'zb-sb-fail';
+      refs.fail.style.cursor = 'pointer';
+      refs.fail.setAttribute('title', '失败请求详情（点击查看）');
+      refs.fail.addEventListener('click', onFailClick);
+    }
+    var n = failN(j);
+    failTotal = n;
+    // fail_last_at 消费点：徽标 title 直接给出最近失败时刻（列表要点击才拉，
+    // 悬停即能判断「是不是刚才这波」；0=无失败不追加）。
+    var last = (j && typeof j.fail_last_at === 'number' && isFinite(j.fail_last_at))
+      ? j.fail_last_at : 0;
+    refs.fail.title = '失败请求详情（点击查看）' +
+      (last > 0 ? ' · 最近失败 ' + failHHMM(last) : '');
+    var on = n > 0;
+    refs.fail.style.color = offPeakColor(); // 琥珀警示色（主题自适应）
+    refs.fail.textContent = on ? '⚠ ' + n : '';
+    refs.fail.style.display = on ? '' : 'none';
+    refs.faildot.style.display = on ? '' : 'none';
+    if (!on && failPop) closeFailPop(); // 失败清零/切会话：浮层数据已失效
+  }
+
+  // failHHMM 是失败行时间显示（本地时区 HH:MM；非法→'–'）。
+  function failHHMM(ms) {
+    if (typeof ms !== 'number' || !isFinite(ms)) return '–';
+    var d = new Date(ms);
+    if (isNaN(d.getTime())) return '–';
+    var p2 = function (v) { return v < 10 ? '0' + v : '' + v; };
+    return p2(d.getHours()) + ':' + p2(d.getMinutes());
+  }
+
+  // failAgent 去掉引擎给子代理会话加的 zcode- 前缀（显示更短；空值占位）。
+  function failAgent(a) {
+    var s = (typeof a === 'string') ? a.replace(/^zcode-/, '') : '';
+    return s === '' ? '–' : s;
+  }
+
+  // failTrunc 截断错误全文（纯长度限制；不解释/不改写第三方文本）。
+  function failTrunc(s) {
+    var t = (typeof s === 'string') ? s : '';
+    return t.length > FAIL_MAX_MSG ? t.slice(0, FAIL_MAX_MSG) + '…' : t;
+  }
+
+  // failGroup 按 (agent,error_type,message) 聚合（服务端新在前：组内首个
+  // 出现的 started_at 即末次时刻）。
+  function failGroup(list) {
+    var out = [], idx = Object.create(null);
+    for (var i = 0; i < list.length; i++) {
+      var r = list[i];
+      if (!r || typeof r !== 'object') continue; // 畸形行静默跳过
+      var agent = failAgent(r.agent);
+      var type = (typeof r.error_type === 'string') ? r.error_type : '';
+      var msg = (typeof r.error_message === 'string') ? r.error_message : '';
+      var key = agent + '\u0000' + type + '\u0000' + msg;
+      var g = idx[key];
+      if (!g) {
+        g = idx[key] = { at: r.started_at, agent: agent, type: type, msg: msg, n: 0 };
+        out.push(g);
+      }
+      g.n++;
+    }
+    return out;
+  }
+
+  // failNoteEl 建一行说明文字（空态/错误态/计数共用）。
+  function failNoteEl(text) {
+    var d = document.createElement('div');
+    d.className = 'zb-sb-fail-note';
+    d.textContent = text;
+    return d;
+  }
+
+  // failRowEl 建一行失败记录（createElement+textContent，禁 innerHTML：
+  // error_message 是第三方不可信文本）。
+  function failRowEl(g) {
+    var row = document.createElement('div');
+    row.className = 'zb-sb-fail-row';
+    var head = document.createElement('div');
+    head.className = 'zb-sb-fail-head';
+    var parts = [failHHMM(g.at), g.agent];
+    if (g.type) parts.push(g.type);
+    if (g.n > 1) parts.push('×' + g.n); // 时刻只印一次（行首＝组内最新一次）
+    head.textContent = parts.join(' · ');
+    row.appendChild(head);
+    var msg = document.createElement('div');
+    msg.className = 'zb-sb-fail-msg';
+    msg.textContent = failTrunc(g.msg) || '（无错误信息）';
+    row.appendChild(msg);
+    return row;
+  }
+
+  // failSig 内容签名：三态＋全量总数＋聚合行序列。每 tick 数据未变时签名
+  // 相同→不重建 DOM（每秒重建会毁滚动位置与用户选区，「可复制」名存实亡）。
+  function failSig() {
+    if (failErr) return 'err\u0001' + failTotal;
+    if (!failRows) return 'wait\u0001' + failTotal;
+    var gs = failGroup(failRows);
+    var s = 'list\u0001' + failTotal + '\u0001' + failRows.length;
+    for (var i = 0; i < gs.length; i++) {
+      s += '\u0001' + gs[i].at + '\u0002' + gs[i].agent + '\u0002' + gs[i].type
+        + '\u0002' + gs[i].msg + '\u0002' + gs[i].n;
+    }
+    return s;
+  }
+
+  // renderFailPop 重建浮层内容（只在浮层打开时调用；三态：拉取失败/空/列表）。
+  // 签名未变直接返回；重建前后保存/恢复 scrollTop。
+  function renderFailPop() {
+    if (!failPop || !failPop.parentNode) return;
+    var sig = failSig();
+    if (sig === failStamp) return;
+    failStamp = sig;
+    var keepTop = failPop.scrollTop || 0;
+    while (failPop.children.length) failPop.removeChild(failPop.children[0]);
+    failPop.appendChild(failNoteEl('zb 状态条 · 失败请求（当前会话＋子代理）'));
+    if (failErr) {
+      failPop.appendChild(failNoteEl('(状态条服务未响应)'));
+    } else if (!failRows) {
+      failPop.appendChild(failNoteEl('拉取中…'));
+    } else {
+      // 「共 X 条」取 summary 的 fail_count（全量），列表只有最近 50 条——
+      // 两个数字语义不同，文案写明。
+      var total = failTotal > failRows.length ? failTotal : failRows.length;
+      failPop.appendChild(failNoteEl('显示最近 ' + failRows.length + ' 条（共 ' + total + ' 条）'));
+      var groups = failGroup(failRows);
+      if (!groups.length) {
+        failPop.appendChild(failNoteEl('无失败记录'));
+      } else {
+        for (var i = 0; i < groups.length; i++) failPop.appendChild(failRowEl(groups[i]));
+        failPop.appendChild(failNoteEl('同一条错误聚合显示 ×N · 时间为本地 · 可选中复制'));
+      }
+    }
+    if (keepTop) failPop.scrollTop = keepTop; // 重建不把用户滚回顶部
+  }
+
+  function positionFailPop() {
+    if (!failPop || !bar) return;
+    var br = bar.getBoundingClientRect();
+    var pr = failPop.getBoundingClientRect();
+    var left = br.left;
+    if (left + pr.width > window.innerWidth - 8) left = window.innerWidth - pr.width - 8;
+    if (left < 8) left = 8;
+    failPop.style.left = left + 'px';
+    failPop.style.bottom = (window.innerHeight - br.top + 6) + 'px';
+  }
+
+  // refreshFailPop 每 tick 跟随主题/字体重设面板样式并重画（数据 1s 节奏；
+  // 内容未变时 renderFailPop 内部短路，不动 DOM）。
+  function refreshFailPop() {
+    if (!failPop || !failPop.parentNode) return;
+    failPop.style.cssText = POP_BASE + popTheme() +
+      (cfg && cfg.font_family ? 'font-family:' + cfg.font_family + ';' : '');
+    failPop.style.maxWidth = '420px'; // 失败全文更宽；不在 cssText 里重复覆盖
+    failPop.style.fontSize = uiFontSize() + 'px'; // cssText 重置后回写字号
+    // POP_BASE 内联 user-select:none 会压过类里的 user-select:text：错误全文
+    // 要可选中复制，cssText 每次重设后必须显式回写（含 -webkit- 前缀）。
+    failPop.style.userSelect = 'text';
+    failPop.style.webkitUserSelect = 'text';
+    renderFailPop();
+    positionFailPop();
+  }
+
+  function failPopOutside(ev) {
+    if (failPop && !failPop.contains(ev.target) && !(bar && bar.contains(ev.target))) closeFailPop();
+  }
+  function failPopKey(ev) { if (ev.key === 'Escape') closeFailPop(); }
+
+  function closeFailPop() {
+    if (failPop && failPop.parentNode) failPop.parentNode.removeChild(failPop);
+    failPop = null;
+    failRows = null;
+    failErr = false;
+    failStamp = '';
+    failSeq++; // 在途响应作废
+    document.removeEventListener('click', failPopOutside, true);
+    document.removeEventListener('keydown', failPopKey, true);
+    window.removeEventListener('resize', closeFailPop);
+  }
+
+  function openFailPop() {
+    if (!bar) return;
+    if (pop) closePop(); // 主详情浮层让位（同一锚点只留一个浮层）
+    failRows = null;
+    failErr = false;
+    failStamp = '';
+    failPop = document.createElement('div');
+    failPop.id = FAIL_POP_ID;
+    failPop.className = 'zb-sb-fail-pop'; // 滚动/换行/可选中（样式单例注入）
+    failPop.style.cssText = POP_BASE + popTheme();
+    failPop.style.maxWidth = '420px';
+    // 字号跟随设置页 font_size（内部类用 em 相对这根等比缩放，真机反馈 12-08）
+    failPop.style.fontSize = uiFontSize() + 'px';
+    failPop.style.userSelect = 'text';
+    failPop.style.webkitUserSelect = 'text';
+    if (cfg && cfg.font_family) failPop.style.fontFamily = cfg.font_family;
+    document.body.appendChild(failPop);
+    failEnsureStyle();
+    renderFailPop();
+    positionFailPop();
+    document.addEventListener('click', failPopOutside, true);
+    document.addEventListener('keydown', failPopKey, true);
+    window.addEventListener('resize', closeFailPop);
+    if (curSid) fetchFailures(curSid);
+  }
+
+  // onFailClick 徽标点击：stopPropagation 不触发 bar 的详情浮层；再点收起。
+  function onFailClick(ev) {
+    if (ev) { ev.stopPropagation(); ev.preventDefault(); }
+    if (failPop && failPop.parentNode) { closeFailPop(); return; }
+    openFailPop();
+  }
+
+  // fetchFailures 拉失败列表（浮层打开期间每 tick 一次；序号只认最新响应，
+  // 慢请求乱序到达不会覆盖新列表）。响应体契约=数组（服务端恒 [] 非 null）。
+  function fetchFailures(sid) {
+    if (disposed || !sid) return;
+    var seq = ++failSeq;
+    fetch(BASE + '/api/statusbar/failures?sid=' + encodeURIComponent(sid)).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).then(function (list) {
+      if (disposed || seq !== failSeq || !failPop || !failPop.parentNode) return;
+      failRows = Array.isArray(list) ? list : [];
+      failErr = false;
+      refreshFailPop();
+    }).catch(function () {
+      if (disposed || seq !== failSeq || !failPop || !failPop.parentNode) return;
+      failRows = null;
+      failErr = true;
+      refreshFailPop();
+    });
+  }
+
+  // failTick 每 tick 门控（tick 内调用点）：仅浮层打开时才拉列表——关闭态
+  // 零请求，避免常驻轮询；无合法 sid（draft）视为空列表，不回落全局查询。
+  function failTick(sid) {
+    if (!failPop || !failPop.parentNode) return;
+    if (sid) { fetchFailures(sid); return; }
+    failRows = [];
+    failErr = false;
+    refreshFailPop();
   }
 
   // ---------- 左侧栏 zb 按钮（T3 重做：运行时克隆参考按钮） ----------
@@ -1390,15 +1707,19 @@
     fsClearComposer(); // 热更新后残留内联 display 会永久藏住 composer
     fsExitUntil = 0;
     closePop();
+    closeFailPop(); // 失败浮层（DOM/监听/在途响应序号）随实例清空
     fsStop();
     closeOverlay();
     rmById(BAR_ID);
     rmById(POP_ID);
+    rmById(FAIL_POP_ID);
     rmById(SIDE_ID);
     rmById(OV_ID);
     rmById(HOT_SCRIPT_ID);
     rmById(STEER_STYLE_ID); // 灰显样式死节点：换代后新实例按需重注，回滚不残留
+    rmById(FAIL_STYLE_ID);  // 失败浮层样式同上
     bar = null; pop = null; sideBtn = null;
+    failPop = null; failRows = null; failErr = false; curSid = null;
     // 插话收尾状态随实例清空（换代/回滚复活后从零计次，不跨实例记忆；
     // 快照清空后，换代瞬间前后注入的气泡无基线＝不灰显不删，退回现状）。
     // 灰显标记一并摘除：属性与 class 分别查（宿主 re-render 可能只抹其一），
@@ -1425,6 +1746,7 @@
   function resume() {
     disposed = false;
     bar = null; pop = null; sideBtn = null; refs = null;
+    failPop = null; failRows = null; failErr = false; curSid = null;
     mode = ''; flowBad = 0;
     failCnt = 0;
     shown = false;
@@ -1533,6 +1855,8 @@
         failCnt++;
         if (failCnt >= FAIL_HIDE_AFTER) setVis(false); // 隐身不删，恢复即重现
       });
+      // 失败浮层打开时每 tick 拉一次列表（仅打开时；门控在 failTick 内）。
+      failTick(sid);
     }
     // 侧栏按钮每 tick 探测重插；独立 try/catch，异常禁波及胶囊主路径。
     try { ensureSideButton(); } catch (eSide) { /* 静默 */ }

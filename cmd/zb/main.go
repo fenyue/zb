@@ -1739,8 +1739,10 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-// mcpHitCmd 构造 MCP 调用的留痕命令面摘要（工具短名 + exe/save_to/首个
-// 写型路径值），供 guard-hits 审计回看（无 command/file_path 可记）。
+// mcpHitCmd 构造 MCP 调用的留痕命令面摘要（工具短名 + 命令/路径面），供
+// guard-hits 审计回看（无 command/file_path 可记）。wait/batch 的
+// cmd/argv/commands[].exe 同样落痕（2026-12-09 双评审 P2：被拒调用此前
+// 只剩工具名，无法复盘执行了什么），各段截断后进 hits。
 func mcpHitCmd(toolName string, input map[string]any) string {
 	short := toolName
 	if i := strings.LastIndex(short, "__"); i >= 0 {
@@ -1748,13 +1750,89 @@ func mcpHitCmd(toolName string, input map[string]any) string {
 	}
 	var b strings.Builder
 	b.WriteString(short)
+	switch short {
+	case "wait":
+		if s := strings.TrimSpace(mcpInputString(input, "cmd")); s != "" {
+			b.WriteString(" cmd=" + truncateRunesCLI(s, 200))
+			return b.String()
+		}
+		if argv := mcpInputStrings(input, "argv"); len(argv) > 0 {
+			b.WriteString(" argv=" + truncateRunesCLI(strings.Join(argv, " "), 200))
+			return b.String()
+		}
+	case "batch":
+		var exes []string
+		if v, ok := mcpInputValue(input, "commands"); ok {
+			if arr, ok := v.([]any); ok {
+				for _, it := range arr {
+					m, ok := it.(map[string]any)
+					if !ok {
+						continue
+					}
+					if exe := strings.TrimSpace(mcpInputString(m, "exe")); exe != "" {
+						exes = append(exes, exe)
+					}
+					if len(exes) >= 8 {
+						break
+					}
+				}
+			}
+		}
+		if len(exes) > 0 {
+			b.WriteString(" commands=" + truncateRunesCLI(strings.Join(exes, ","), 200))
+			return b.String()
+		}
+	}
 	for _, k := range []string{"exe", "save_to", "output_path", "output", "path"} {
-		if s, ok := input[k].(string); ok && strings.TrimSpace(s) != "" {
+		if s := mcpInputString(input, k); strings.TrimSpace(s) != "" {
 			b.WriteString(" " + k + "=" + s)
 			break
 		}
 	}
 	return b.String()
+}
+
+// mcpInputValue MCP tool_input 取值：执行侧 encoding/json→结构体对键名
+// 大小写不敏感，留痕口径跟随（小写精确键优先，否则折叠匹配）。
+func mcpInputValue(input map[string]any, key string) (any, bool) {
+	if v, ok := input[key]; ok {
+		return v, true
+	}
+	for k, v := range input {
+		if strings.EqualFold(k, key) {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
+// mcpInputString 大小写不敏感取字符串值（缺失/类型不符=空串）。
+func mcpInputString(input map[string]any, key string) string {
+	v, ok := mcpInputValue(input, key)
+	if !ok {
+		return ""
+	}
+	s, _ := v.(string)
+	return s
+}
+
+// mcpInputStrings 大小写不敏感取字符串数组（JSON 解码的 []any 形态）。
+func mcpInputStrings(input map[string]any, key string) []string {
+	v, ok := mcpInputValue(input, key)
+	if !ok {
+		return nil
+	}
+	arr, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(arr))
+	for _, it := range arr {
+		if s, ok := it.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // cmdHint 是 PostToolUse 恰时注入 hook 的进程壳（A8）。退出码恒 0：

@@ -154,6 +154,16 @@ type statusbarSummary struct {
 	// 段并提示插话代价。查询失败/无合法 sid 恒 false（fail-open：宁可不提示，
 	// 不误报）。
 	OffPeakRunning bool `json:"off_peak_running"`
+	// FailCount／FailLastAt（2026-12-08）＝本会话及其直接子会话的失败请求数
+	// 与最近一次失败的发起时刻（ms，0=无失败）：注入侧据此渲染「⚠ N」徽标，
+	// N=0 隐藏、title 用 FailLastAt 显示「最近失败 HH:MM」。口径与失败列表
+	// 端点完全同源（同一谓词常量 statusbarFailWhere，仅取 count/max 两个
+	// 标量）：status='error' ∧ cancelled_by_user=0 ∧ query_source IN
+	// ('main_turn','subagent') ∧ error_message 非闲时哨兵。查询失败/无合法
+	// sid 恒 0/0（fail-open：宁可不提示，不误报；徽标数字是服务端 int，前端
+	// 可信任）。
+	FailCount  int   `json:"fail_count"`
+	FailLastAt int64 `json:"fail_last_at"`
 }
 
 // handleStatusbarSummary 是 GET /api/statusbar/summary：带合法 ?sid= 且该
@@ -178,6 +188,9 @@ func (a *API) handleStatusbarSummary(w http.ResponseWriter, r *http.Request) {
 		// 的会话，宁缺勿错（不得误删/误报别的会话）。
 		resp.SteerConsumed, resp.SteerInjectedAt, resp.SteerDrainAt = a.steerConsumedWithAt(sid)
 		resp.OffPeakRunning = a.offPeakRunning(sid)
+		// 失败徽标标量（2026-12-08）：与 /api/statusbar/failures 同一谓词，
+		// 只取 count/max（查询本体 <1ms，不含开连接，不需要缓存）；失败/无行恒 0/0。
+		resp.FailCount, resp.FailLastAt = a.statusbarFailStats(sid)
 		if s, cnt, ok := a.statusbarSummaryBySID(sid); ok {
 			resp.TokS = &s.TokS
 			resp.TTFTMs = &s.TTFTMs
@@ -377,6 +390,139 @@ func (a *API) steerConsumedWithAt(sid string) ([]string, map[string]int64, int64
 func (a *API) steerConsumed(sid string) []string {
 	ids, _, _ := a.steerConsumedWithAt(sid)
 	return ids
+}
+
+// ---------- 失败请求徽标与列表（2026-12-08） ----------
+
+// statusbarFailuresMax 是失败列表单次下发上限（summary 只给 count/last 两个
+// 标量，列表按需拉取，每 tick 打开浮层时最多 50 行——上限只约束传输量，徽标
+// 的 N 是 COUNT(*) 全量，不受此截断）。
+const statusbarFailuresMax = 50
+
+// statusbarFailWhere 是失败口径的单一定义（列表 SQL 与统计 SQL 共用，禁两处
+// 手抄漂移）：status='error'（用户取消的真实形态 status='cancelled' 自然不进，
+// 真库 45 行）∧ cancelled_by_user=0（2026-12-08 双评审口径锁：合成形态
+// status='error' ∧ cancelled_by_user=1 也不进——真库现状无此形态，但引擎
+// 未来可能把取消记成 error，测试用夹具锁死）∧
+// query_source IN ('main_turn','subagent')（session_title/compact 等内部请求
+// 不算——它们与用户会话共用 session_id，双 scout 真库取证 17 行）∧
+// error_message 排除两个闲时哨兵（'off_peak_round_completed'/
+// 'off_peak_cancelled'：语义是「闲时回合正常结束」，不是失败）。
+//
+// 范围=当前 sid ＋ 直接子会话（session.parent_id 一层）：全库会话树绝大多数
+// 只有一层，不搞递归 CTE（selection_side_chat 等子会话由 parent_id 口径
+// 自然涵盖）。
+//
+// 致命项「1 秒轮询」：`+mu.status`/`+mu.query_source` 前的一元 + 禁止规划器
+// 拿这两列当索引驱动（model_usage_query_source_idx 会扫全部 main_turn 行，
+// 同 statusbarSteerConsumedSQL 注记的坑）；加 + 后 OR 走 MULTI-INDEX OR，
+// 两个分支都落到 model_usage_session_turn_idx(session_id=?)，子查询落
+// session_parent_idx(parent_id=?)。查询本体 <1ms（不含开连接），不需要缓存。
+// 计划由 TestStatusbarFailuresQueryPlan 锁。
+//
+// 全参数化（sid/status/来源/哨兵都是绑定值，SQL 红线）；error_message 为
+// NULL 的行被 NOT IN 连同 NULL 语义排除——真库 error 行 100% 填充，方向是
+// 少数不报（安全侧），不为此加 COALESCE 改变口径。cancelled_by_user 列在
+// 真 schema 恒存在（not null default 0）；万一未来缺列，查询报错→fail-open
+// 0/[]（安全侧，不回退成另一套口径）。
+const statusbarFailWhere = `(mu.session_id = ?1 OR mu.session_id IN
+       (SELECT s.id FROM session s WHERE s.parent_id = ?1))
+  AND +mu.status = ?2 AND +mu.cancelled_by_user = 0
+  AND +mu.query_source IN (?3, ?4)
+  AND mu.error_message NOT IN (?5, ?6)`
+
+// statusbarFailureListSQL 取失败列表（新在前，上限 statusbarFailuresMax）。
+// error_message 是第三方 provider 文本（不可信）：本端点只下发原文，前端
+// 渲染一律 createElement+textContent（XSS 红线，见 statusbar.js）。
+var statusbarFailureListSQL = fmt.Sprintf(`SELECT mu.started_at, COALESCE(mu.model_id, ''),
+       COALESCE(mu.agent, ''), COALESCE(mu.error_type, ''),
+       COALESCE(mu.error_message, '')
+FROM model_usage mu
+WHERE `+statusbarFailWhere+`
+ORDER BY mu.started_at DESC LIMIT %d`, statusbarFailuresMax)
+
+// statusbarFailStatSQL 取失败统计（count 全量＋最近失败发起时刻 ms，无行→
+// 0）：summary 徽标标量用，谓词与列表同源。
+var statusbarFailStatSQL = `SELECT COUNT(*), COALESCE(MAX(mu.started_at), 0)
+FROM model_usage mu
+WHERE ` + statusbarFailWhere
+
+// statusbarFailArgs 是两条 SQL 的绑定参数（顺序与 ?1..?6 对应；单点定义防
+// 调用两侧错位）。
+func statusbarFailArgs(sid string) []any {
+	return []any{sid, "error", "main_turn", "subagent",
+		"off_peak_round_completed", "off_peak_cancelled"}
+}
+
+// statusbarFailure 是失败列表一行。字段值原样来自 model_usage（agent/
+// model_id/error_type/error_message 可空列在 SQL 侧 COALESCE 成空串），
+// JSON 键供注入侧渲染；**error_message 按不可信文本处理**。
+type statusbarFailure struct {
+	StartedAt    int64  `json:"started_at"` // ms（本会话失败请求的发起时刻）
+	Model        string `json:"model_id"`
+	Agent        string `json:"agent"`
+	ErrorType    string `json:"error_type"`
+	ErrorMessage string `json:"error_message"`
+}
+
+// statusbarFailuresBySID 在只读连接上取 sid 及其直接子会话的失败列表
+// （ro 现开现关，同 statusbarSummaryBySID 口径）。任何失败（缺表/缺列/老
+// schema/坏库/锁忙/无合法 sid）→空切片：fail-open，前端显示空态，绝不 500。
+func (a *API) statusbarFailuresBySID(sid string) []statusbarFailure {
+	out := []statusbarFailure{}
+	if sid == "" || a.zcodeDB == "" {
+		return out
+	}
+	db, err := sql.Open("sqlite", analyze.RoDSN(a.zcodeDB))
+	if err != nil {
+		return out
+	}
+	defer db.Close()
+	rows, err := db.Query(statusbarFailureListSQL, statusbarFailArgs(sid)...)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var f statusbarFailure
+		if err := rows.Scan(&f.StartedAt, &f.Model, &f.Agent, &f.ErrorType, &f.ErrorMessage); err != nil {
+			return out // 已收行照常下发（部分列表仍有效，同上注释）
+		}
+		out = append(out, f)
+	}
+	if err := rows.Err(); err != nil {
+		return out // 同上：部分清单仍然有效
+	}
+	return out
+}
+
+// statusbarFailStats 取失败统计（count/最近发起时刻 ms）：同一个 ro 连接跑
+// 一条聚合 SQL。任何失败→0/0（fail-open：徽标不出现，宁缺勿错）。
+func (a *API) statusbarFailStats(sid string) (int, int64) {
+	if sid == "" || a.zcodeDB == "" {
+		return 0, 0
+	}
+	db, err := sql.Open("sqlite", analyze.RoDSN(a.zcodeDB))
+	if err != nil {
+		return 0, 0
+	}
+	defer db.Close()
+	var n int
+	var last int64
+	if err := db.QueryRow(statusbarFailStatSQL, statusbarFailArgs(sid)...).Scan(&n, &last); err != nil {
+		return 0, 0
+	}
+	return n, last
+}
+
+// handleStatusbarFailures 是 GET /api/statusbar/failures?sid=：失败请求列表
+// （打开失败浮层时才拉，每 tick 一次）。CORS 同 summary（注入页 origin 不定，
+// 本机回环 + GET 只读零敏感面）。响应体恒为数组：无 sid/非法 sid/查无/查询
+// 失败皆 `[]`（绝不 null，绝不 500）。无合法 sid 刻意不回落焦点会话（那是
+// 别的窗口的会话，宁缺勿错）。
+func (a *API) handleStatusbarFailures(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	writeJSON(w, http.StatusOK, a.statusbarFailuresBySID(parseSid(r)))
 }
 
 // statusbarOffPeakTTL 是 off_peak_running 的缓存窗（2026-11-26 任务 2）：

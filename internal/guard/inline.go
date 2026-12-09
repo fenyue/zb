@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -293,16 +294,139 @@ func buildArgv(exe string, args []string) string {
 	return strings.Join(parts, " ")
 }
 
+// inputValFold 从 MCP tool_input 取值：执行侧 encoding/json→结构体对键名
+// 大小写不敏感（`CMD`/`EXE`/`ARGS` 都会被接收），围栏只读小写键会被大写
+// 变体绕过（2026-12-09 双评审 P2）。小写精确键优先，否则折叠匹配。
+func inputValFold(input map[string]any, key string) (any, bool) {
+	if v, ok := input[key]; ok {
+		return v, true
+	}
+	for k, v := range input {
+		if strings.EqualFold(k, key) {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
+// inputStrFold 大小写不敏感取字符串值（缺失/类型不符=空串）。
+func inputStrFold(input map[string]any, key string) string {
+	v, ok := inputValFold(input, key)
+	if !ok {
+		return ""
+	}
+	s, _ := v.(string)
+	return s
+}
+
+// inputSliceFold 大小写不敏感取字符串数组（JSON 解码的 []any 形态）。
+func inputSliceFold(input map[string]any, key string) []string {
+	v, ok := inputValFold(input, key)
+	if !ok {
+		return nil
+	}
+	return stringsFromAny(v)
+}
+
+// inputCwd 取工具输入里显式声明的 cwd（仅绝对形态生效），否则回退调用方
+// cwd。绝对判定用 filepath.IsAbs 或包内 absPathForm：后者识别跨平台路径
+// 形态（如 Windows 盘符样本在 macOS/Linux 上的测试），保证判定不随运行
+// 平台漂移。wait/batch 执行侧仍用 filepath.IsAbs 拒绝相对 cwd——围栏这里
+// 只取分析基准，不改变执行面校验，二者职责不同。
+func inputCwd(input map[string]any, cwd string) string {
+	if c := strings.TrimSpace(inputStrFold(input, "cwd")); c != "" &&
+		(filepath.IsAbs(c) || absPathForm(c)) {
+		return c
+	}
+	return cwd
+}
+
+// analyzeWaitCommand 分析 wait 的条件命令面（2026-12-09）：cmd/argv 此前
+// 不在 mcpWriteKeys 写型键集合内，wait type=cmd 的命令完全绕过围栏。判定
+// 与 run_exec 同源：argv→buildArgv 后走结构化 argv 通道；cmd 串由工具直接
+// `cmd /c`（Windows）或 `/bin/sh -c`（Unix）执行，不经 bash→MSYS 转译，
+// 故同样按 argvChannel=true 判定（否则 `cmd /c scripts\deploy-e.cmd` 这类
+// 与 run_exec 同文本的命令会被 R-shell-cmd-msys 误拒）。既有规则不放宽；
+// argv 优先于 cmd，与执行面一致。
+//
+// 已知边界（与 run_exec 同病，本层未建模、不新增判定）：
+//   - cmd.exe 的 `&` 串联与 `%VAR%` 展开按字面文本分析；
+//   - Windows 原生 copy/xcopy/robocopy 未进 writeTargets。
+//
+// handled=false 表示非 cmd 类型且无命令字段，交回通用写型键扫描。
+func analyzeWaitCommand(input map[string]any, cwd, projectRoot, session string,
+	tempDirs, protectDirs []string, rf RulesFile, offPeak bool) (Verdict, bool) {
+	typ := inputStrFold(input, "type")
+	cmdStr := inputStrFold(input, "cmd")
+	argv := inputSliceFold(input, "argv")
+	if strings.TrimSpace(typ) != "cmd" && strings.TrimSpace(cmdStr) == "" && len(argv) == 0 {
+		return Verdict{}, false
+	}
+	base := inputCwd(input, cwd)
+	if len(argv) > 0 {
+		return analyze(buildArgv(argv[0], argv[1:]), base, projectRoot, session,
+			tempDirs, protectDirs, 0, rf, true, offPeak), true
+	}
+	if strings.TrimSpace(cmdStr) != "" {
+		return analyze(cmdStr, base, projectRoot, session,
+			tempDirs, protectDirs, 0, rf, true, offPeak), true
+	}
+	return Verdict{Decision: DecisionAllow}, true // 参数错误由 wait 工具自报
+}
+
+// analyzeBatchCommands 逐条分析 batch 的 commands[].exe/args（2026-12-09，
+// 与 wait 同类缺口）：每条与 run_exec 同源走结构化 argv 通道，首个非放行
+// 判定即返回（与 run_exec 单条语义一致）；cwd 取该条 cwd（绝对才生效）。
+// exe 先 TrimSpace 再送 buildArgv：batch 执行侧先 trim 再 LookPath，不 trim
+// 会让 `{"exe":" cmd",…}` 的引号首词绕过 cmd 分支识别（双评审 P1）。
+// commands 缺失/为空/无一条可识别时 handled=false，交回通用写型键扫描
+// （格式异常不 panic）。
+func analyzeBatchCommands(input map[string]any, cwd, projectRoot, session string,
+	tempDirs, protectDirs []string, rf RulesFile, offPeak bool) (Verdict, bool) {
+	cv, ok := inputValFold(input, "commands")
+	if !ok {
+		return Verdict{}, false
+	}
+	arr, ok := cv.([]any)
+	if !ok || len(arr) == 0 {
+		return Verdict{}, false
+	}
+	handled := false
+	for _, it := range arr {
+		m, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		exe := strings.TrimSpace(inputStrFold(m, "exe"))
+		if exe == "" {
+			continue
+		}
+		handled = true
+		base := inputCwd(m, cwd)
+		v := analyze(buildArgv(exe, inputSliceFold(m, "args")), base, projectRoot, session,
+			tempDirs, protectDirs, 0, rf, true, offPeak)
+		if v.Decision != DecisionAllow {
+			return v, true
+		}
+	}
+	if !handled {
+		return Verdict{}, false
+	}
+	return Verdict{Decision: DecisionAllow}, true
+}
+
 // AnalyzeMCP MCP 工具调用判定入口（main.go 对 mcp__* 前缀工具调用）：
 //   - run_exec：argv 合成命令 → 既有 Bash 判定面（含 PS/cmd/解释器分支）
 //   - run_script：语言载荷 → 不透明脚本判定面
 //   - net_fetch：save_to → Write 目标判定面
+//   - wait：type=cmd 的 cmd 串 / argv → 与 run_exec 同源命令判定面
+//   - batch：commands[].exe/args → 逐条与 run_exec 同源判定
 //   - 其它工具：写型键名扫描 → Write 目标判定面
 //
 // offPeak 闲时折档（2026-11-25 残面收敛）：与 AnalyzeSessionOffPeak 同语义，
-// run_exec/net_fetch/写型键扫描三路的「项目外∧白名单外 ask」折 deny；查询
-// 失败 fail-open 由调用方保证（main.go 恒传 false）。run_script 不透明载荷
-// 已是 deny 面（R-inline-write），无 ask 需折。
+// run_exec/net_fetch/wait/batch/写型键扫描各路的「项目外∧白名单外 ask」折
+// deny；查询失败 fail-open 由调用方保证（main.go 恒传 false）。run_script
+// 不透明载荷已是 deny 面（R-inline-write），无 ask 需折。
 func AnalyzeMCP(toolName string, input map[string]any, cwd, projectRoot, session string,
 	tempDirs, protectDirs []string, rf RulesFile, offPeak bool) Verdict {
 	short := toolName
@@ -311,10 +435,10 @@ func AnalyzeMCP(toolName string, input map[string]any, cwd, projectRoot, session
 	}
 	switch short {
 	case "run_exec":
-		exe, _ := input["exe"].(string)
-		args := stringsFromAny(input["args"])
+		exe := inputStrFold(input, "exe")
+		args := inputSliceFold(input, "args")
 		base := cwd
-		if c, ok := input["cwd"].(string); ok && strings.TrimSpace(c) != "" {
+		if c := inputStrFold(input, "cwd"); strings.TrimSpace(c) != "" {
 			base = c
 		}
 		// zb exp 载荷面（2026-11-28 P1-2）：exe=zb 且首个 arg=exp 时，run
@@ -327,14 +451,28 @@ func AnalyzeMCP(toolName string, input map[string]any, cwd, projectRoot, session
 		cmd := buildArgv(exe, args)
 		return analyze(cmd, base, projectRoot, session, tempDirs, protectDirs, 0, rf, true, offPeak)
 	case "run_script":
-		lang, _ := input["lang"].(string)
-		code, _ := input["code"].(string)
+		lang := inputStrFold(input, "lang")
+		code := inputStrFold(input, "code")
 		return analyzeOpaque(lang, code, cwd, projectRoot, session, tempDirs, protectDirs, rf)
 	case "net_fetch":
-		if dest, ok := input["save_to"].(string); ok && strings.TrimSpace(dest) != "" {
+		if dest := inputStrFold(input, "save_to"); strings.TrimSpace(dest) != "" {
 			return analyzeFilePath(dest, RuleToolWrite, "", "", cwd, projectRoot, session, tempDirs, protectDirs, rf, offPeak)
 		}
 		return Verdict{Decision: DecisionAllow}
+	case "wait":
+		// wait type=cmd 的命令此前不在写型键集合内，完全绕过围栏
+		// （2026-12-09）：补与 run_exec 同源的命令分析。
+		if v, handled := analyzeWaitCommand(input, cwd, projectRoot, session,
+			tempDirs, protectDirs, rf, offPeak); handled {
+			return v
+		}
+	case "batch":
+		// batch 的 commands[].exe/args 同类缺口（2026-12-09）：逐条按
+		// run_exec argv 通道分析，首个违规优先。
+		if v, handled := analyzeBatchCommands(input, cwd, projectRoot, session,
+			tempDirs, protectDirs, rf, offPeak); handled {
+			return v
+		}
 	}
 	// 通用写型键扫描：任一目标非放行即返回该判定（首个违规优先）。
 	for _, p := range mcpWritePaths(input) {

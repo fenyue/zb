@@ -178,6 +178,9 @@ func (a *API) Handler() http.Handler {
 	// 复用 usageLiveDB 焦点三档、config 走写 token、state 汇总 asar 注入态
 	// （install/remove 端点刻意不做：UAC 弹窗只由 CLI 手动发起，致命项 #2）。
 	mux.HandleFunc("GET /api/statusbar/summary", a.handleStatusbarSummary)
+	// 失败请求列表（2026-12-08）：状态条「⚠ N」徽标点击后按需拉取（summary
+	// 只带 count/last 标量，列表单独端点避免每 tick 白传几 KB）。
+	mux.HandleFunc("GET /api/statusbar/failures", a.handleStatusbarFailures)
 	mux.HandleFunc("GET /api/statusbar/config", a.handleStatusbarConfigGet)
 	mux.HandleFunc("POST /api/statusbar/config", a.handleStatusbarConfigPost)
 	// 双派开关（2026-12-02）：三源 scout/reviewer/architect 布尔配置，

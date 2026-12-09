@@ -624,6 +624,516 @@ func TestStatusbarJSSteerRequestSidPinned(t *testing.T) {
 	}
 }
 
+// TestStatusbarJSServeFailMarkers 锁失败徽标/浮层契约（2026-12-08）：summary
+// 标量键、列表端点、徽标与浮层锚点、聚合/空态/失败态文案、dispose 清理，
+// 以及 XSS 结构红线——失败段内不得出现 innerHTML（错误文本只走
+// createElement+textContent）。
+func TestStatusbarJSServeFailMarkers(t *testing.T) {
+	js := string(StatusbarJS())
+	// 统一剥注释后匹配：红线说明文字允许出现术语，但真实代码/文案必须在位。
+	code := zbjsStripJSComments(js)
+	for _, mark := range []string{
+		// summary 契约键的真实消费点（后端 statusbarSummary 同名）
+		"j.fail_count",
+		"j.fail_last_at", // 徽标 title「最近失败 HH:MM」的数据来源
+		"最近失败 ",
+		// 列表端点（打开浮层时每 tick 拉）
+		"/api/statusbar/failures?sid=",
+		// 徽标与浮层锚点
+		"⚠ ",
+		"zb-statusbar-fail-pop",
+		"zb-sb-fail",
+		// 样式类必须真的挂到浮层上（只定义类名不应用＝滚动/换行/可复制失效）
+		"className = 'zb-sb-fail-pop'",
+		// 错误全文可选中：POP_BASE 内联 user-select:none 之后必须显式回写
+		"style.userSelect = 'text'",
+		"style.webkitUserSelect = 'text'",
+		"FAIL_MAX_MSG = 500",
+		// 聚合与三态文案（行首时间只印一次，×N 单独成段）
+		"'×' + g.n",
+		"无失败记录",
+		"(状态条服务未响应)",
+		// 浮层头计数取 summary 全量 fail_count（列表只有最近 50 条）
+		"显示最近 ",
+		`（共 ' + total + ' 条）`,
+		// 徽标点击不触发行级详情浮层
+		"ev.stopPropagation()",
+		// render 接线：请求时捕获的 sid 与徽标段
+		"renderFail(j);",
+		"curSid = sid;",
+		// tick 门控调用点（关闭态零请求）与 seq 乱序丢弃
+		"failTick(sid)",
+		"failPop && failPop.parentNode",
+		"fetchFailures(sid)",
+		"seq !== failSeq",
+		// 字号跟随设置页 font_size（真机反馈 12-08）：根 fontSize＋em 相对类
+		"uiFontSize()",
+		"failPop.style.fontSize = uiFontSize() + 'px'",
+		".zb-sb-fail-msg{font-size:0.75em",
+		// 内容未变不重建（保滚动/选区）＋重建恢复 scrollTop
+		"failStamp",
+		"function failSig(",
+		"keepTop",
+		// dispose 清理（DOM＋样式死节点＋状态表）
+		"rmById(FAIL_POP_ID)",
+		"rmById(FAIL_STYLE_ID)",
+		"closeFailPop()",
+		"failRows = null",
+	} {
+		if !strings.Contains(code, mark) {
+			t.Fatalf("js 正文（剥注释后）缺特征串 %q", mark)
+		}
+	}
+	// 双向互斥（2026-12-08 双评审）：togglePop 打开主详情浮层前必须先收失败
+	// 浮层（否则两面板叠放＋失败浮层继续每秒空轮询）。按函数体结构断言。
+	ti := strings.Index(code, "function togglePop(")
+	if ti < 0 {
+		t.Fatal("缺 togglePop")
+	}
+	tbody := code[ti:]
+	tbody = tbody[:strings.Index(tbody, "\n  }")]
+	ci := strings.Index(tbody, "closeFailPop()")
+	oi := strings.Index(tbody, "pop = document.createElement")
+	if ci < 0 || oi < 0 || ci > oi {
+		t.Fatalf("togglePop 应在建主浮层前调 closeFailPop()（got close=%d create=%d）：%s", ci, oi, tbody)
+	}
+	// XSS 红线：失败渲染段（含行构建/聚合/浮层内容）全文禁 innerHTML；
+	// error_message 是第三方不可信文本，只许 createElement+textContent。
+	i := strings.Index(js, "// ---------- 失败请求徽标与浮层（2026-12-08） ----------")
+	j := strings.Index(js, "// ---------- 左侧栏 zb 按钮")
+	if i < 0 || j <= i {
+		t.Fatalf("提取失败段失败：start=%d end=%d（特征串漂移，同步更新本用例）", i, j)
+	}
+	// 注释剥离用逐字符扫描（字符串内的 // 如 URL 不会被误截断），故可直接
+	// 断言失败段代码里没有 innerHTML；段内若真出现含 // 的字符串也不削弱。
+	segCode := zbjsStripJSComments(js[i:j])
+	if strings.Contains(segCode, "innerHTML") {
+		t.Fatal("失败渲染段出现 innerHTML：error_message 是不可信文本，只许 createElement+textContent")
+	}
+	for _, mark := range []string{"createElement(", "textContent", "function failRowEl(", "function failGroup("} {
+		if !strings.Contains(segCode, mark) {
+			t.Fatalf("失败渲染段缺结构 %q", mark)
+		}
+	}
+	// 徽标点击必须 stopPropagation（bar 的行级 togglePop 监听在冒泡路上）。
+	k := strings.Index(segCode, "function onFailClick(")
+	if k < 0 {
+		t.Fatal("缺 onFailClick")
+	}
+	if body := segCode[k:]; !strings.Contains(body[:strings.Index(body, "\n  }")], "ev.stopPropagation()") {
+		t.Fatal("onFailClick 缺 stopPropagation（点击徽标会误触发整条 bar 的详情浮层）")
+	}
+}
+
+// statusbarFailHarnessExtra 是 TestStatusbarJSFailBehavior 的桩补充：复用
+// statusbarSteerHarnessPrelude 的最小 DOM 桩，再补失败段依赖的 mkSpan/bar/
+// refs/主题色/浮层桩与 fetch 队列（返回可控 Promise）。
+const statusbarFailHarnessExtra = `// ===== 失败段桩补充 =====
+document.addEventListener = function (type, fn) {
+  (document._ls = document._ls || {})[type] = (document._ls[type] || []).concat([fn]);
+};
+document.removeEventListener = function () {};
+var window = { addEventListener: function () {}, removeEventListener: function () {},
+  innerWidth: 1200, innerHeight: 800 };
+Node.prototype.contains = function (n) {
+  var p = n;
+  while (p) { if (p === this) return true; p = p.parentNode; }
+  return false;
+};
+Node.prototype.getBoundingClientRect = function () {
+  return { left: 100, top: 500, width: 300, height: 20 };
+};
+Node.prototype.addEventListener = function (type, fn) {
+  (this._ls = this._ls || {})[type] = (this._ls[type] || []).concat([fn]);
+};
+Node.prototype.fire = function (type, ev) {
+  var l = (this._ls && this._ls[type]) || [];
+  for (var i = 0; i < l.length; i++) l[i](ev);
+};
+Object.defineProperty(Node.prototype, 'className', {
+  get: function () { return this._className || ''; },
+  set: function (v) {
+    this._className = String(v);
+    this.classList._s = Object.create(null);
+    var parts = String(v).split(/\s+/);
+    for (var i = 0; i < parts.length; i++) if (parts[i]) this.classList._s[parts[i]] = 1;
+  }
+});
+function mkSpan(parent, text) {
+  var s = document.createElement('span');
+  s.textContent = text;
+  parent.appendChild(s);
+  return s;
+}
+var BASE = 'http://127.0.0.1:7900';
+var bar = document.createElement('div');
+body.appendChild(bar);
+var refs = {};
+var cfg = null;
+var pop = null;
+var popClosed = 0;
+function closePop() { pop = null; popClosed++; }
+function pickDark() { return false; }
+function popTheme() { return 'color:#000;'; }
+var POP_BASE = 'position:fixed;z-index:100000;display:block;';
+var OFFPEAK_DARK = '#d97706';
+var OFFPEAK_LIGHT = '#b45309';
+function offPeakColor() { return pickDark() ? OFFPEAK_DARK : OFFPEAK_LIGHT; }
+var fetchCalls = [];
+var fetchNext = [];
+var holdQueue = []; // spec.hold=true 的响应 resolver（乱序场景：手动决定到达顺序）
+function makeResp(spec) {
+  return {
+    ok: spec.ok,
+    status: spec.ok ? 200 : 500,
+    json: function () {
+      if (!spec.ok) return Promise.reject(new Error('bad json'));
+      return Promise.resolve(spec.list);
+    }
+  };
+}
+function fetch(url) {
+  fetchCalls.push(url);
+  var spec = fetchNext.length ? fetchNext.shift() : { ok: true, list: [] };
+  if (spec.hold) {
+    return new Promise(function (resolve) {
+      holdQueue.push(function () { resolve(makeResp(spec)); });
+    });
+  }
+  return Promise.resolve(makeResp(spec));
+}
+function flush() { return new Promise(function (r) { setTimeout(r, 0); }); }
+function popEl() {
+  for (var i = 0; i < body.children.length; i++) {
+    if (body.children[i].id === FAIL_POP_ID) return body.children[i];
+  }
+  return null;
+}
+function popRows() { return popEl() ? popEl().querySelectorAll('.zb-sb-fail-row') : []; }
+function popNotes() {
+  var out = [];
+  var ns = popEl() ? popEl().querySelectorAll('.zb-sb-fail-note') : [];
+  for (var i = 0; i < ns.length; i++) out.push(ns[i].textContent);
+  return out.join(' | ');
+}
+`
+
+// statusbarFailHarnessScenarios 覆盖：徽标显隐/琥珀色/title 最近失败时刻、点击
+// 开浮层（stopPropagation 且主详情浮层让位）、关闭态零拉取与打开态每 tick 拉取
+// （failTick 门控）、聚合 ×N（时间只印一次）、全量计数文案、内容未变不重建
+// （保滚动/选区）与重建恢复 scrollTop、乱序响应只认最新 seq、空态/失败态、XSS
+// （文本不进 HTML）、超长截断、徽标清零收浮层、再点收起、无 sid 空态、dispose
+// 短路。
+const statusbarFailHarnessScenarios = `// ===== 失败徽标行为场景 =====
+(async function () {
+  function ev() {
+    return { stopped: false, prevented: false,
+      stopPropagation: function () { this.stopped = true; },
+      preventDefault: function () { this.prevented = true; } };
+  }
+  var T7 = 1700000000000;
+
+  // 1. N=0/非法：整段隐藏，徽标无文字。
+  renderFail({ fail_count: 0 });
+  ok('fail=0 隐藏徽标', refs.fail.style.display === 'none' && refs.faildot.style.display === 'none' &&
+    refs.fail.textContent === '');
+  renderFail({ fail_count: 'x' });
+  ok('fail 非数字隐藏徽标', refs.fail.style.display === 'none');
+  renderFail({});
+  ok('fail 缺键隐藏徽标', refs.fail.style.display === 'none');
+
+  // 2. N>0：显示「⚠ N」＋琥珀警示色＋title 带最近失败时刻（fail_last_at 消费点）。
+  renderFail({ fail_count: 7, fail_last_at: T7 });
+  ok('fail>0 显示徽标', refs.fail.style.display === '' && refs.faildot.style.display === '');
+  ok('徽标文案 ⚠ N', refs.fail.textContent === '⚠ 7', refs.fail.textContent);
+  ok('徽标琥珀警示色', refs.fail.style.color === '#b45309', refs.fail.style.color);
+  ok('徽标 title 显示最近失败时刻', refs.fail.title.indexOf('最近失败 ') >= 0 &&
+    /\d{2}:\d{2}/.test(refs.fail.title), refs.fail.title);
+
+  // 3. 门控：浮层关闭时 failTick 零请求（删门控/把调用移出 failTick 即红）。
+  var nClosed = fetchCalls.length;
+  failTick('sess_A');
+  ok('浮层关闭时 failTick 不拉取', fetchCalls.length === nClosed, fetchCalls.length + ' vs ' + nClosed);
+
+  // 4. 点击徽标：stopPropagation＋主详情浮层让位＋浮层挂 body＋立即拉列表。
+  curSid = 'sess_A';
+  pop = {};
+  fetchNext.push({ ok: true, list: [] });
+  var e1 = ev();
+  refs.fail.fire('click', e1);
+  ok('点击徽标 stopPropagation', e1.stopped === true);
+  ok('主详情浮层让位', popClosed === 1 && pop === null);
+  ok('浮层挂到 body', popEl() !== null && popEl().parentNode === body);
+  ok('错误全文可选中（userSelect 显式 text）',
+    popEl().style.userSelect === 'text' && popEl().style.webkitUserSelect === 'text',
+    popEl().style.userSelect);
+  ok('打开浮层立即拉列表（端点串含 sid）', fetchCalls.length === nClosed + 1 &&
+    fetchCalls[fetchCalls.length - 1] === BASE + '/api/statusbar/failures?sid=sess_A',
+    fetchCalls.join(','));
+  // 字号跟随设置页 font_size：根 fontSize=uiFontSize()，内部类 em 相对缩放
+  // （真机反馈 12-08：浮层文字大小须与状态条设置一致）。
+  ok('浮层字号跟随设置（缺省 16）', popEl().style.fontSize === '16px',
+    popEl().style.fontSize);
+  cfg = { font_size: 20 };
+  refreshFailPop();
+  ok('字号设置变更后跟随（20）', popEl().style.fontSize === '20px',
+    popEl().style.fontSize);
+  cfg = null;
+  await flush();
+  ok('空列表显示无失败记录', popNotes().indexOf('无失败记录') >= 0, popNotes());
+
+  // 5. 打开态：failTick 每 tick 拉一次（门控放行分支）。
+  fetchNext.push({ ok: true, list: [] });
+  var nOpen = fetchCalls.length;
+  failTick('sess_A');
+  ok('浮层打开时 failTick 拉取列表', fetchCalls.length === nOpen + 1, fetchCalls.length + ' vs ' + nOpen);
+  await flush();
+
+  // 6. 聚合：同 (agent,error_type,message) 合一行「×N」；头部计数取 summary
+  //    全量 fail_count（55），列表只有最近条数。
+  var aggList = [
+    { started_at: 1700000000000, agent: 'zcode-scout', error_type: 'network_error', error_message: 'boom' },
+    { started_at: 1699999999000, agent: 'zcode-scout', error_type: 'network_error', error_message: 'boom' },
+    { started_at: 1699999998000, agent: 'zcode-agent', error_type: 'rate_limited', error_message: '429' }
+  ];
+  renderFail({ fail_count: 55, fail_last_at: T7 });
+  fetchNext.push({ ok: true, list: aggList });
+  failTick('sess_A');
+  await flush();
+  var rs = popRows();
+  ok('聚合后两行', rs.length === 2, rs.length);
+  var head0 = rs[0].querySelector('.zb-sb-fail-head').textContent;
+  var times = head0.match(/\d{2}:\d{2}/g) || [];
+  ok('聚合行显示 ×N 且时间只印一次', head0.indexOf('×2') >= 0 && times.length === 1, head0);
+  ok('agent 去 zcode- 前缀', head0.indexOf('scout') >= 0 && head0.indexOf('zcode-') < 0, head0);
+  ok('分组保持服务端新在前', rs[0].querySelector('.zb-sb-fail-msg').textContent === 'boom' &&
+    rs[1].querySelector('.zb-sb-fail-msg').textContent === '429');
+  ok('浮层头计数用全量 fail_count', popNotes().indexOf('显示最近 3 条（共 55 条）') >= 0, popNotes());
+
+  // 7. 内容未变不重建（保滚动/选区）；内容变化才重建且恢复 scrollTop。
+  var domBefore = popEl().children[2];
+  popEl().scrollTop = 120;
+  fetchNext.push({ ok: true, list: aggList.slice() });
+  failTick('sess_A');
+  await flush();
+  ok('内容未变不重建 DOM（保滚动/选区）',
+    popEl().children[2] === domBefore && popEl().scrollTop === 120,
+    'sameNode=' + (popEl().children[2] === domBefore) + ' top=' + popEl().scrollTop);
+  fetchNext.push({ ok: true, list: [
+    { started_at: 1700000002000, agent: 'zcode-agent', error_type: 'timeout', error_message: 'later' }
+  ]});
+  failTick('sess_A');
+  await flush();
+  ok('内容变化才重建并恢复 scrollTop',
+    popEl().children[2] !== domBefore && popEl().scrollTop === 120,
+    'sameNode=' + (popEl().children[2] === domBefore) + ' top=' + popEl().scrollTop);
+
+  // 8. 乱序响应只认最新 seq：新请求先到、旧请求后到，旧响应必须被丢弃。
+  fetchNext.push({ hold: true, ok: true, list: [
+    { started_at: 1700000000000, agent: 'zcode-agent', error_type: 'old', error_message: 'OLD' }
+  ]});
+  failTick('sess_A');
+  fetchNext.push({ hold: true, ok: true, list: [
+    { started_at: 1700000001000, agent: 'zcode-agent', error_type: 'new', error_message: 'NEW' }
+  ]});
+  failTick('sess_A');
+  ok('两个在途请求已发出', holdQueue.length === 2, holdQueue.length);
+  holdQueue[1](); // 新请求先返回
+  await flush();
+  holdQueue[0](); // 旧请求后返回（seq 不匹配，应丢弃）
+  await flush();
+  ok('乱序响应只认最新 seq', popRows().length === 1 &&
+    popRows()[0].querySelector('.zb-sb-fail-msg').textContent === 'NEW',
+    popRows().length ? popRows()[0].querySelector('.zb-sb-fail-msg').textContent : 'none');
+
+  // 9. XSS 红线：错误文本（含 HTML）只进 textContent，不产生元素节点。
+  var evil = '<img src=x onerror=alert(1)>';
+  fetchNext.push({ ok: true, list: [
+    { started_at: 1700000000000, agent: 'zcode-agent', error_type: 'invalid_request', error_message: evil }
+  ]});
+  failTick('sess_A');
+  await flush();
+  ok('错误文本不生成 HTML 节点', popEl().querySelectorAll('img').length === 0);
+  ok('错误文本按原文进 textContent',
+    popEl().querySelector('.zb-sb-fail-msg').textContent === evil,
+    popEl().querySelector('.zb-sb-fail-msg').textContent);
+
+  // 10. 超长错误截断（>500 加省略号）。
+  var longMsg = new Array(601).join('x');
+  fetchNext.push({ ok: true, list: [
+    { started_at: 1700000000000, agent: 'zcode-agent', error_type: '', error_message: longMsg }
+  ]});
+  failTick('sess_A');
+  await flush();
+  var shown = popEl().querySelector('.zb-sb-fail-msg').textContent;
+  ok('超长错误截断到 500+…', shown.length === 501 && shown.slice(-1) === '…' &&
+    shown.indexOf('<') < 0, shown.length);
+  ok('空 error_type 行不显示类型段', popEl().querySelector('.zb-sb-fail-head').textContent.indexOf('·  · ') < 0);
+
+  // 11. 拉取失败显示状态条服务未响应（并清空旧列表，不展示陈旧数据）。
+  fetchNext.push({ ok: false });
+  failTick('sess_A');
+  await flush();
+  ok('拉取失败显示服务未响应', popNotes().indexOf('(状态条服务未响应)') >= 0, popNotes());
+  ok('拉取失败不显示陈旧列表', popRows().length === 0);
+
+  // 12. 徽标清零即收浮层（切会话/失败已清）。
+  renderFail({ fail_count: 0 });
+  ok('徽标清零自动收起浮层', popEl() === null && failPop === null);
+
+  // 13. 再点收起；无 sid 时 failTick 不拉取且显示空态。
+  renderFail({ fail_count: 2, fail_last_at: T7 });
+  refs.fail.fire('click', ev()); // 打开（curSid=sess_A，立即拉一次）
+  ok('再点后可重开浮层', popEl() !== null);
+  refs.fail.fire('click', ev()); // 再点收起
+  ok('再点徽标可收起', popEl() === null);
+  curSid = null;
+  refs.fail.fire('click', ev()); // curSid=null 打开：不拉取
+  var nNoSid = fetchCalls.length;
+  failTick(null);
+  ok('无 sid 时 failTick 不拉取且显示空态', fetchCalls.length === nNoSid &&
+    popNotes().indexOf('无失败记录') >= 0, popNotes());
+  refs.fail.fire('click', ev());
+
+  // 14. 畸形行/非数组响应静默（不抛，按空列表）。
+  fetchNext.push({ ok: true, list: 'not-an-array' });
+  curSid = 'sess_A';
+  refs.fail.fire('click', ev());
+  await flush();
+  ok('非数组响应按空列表', popNotes().indexOf('无失败记录') >= 0, popNotes());
+  var threw = false;
+  try {
+    renderFail(null);
+    renderFail({ fail_count: 3 });
+  } catch (e) { threw = true; }
+  ok('renderFail(null) 不抛', !threw);
+  refs.fail.fire('click', ev());
+
+  // 15. dispose 后在途/新拉取短路。
+  disposed = true;
+  var n0 = fetchCalls.length;
+  fetchFailures('sess_A');
+  ok('dispose 后不再拉取', fetchCalls.length === n0);
+
+  if (failures) { console.log('FAIL_BEHAVIOR_FAILED ' + failures); process.exit(1); }
+  console.log('FAIL_BEHAVIOR_OK');
+})();
+`
+
+// TestStatusbarJSFailBehavior 行为级验证（node + 最小 DOM 桩）：从
+// static/statusbar.js 提取失败段原文执行，覆盖徽标显隐/点击浮层/聚合/三态
+// 文案/错误文本不进 HTML（XSS 红线）/超长截断/收起与 dispose 短路。
+func TestStatusbarJSFailBehavior(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node 不可用，跳过 statusbar.js DOM 桩行为用例")
+	}
+	src, err := os.ReadFile("static/statusbar.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	startMark := []byte("  // ---------- 失败请求徽标与浮层（2026-12-08） ----------")
+	endMark := []byte("  // ---------- 左侧栏 zb 按钮")
+	i := bytes.Index(src, startMark)
+	j := bytes.Index(src, endMark)
+	if i < 0 || j <= i {
+		t.Fatalf("提取失败段失败：start=%d end=%d（特征串漂移，同步更新本用例）", i, j)
+	}
+	script := statusbarSteerHarnessPrelude + statusbarFailHarnessExtra + string(src[i:j]) + statusbarFailHarnessScenarios
+	path := filepath.Join(t.TempDir(), "fail-behavior.js")
+	if err := os.WriteFile(path, []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(node, path).CombinedOutput()
+	if err != nil {
+		t.Fatalf("node 行为用例失败：%v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "FAIL_BEHAVIOR_OK") {
+		t.Fatalf("node 行为用例未产出成功标记\n%s", out)
+	}
+	t.Logf("node 失败徽标用例通过：%s", bytes.ReplaceAll(out, []byte("\n"), []byte(" | ")))
+}
+
+// zbjsStripJSComments 逐字符剥掉 JS 注释（// 行注释与 /* */ 块注释），字符串
+// 字面量（'…'/"…"/`…`，含转义）原样保留——结构断言用：红线说明文字允许出现
+// innerHTML，代码赋值不允许；字符串内的 //（如 URL）不得被误当注释截断，否则
+// 断言会被静默削弱（2026-12-08 双评审加固）。
+func zbjsStripJSComments(src string) string {
+	var b strings.Builder
+	b.Grow(len(src))
+	const (
+		jsCode = iota
+		jsLine
+		jsBlock
+	)
+	st := jsCode
+	var quote byte
+	for i := 0; i < len(src); i++ {
+		c := src[i]
+		switch st {
+		case jsCode:
+			if quote != 0 {
+				b.WriteByte(c)
+				if c == '\\' && i+1 < len(src) {
+					i++
+					b.WriteByte(src[i])
+				} else if c == quote {
+					quote = 0
+				}
+				continue
+			}
+			if c == '\'' || c == '"' || c == '`' {
+				quote = c
+				b.WriteByte(c)
+				continue
+			}
+			if c == '/' && i+1 < len(src) {
+				if src[i+1] == '/' {
+					st = jsLine
+					i++
+					continue
+				}
+				if src[i+1] == '*' {
+					st = jsBlock
+					i++
+					continue
+				}
+			}
+			b.WriteByte(c)
+		case jsLine:
+			if c == '\n' {
+				st = jsCode
+				b.WriteByte(c)
+			}
+		case jsBlock:
+			if c == '*' && i+1 < len(src) && src[i+1] == '/' {
+				st = jsCode
+				i++
+			}
+		}
+	}
+	return b.String()
+}
+
+// TestZbjsStripJSComments 自验剥注释器：注释里的 innerHTML 必须消失，
+// 字符串里的 //（URL）与引号内容必须原样保留（误截断＝XSS 断言静默变弱）。
+func TestZbjsStripJSComments(t *testing.T) {
+	in := "var url = 'http://x/y';\n" +
+		"var a = 1; // innerHTML = 1\n" +
+		"/* innerHTML */\n" +
+		"var b = \"//\";\n" +
+		"var c = 'it\\'s // ok';\n"
+	got := zbjsStripJSComments(in)
+	if strings.Contains(got, "innerHTML") {
+		t.Fatalf("注释未剥干净：%q", got)
+	}
+	for _, keep := range []string{"'http://x/y'", `"//"`, `'it\'s // ok'`, "var a = 1;", "var b =", "var c ="} {
+		if !strings.Contains(got, keep) {
+			t.Fatalf("字符串字面量被误删（%q）：%q", keep, got)
+		}
+	}
+}
+
 // zbjsSnippet 取前 n 字节用于失败信息（仅诊断用，不保证 UTF-8 边界）。
 func zbjsSnippet(b []byte, n int) string {
 	if len(b) > n {

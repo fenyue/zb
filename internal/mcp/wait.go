@@ -17,12 +17,15 @@ package mcp
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
@@ -35,21 +38,27 @@ const (
 	waitMaxTimeoutMS     = 590_000
 	waitDefaultPollMS    = 200
 	waitMaxPollMS        = 5_000
+	waitMinCmdPoll       = 500 * time.Millisecond // cmd 每次探测孵化子进程，轮询下限 500ms
 	waitMaxTailLines     = 200
-	waitContainsWindow   = 4 << 20 // file-contains 只查文件尾 4MiB
-	waitSnippetBytes     = 500
+	waitContainsWindow   = 4 << 20               // file-contains 只查文件尾 4MiB
+	waitSnippetBytes     = 500                   // snippet/detail 输出上限
+	waitCmdMaxProbe      = 5 * time.Second       // cmd 单次探测上限（到点杀进程树）
+	waitMinProbeWindow   = 50 * time.Millisecond // 剩余不足即收尾，防覆盖最后状态
 )
 
 type waitArgs struct {
-	Type      string `json:"type"`
-	Path      string `json:"path"`
-	Pattern   string `json:"pattern"`
-	Address   string `json:"address"`
-	PID       int    `json:"pid"`
-	URL       string `json:"url"`
-	TimeoutMS int    `json:"timeout_ms"`
-	PollMS    int    `json:"poll_ms"`
-	TailLines int    `json:"tail_lines"`
+	Type      string   `json:"type"`
+	Path      string   `json:"path"`
+	Pattern   string   `json:"pattern"`
+	Address   string   `json:"address"`
+	PID       int      `json:"pid"`
+	URL       string   `json:"url"`
+	Cmd       string   `json:"cmd"`
+	Argv      []string `json:"argv"`
+	Cwd       string   `json:"cwd"`
+	TimeoutMS int      `json:"timeout_ms"`
+	PollMS    int      `json:"poll_ms"`
+	TailLines int      `json:"tail_lines"`
 }
 
 type waitOutcome struct {
@@ -74,6 +83,16 @@ func normWaitMS(ms, def, max int) int {
 	return ms
 }
 
+// effectivePoll 轮询间隔下限：cmd 类型每轮探测都孵化一个（或一棵）子进程，
+// 默认 200ms=每秒 5 次对重命令是无谓的 CPU 放大，故显式更小也钳到 500ms；
+// 其它 type 保持原值（2026-12-09 资源加固）。
+func effectivePoll(typ string, poll time.Duration) time.Duration {
+	if strings.TrimSpace(typ) == "cmd" && poll < waitMinCmdPoll {
+		return waitMinCmdPoll
+	}
+	return poll
+}
+
 // handleWait 是 wait 工具体：先校验参数造出检查闭包，再按 poll 间隔轮询到
 // 命中或 deadline。参数错误也走结构化返回（ok=false + detail），不占 isError
 // 通道——调用方统一按 JSON 字段决策。
@@ -81,9 +100,9 @@ func (s *Server) handleWait(a waitArgs) waitOutcome {
 	start := time.Now()
 	out := waitOutcome{Type: strings.TrimSpace(a.Type)}
 	timeout := normWaitMS(a.TimeoutMS, waitDefaultTimeoutMS, waitMaxTimeoutMS)
-	poll := normWaitMS(a.PollMS, waitDefaultPollMS, waitMaxPollMS)
+	poll := effectivePoll(a.Type, time.Duration(normWaitMS(a.PollMS, waitDefaultPollMS, waitMaxPollMS))*time.Millisecond)
 	deadline := start.Add(time.Duration(timeout) * time.Millisecond)
-	check, err := buildWaitCheck(a, time.Duration(poll)*time.Millisecond, deadline)
+	check, err := buildWaitCheck(a, poll, deadline)
 	if err != nil {
 		out.Detail = err.Error()
 		return out
@@ -97,14 +116,14 @@ func (s *Server) handleWait(a waitArgs) waitOutcome {
 			if remain <= 0 {
 				break
 			}
-			if d := time.Duration(poll) * time.Millisecond; d < remain {
+			if d := poll; d < remain {
 				time.Sleep(d)
 			} else {
 				time.Sleep(remain)
 			}
-			if time.Until(deadline) <= 0 {
-				// 睡满窗口即收尾：不再探测一次（探测的超时收紧会覆盖掉
-				// 「最后状态」的真实诊断信息）。
+			if time.Until(deadline) < waitMinProbeWindow {
+				// 剩余不足即收尾：被窗口截短的探测会把最后状态覆盖成
+				// 「未判定: 探测超时」，吞掉上一轮真实退出码/诊断信息。
 				break
 			}
 		}
@@ -132,7 +151,7 @@ func (s *Server) handleWait(a waitArgs) waitOutcome {
 
 // buildWaitCheck 按 type 造检查闭包；参数缺失/非法返回错误（handleWait 转成
 // 结构化 ok=false）。闭包捕获的缓存只在单次调用内使用，无包级可变状态。
-// 单次探测（port/http）的超时按剩余窗口收紧，保证总耗时不超过 deadline。
+// 单次探测（port/http/cmd）的超时按剩余窗口收紧，保证总耗时不超过 deadline。
 func buildWaitCheck(a waitArgs, poll time.Duration, deadline time.Time) (func() (bool, string, string), error) {
 	switch strings.TrimSpace(a.Type) {
 	case "file-exists":
@@ -273,8 +292,82 @@ func buildWaitCheck(a waitArgs, poll time.Duration, deadline time.Time) (func() 
 			return false, "", status
 		}, nil
 
+	case "cmd":
+		// 通用条件：可执行谓词。rc=0 为命中；rc≠0 为未满足；启动失败/
+		// 探测超时为未判定——三者都继续轮询到 deadline，不提前退出。
+		cmdLine := strings.TrimSpace(a.Cmd)
+		argv := a.Argv
+		if len(argv) == 0 && cmdLine == "" {
+			return nil, errors.New("cmd 需 cmd 或 argv")
+		}
+		if len(argv) > 0 && strings.TrimSpace(argv[0]) == "" {
+			return nil, errors.New("cmd 的 argv[0] 不能为空")
+		}
+		cwd := strings.TrimSpace(a.Cwd)
+		if cwd != "" && !filepath.IsAbs(cwd) {
+			return nil, fmt.Errorf("cmd 的 cwd 必须是绝对路径（拒绝相对路径防执行目录漂移）: %s", cwd)
+		}
+		return func() (bool, string, string) {
+			remain := time.Until(deadline)
+			if remain <= 0 {
+				return false, "", "等待窗口已耗尽"
+			}
+			// 单次探测必须有上限：条件命令 hang 时不能吃掉整个等待窗口。
+			try := waitCmdMaxProbe
+			if remain < try {
+				try = remain
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), try)
+			defer cancel()
+			var ec *exec.Cmd
+			if len(argv) > 0 {
+				ec = exec.Command(argv[0], argv[1:]...)
+			} else if runtime.GOOS == "windows" {
+				ec = exec.Command("cmd", "/c", cmdLine)
+			} else {
+				ec = exec.Command("/bin/sh", "-c", cmdLine)
+			}
+			if cwd != "" {
+				ec.Dir = cwd
+			}
+			// 复用 runCommand：双流并发有界采集（超限排空防死锁）+ ctx 到期
+			// 整树击杀（Windows Job Object / Unix 进程组），输出再截展示上限。
+			r := runCommand(ctx, ec)
+			output := strings.TrimSpace(r.Stdout)
+			if se := strings.TrimSpace(r.Stderr); se != "" {
+				if output != "" {
+					output += " | "
+				}
+				output += se
+			}
+			output = clipLine(output, waitSnippetBytes)
+			// 三态判定顺序：启动失败→未判定；探测超时→未判定；rc=0→成立；
+			// 其余 rc≠0→未命中。成立优先于超时之外的一切。
+			switch {
+			case r.SpawnError != "" && !r.TimedOut:
+				return false, "", "未判定: 执行失败: " + clipLine(r.SpawnError, 200)
+			case r.TimedOut:
+				detail := "未判定: 探测超时（>" + try.String() + "）"
+				if output != "" {
+					detail += ": " + output
+				}
+				return false, "", detail
+			case r.ExitCode == 0:
+				if output == "" {
+					return true, "", "退出码 0"
+				}
+				return true, output, "退出码 0: " + output
+			default:
+				detail := fmt.Sprintf("退出码 %d", r.ExitCode)
+				if output != "" {
+					detail += ": " + output
+				}
+				return false, "", detail
+			}
+		}, nil
+
 	default:
-		return nil, fmt.Errorf("type 仅支持 file-exists / file-contains / file-changed / port / process / http（收到 %q）",
+		return nil, fmt.Errorf("type 仅支持 file-exists / file-contains / file-changed / port / process / http / cmd（收到 %q）",
 			a.Type)
 	}
 }

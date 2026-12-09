@@ -69,6 +69,129 @@ func TestInlinePayloadMatrix(t *testing.T) {
 	}
 }
 
+// TestAnalyzeMCPWaitBatchChannel wait/batch 命令通道（2026-12-09）：两个工具
+// 的 cmd/argv/exe/args 此前不在写型键集合内、完全绕过围栏。判定须与
+// run_exec 同源（含 cmd /c、powershell -Command 内层识别），同时合法命令
+// 与 wait 的非命令字段零误判。
+func TestAnalyzeMCPWaitBatchChannel(t *testing.T) {
+	root, cwd, temps, protects := guardEnv(t)
+	cases := []struct {
+		name     string
+		tool     string
+		input    map[string]any
+		want     Decision
+		wantRule string
+	}{
+		{"wait cmd 变量头删除拒绝", "mcp__zb__wait", map[string]any{
+			"type": "cmd", "cmd": `rm -rf $MYDATA/x`,
+		}, DecisionDeny, "R-del"},
+		{"wait cmd 内联载荷写项目外拒绝", "mcp__zb__wait", map[string]any{
+			"type": "cmd", "cmd": `python -c "open('F:/outside/a.txt','w').write('x')"`,
+		}, DecisionDeny, "R-inline-write"},
+		{"wait cmd cmd /c 内层删除识别", "mcp__zb__wait", map[string]any{
+			"type": "cmd", "cmd": `cmd /c del F:\outside\a.txt`,
+		}, DecisionAsk, "R-del"},
+		{"wait cmd powershell 内层删除识别", "mcp__zb__wait", map[string]any{
+			"type": "cmd", "cmd": `powershell -Command Remove-Item -Recurse -Force F:\outside\d`,
+		}, DecisionAsk, "R-del"},
+		{"wait argv 项目外写 ask", "mcp__zb__wait", map[string]any{
+			"type": "cmd", "argv": []any{"cp", "README.md", `F:\outside\a.txt`},
+		}, DecisionAsk, "R-write"},
+		{"wait argv 项目外删除 ask", "mcp__zb__wait", map[string]any{
+			"type": "cmd", "argv": []any{"rm", "-rf", `F:\outside\d`},
+		}, DecisionAsk, "R-del"},
+		{"wait cmd 合法 echo 放行", "mcp__zb__wait", map[string]any{
+			"type": "cmd", "cmd": "echo ready",
+		}, DecisionAllow, ""},
+		{"wait cmd 合法 exit 0 放行", "mcp__zb__wait", map[string]any{
+			"type": "cmd", "cmd": "exit 0",
+		}, DecisionAllow, ""},
+		{"wait cmd 项目内相对写放行", "mcp__zb__wait", map[string]any{
+			"type": "cmd", "cmd": `echo x > tmp/out.log`,
+		}, DecisionAllow, ""},
+		{"wait cmd 平台壳串项目内 .cmd 放行（对拍 run_exec）", "mcp__zb__wait", map[string]any{
+			"type": "cmd", "cmd": `cmd /c scripts\deploy-e.cmd`,
+		}, DecisionAllow, ""},
+		{"wait cmd 大写 CMD 键绕过拒绝", "mcp__zb__wait", map[string]any{
+			"TYPE": "cmd", "CMD": `cmd /c del F:\outside\a.txt`,
+		}, DecisionAsk, "R-del"},
+		{"wait argv 优先于 cmd（argv 违规拒绝）", "mcp__zb__wait", map[string]any{
+			"type": "cmd", "cmd": "echo ok", "argv": []any{"rm", "-rf", `F:\outside\d`},
+		}, DecisionAsk, "R-del"},
+		{"wait argv 合法命令放行", "mcp__zb__wait", map[string]any{
+			"type": "cmd", "argv": []any{"echo", "ready"},
+		}, DecisionAllow, ""},
+		{"wait cmd 字段相对写按 cwd 折算项目内放行", "mcp__zb__wait", map[string]any{
+			"type": "cmd", "cmd": `echo x > ..\outside.txt`, "cwd": `F:\proj\sub`,
+		}, DecisionAllow, ""},
+		{"wait 非 cmd 类型的 path 不误判", "mcp__zb__wait", map[string]any{
+			"type": "file-exists", "path": `F:\outside\x.txt`,
+		}, DecisionAllow, ""},
+		{"batch 内嵌违规命令拒绝", "mcp__zb__batch", map[string]any{
+			"commands": []any{
+				map[string]any{"exe": "git", "args": []any{"status"}},
+				map[string]any{"exe": "rm", "args": []any{"-rf", "$MYDATA/x"}},
+			},
+		}, DecisionDeny, "R-del"},
+		{"batch exe 前导空格 trim 后识别（绕过修复）", "mcp__zb__batch", map[string]any{
+			"commands": []any{
+				map[string]any{"exe": " cmd", "args": []any{"/c", "del", `F:\outside\a.txt`}},
+			},
+		}, DecisionAsk, "R-del"},
+		{"batch 大写 COMMANDS/EXE/ARGS 键识别", "mcp__zb__batch", map[string]any{
+			"COMMANDS": []any{
+				map[string]any{"EXE": " cmd", "ARGS": []any{"/c", "del", `F:\outside\a.txt`}},
+			},
+		}, DecisionAsk, "R-del"},
+		{"run_exec 大写 EXE/ARGS 键识别", "mcp__zb__run_exec", map[string]any{
+			"EXE": "cmd", "ARGS": []any{"/c", "del", `F:\outside\a.txt`},
+		}, DecisionAsk, "R-del"},
+		{"run_script 大写 CODE 键识别", "mcp__zb__run_script", map[string]any{
+			"LANG": "python", "CODE": `open(r'F:\outside\a.txt','w').write('x')`,
+		}, DecisionDeny, "R-inline-write"},
+		{"net_fetch 大写 SAVE_TO 键识别", "mcp__zb__net_fetch", map[string]any{
+			"URL": "https://x/a.bin", "SAVE_TO": `F:\outside\a.bin`,
+		}, DecisionAsk, "R-write"},
+		{"batch 首个违规优先", "mcp__zb__batch", map[string]any{
+			"commands": []any{
+				map[string]any{"exe": "rm", "args": []any{"-rf", `F:\outside\d`}},
+				map[string]any{"exe": "cp", "args": []any{"README.md", `F:\outside\a.txt`}},
+			},
+		}, DecisionAsk, "R-del"},
+		{"batch argv 项目外写 ask", "mcp__zb__batch", map[string]any{
+			"commands": []any{
+				map[string]any{"exe": "cp", "args": []any{"README.md", `F:\outside\a.txt`}},
+			},
+		}, DecisionAsk, "R-write"},
+		{"batch 合法命令放行", "mcp__zb__batch", map[string]any{
+			"commands": []any{
+				map[string]any{"exe": "go", "args": []any{"version"}},
+				map[string]any{"exe": "git", "args": []any{"status"}},
+			},
+		}, DecisionAllow, ""},
+		{"batch 条 cwd 折算项目内放行", "mcp__zb__batch", map[string]any{
+			"commands": []any{
+				map[string]any{"exe": "cp", "args": []any{"a.txt", `..\outside.txt`}, "cwd": `F:\proj\sub`},
+			},
+		}, DecisionAllow, ""},
+		{"batch commands 格式异常不 panic 放行", "mcp__zb__batch", map[string]any{
+			"commands": []any{"not-a-map", 42},
+		}, DecisionAllow, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v := AnalyzeMCP(tc.tool, tc.input, cwd, root, "", temps, protects, RulesFile{}, false)
+			if v.Decision != tc.want {
+				t.Fatalf("AnalyzeMCP(%q,%v) decision=%v want %v（rule=%s reason=%q）",
+					tc.tool, tc.input, v.Decision, tc.want, v.Rule, v.Reason)
+			}
+			if tc.wantRule != "" && v.Rule != tc.wantRule {
+				t.Fatalf("AnalyzeMCP(%q) rule=%q want %q", tc.tool, v.Rule, tc.wantRule)
+			}
+		})
+	}
+}
+
 // TestAnalyzeMCPChannel MCP 执行通道（2026-11-23 三版）：run_exec/run_script/
 // net_fetch/通用 output 键四路收口；项目内与纯读工具零误报。
 func TestAnalyzeMCPChannel(t *testing.T) {

@@ -54,7 +54,7 @@ const (
 
 	descNetFetch = "按 URL 抓取 http/https,自动回退直连/镜像。用于下载文件、抓被墙资源、替代 curl。典型请求:『下载 https://raw.githubusercontent.com/... 这个地址被墙』。save_to 落盘二进制;preview 返回头部。返回 ok/via/status_code/bytes/sha256/preview。"
 
-	descWait = "条件等待(替代 sleep 轮询白等):文件出现/含子串/变化、端口、进程、HTTP。用于「等某个条件成立」,如等日志出现 BUILD_OK、等端口就绪。等日志出现标记后要尾行时,用本工具并给 tail_lines,不要先 wait 再 log。读已有日志用 log。超时返回 ok=false 与当前状态。"
+	descWait = "条件等待(替代 sleep 轮询白等):文件出现/含子串/变化、端口、进程、HTTP、命令条件。命令条件用 type=cmd:cmd(平台 shell:Win cmd /c,Unix /bin/sh -c)或 argv(精确执行,优先),退出码 0=成立立即返回,非 0 或无法执行/单次探测超时=继续等,总超时返回最后状态。用于「等某个条件成立」,如等日志出现 BUILD_OK、等端口就绪/断开(反向条件用 cmd)。等日志出现标记后要尾行时,用本工具并给 tail_lines,不要先 wait 再 log。读已有日志用 log。超时返回 ok=false 与当前状态。"
 
 	descLog = "日志切片(只读):缺省尾读最后 tail 行;给 grep 则正则筛选,配 count=true 只计数;next_offset 增量续读。用于读已有日志。典型请求:『看最后 50 行里有多少 ERROR』→ grep=ERROR,count=true;『看下 app.log 最后 50 行』→ tail=50。等条件用 wait。"
 
@@ -602,12 +602,15 @@ func allToolDefs() []map[string]any {
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"type":       map[string]any{"type": "string", "description": "类型(必填):file-exists|file-contains|file-changed|port|process|http"},
+					"type":       map[string]any{"type": "string", "description": "类型(必填):file-exists|file-contains|file-changed|port|process|http|cmd"},
 					"path":       map[string]any{"type": "string", "description": "file-* 的文件路径"},
 					"pattern":    map[string]any{"type": "string", "description": "子串(忽略大小写)"},
 					"address":    map[string]any{"type": "string", "description": "host:port"},
 					"pid":        map[string]any{"type": "integer", "description": "进程 PID"},
 					"url":        map[string]any{"type": "string", "description": "HTTP URL"},
+					"cmd":        map[string]any{"type": "string", "description": "type=cmd:平台 shell 命令串,单次探测≤5s,轮询≥500ms"},
+					"argv":       map[string]any{"type": "array", "description": "type=cmd:精确 argv,优先于 cmd", "items": map[string]any{"type": "string"}},
+					"cwd":        map[string]any{"type": "string", "description": "type=cmd:cwd(绝对路径)"},
 					"timeout_ms": map[string]any{"type": "integer", "description": "ms,120000/590000"},
 					"poll_ms":    map[string]any{"type": "integer", "description": "ms,200/5000"},
 					"tail_lines": map[string]any{"type": "integer", "description": "命中取尾行数"},
