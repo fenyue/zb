@@ -75,9 +75,9 @@ func SteerArgs() []any {
 	return []any{"steer"}
 }
 
-// PostToolArgs 构造 PostToolUse 三合一 hook 的 args（2026-11-02 合并）：
-// hint 恰时注入+steer 运行中插话+stale 漂移警示单进程顺序执行（每工具调用
-// 3×125ms 孵化 → 1×125ms）。--data 口径与 HintArgs 同
+// PostToolArgs 构造 PostToolUse 五合一 hook 的 args（2026-11-02 hint+steer+
+// stale 三合一起步，2026-12-02/12-10 并入双派提醒/敏感面提醒）：五源单进程
+// 顺序执行（每工具调用 3×125ms 孵化 → 1×125ms）。--data 口径与 HintArgs 同
 // （db 目录，规则文件与去重状态在其父=数据根）。无 matcher：全工具触发，
 // 各源在 posttool 内部自判命中（hint 的原 matcher 产出面之外多孵化的进程
 // 是 3→1 合并净收益的换价）。
@@ -170,8 +170,8 @@ type InstallReport struct {
 	// PreToolUseDupRemoved 本次 install 收敛掉的重复含本 exe 条目数
 	//（同事件多 matcher 组残留双注册的清理观测，2026-11-03）。
 	PreToolUseDupRemoved int
-	// PostToolUseState posttool 三合一 hook 的三态（2026-11-02 合并，
-	// 语义同上；原 hint/stale 双挂点并入单条目）。
+	// PostToolUseState posttool 五合一 hook 的三态（2026-11-02 三合一起步，
+	// 后并入双派提醒/敏感面提醒；语义同上，原 hint/stale 双挂点并入单条目）。
 	PostToolUseState string
 	// PostToolUseFailureState 工具失败事件 hook 的三态（2026-11-26；复用
 	// posttool 进程，注册形态与 PostToolUse 条目全同）。
@@ -268,11 +268,11 @@ func InstallWith(home, exePath, dataDir string, opts InstallOpts) (*InstallRepor
 	rep.RemovedStaleHooks += removeStaleEventHooks(events, "PreToolUse", exePath)
 	rep.PreToolUseDupRemoved = collapseOwnMatcherGroups(events, "PreToolUse", exePath)
 	rep.PreToolUseState = upsertMatcherEventHook(events, "PreToolUse", guardMatcher, exePath, GuardArgs(dataDir))
-	// PostToolUse 三合一（2026-11-02）：hint 恰时注入+steer 运行中插话+
-	// stale 漂移警示合并为单进程单条目（每工具调用 3×125ms 孵化 →
-	// 1×125ms）。旧形态清理两步：removeStaleEventHooks 清指向其他 zb 路径
-	// 的迁移残留；removePostToolLegacyHooks 清本 exe 的旧三形态条目（保留
-	// 恰为 posttool 形态者，幂等重跑落 exists 不重建）。
+	// PostToolUse 五合一（2026-11-02 hint+steer+stale 三合一起步，2026-12-02/
+	// 12-10 并入双派提醒/敏感面提醒）：五源合并为单进程单条目（每工具调用
+	// 3×125ms 孵化 → 1×125ms）。旧形态清理两步：removeStaleEventHooks 清指向
+	// 其他 zb 路径的迁移残留；removePostToolLegacyHooks 清本 exe 的旧三形态
+	// 条目（保留恰为 posttool 形态者，幂等重跑落 exists 不重建）。
 	rep.RemovedStaleHooks += removeStaleEventHooks(events, "PostToolUse", exePath)
 	rep.PostToolUseLegacyRemoved = removePostToolLegacyHooks(events, "PostToolUse", exePath, PostToolArgs(dataDir))
 	// 单条无 matcher 条目（对每类工具触发，内部各源自判命中），按

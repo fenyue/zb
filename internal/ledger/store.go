@@ -443,13 +443,19 @@ func (s *Store) Note(code, text, sessionID string) error {
 // RecordCommit hook 自动入库 commit 事件（裁决 6）：dedup=commit:<sha>，
 // source=hook。库不存在由调用方（hook）先行判存，这里只管幂等写入。
 func (s *Store) RecordCommit(sha string, commitUnix int64, subject, sessionID string, files []string) error {
+	return s.recordCommit(hookLockTimeout, sha, commitUnix, subject, sessionID, files)
+}
+
+// recordCommit RecordCommit 的锁等待可配形态：hook 进程壳把写锁排队计入
+// 自身总预算，剩余不足时传更短 lockTimeout 提前放弃（R1 D3）。
+func (s *Store) recordCommit(lockTimeout time.Duration, sha string, commitUnix int64, subject, sessionID string, files []string) error {
 	sha = strings.TrimSpace(sha)
 	if len(sha) < 7 {
 		return fmt.Errorf("%w: sha=%q", os.ErrInvalid, sha)
 	}
 	payload := fmt.Sprintf(`{"sha":%s,"subject":%s,"commit_unix":%d,"files":%s}`,
 		jsonString(sha), jsonString(subject), commitUnix, jsonString(strings.Join(files, "\n")))
-	return s.writeTx(hookLockTimeout, sessionID, func(tx *sql.Tx) error {
+	return s.writeTx(lockTimeout, sessionID, func(tx *sql.Tx) error {
 		// item_id=首个 REQ-/BUG- 记号（工程规范 4 需求-提交自动追溯；无记号
 		// 恒空串）——subject 权威值来自重执行 git log -1。
 		_, err := insertEventTx(tx, nowRFC3339(), "commit", FirstItemID(subject), sessionID, "hook", sha,
@@ -461,11 +467,16 @@ func (s *Store) RecordCommit(sha string, commitUnix int64, subject, sessionID st
 // RecordDeploy hook 自动入库 deploy 事件（裁决 7）：dedup=deploy:<sha>，
 // 同 HEAD 重复部署收敛为一行。
 func (s *Store) RecordDeploy(sha, sessionID string) error {
+	return s.recordDeploy(hookLockTimeout, sha, sessionID)
+}
+
+// recordDeploy RecordDeploy 的锁等待可配形态（R1 D3 同 recordCommit）。
+func (s *Store) recordDeploy(lockTimeout time.Duration, sha, sessionID string) error {
 	sha = strings.TrimSpace(sha)
 	if len(sha) < 7 {
 		return fmt.Errorf("%w: sha=%q", os.ErrInvalid, sha)
 	}
-	return s.writeTx(hookLockTimeout, sessionID, func(tx *sql.Tx) error {
+	return s.writeTx(lockTimeout, sessionID, func(tx *sql.Tx) error {
 		_, err := insertEventTx(tx, nowRFC3339(), "deploy", "", sessionID, "hook", sha,
 			"deploy:"+sha, fmt.Sprintf(`{"sha":%s}`, jsonString(sha)))
 		return err

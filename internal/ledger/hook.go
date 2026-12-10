@@ -154,6 +154,14 @@ func OpenExisting(dataDir, root string) (*Store, error) {
 // 返回 nil（静默——台账未建不产生副作用）；锁排队超时上抛 ErrLockTimeout
 // 由进程壳 stderr 一行放弃（fail-open）。
 func RecordHookEvent(dataDir, root, sha string, commitUnix int64, subject, sessionID string, files []string, deploy bool) error {
+	return RecordHookEventWithTimeout(dataDir, root, sha, commitUnix, subject, sessionID, files, deploy, hookLockTimeout)
+}
+
+// RecordHookEventWithTimeout RecordHookEvent 的锁等待可配形态：hook 进程壳
+// 把写锁排队计入自身总预算，剩余不足时传更短的 lockTimeout 提前放弃，不再
+// 固定空等 hookLockTimeout（2s/笔）击穿注册上限。lockTimeout<=0 交由
+// acquireLock 按「锁空闲立即写、锁被占立即超时」处理。
+func RecordHookEventWithTimeout(dataDir, root, sha string, commitUnix int64, subject, sessionID string, files []string, deploy bool, lockTimeout time.Duration) error {
 	st, err := OpenExisting(dataDir, root)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -163,9 +171,9 @@ func RecordHookEvent(dataDir, root, sha string, commitUnix int64, subject, sessi
 	}
 	defer st.Close()
 	if deploy {
-		return st.RecordDeploy(sha, sessionID)
+		return st.recordDeploy(lockTimeout, sha, sessionID)
 	}
-	return st.RecordCommit(sha, commitUnix, subject, sessionID, files)
+	return st.recordCommit(lockTimeout, sha, commitUnix, subject, sessionID, files)
 }
 
 // GitHead 权威 HEAD 三元组（PostToolUse/Stop 共用）：`git -C dir log -1
@@ -214,7 +222,7 @@ type CommitInfo struct {
 
 // GitRecentCommits 提交时间晚于 since 的提交清单（新→旧；PostToolUse 链式
 // 多 commit 回填数据面：一次 Bash 连打多个 git commit 时只记 HEAD -1 会漏
-// 中间笔——2026-11-24 夜批 248cf6f 缺口根因）。异常行跳过（GitHead 同口径
+// 中间笔——历史实证：夜批多提交缺口根因）。异常行跳过（GitHead 同口径
 // fail-open）。--since 按提交时间过滤，与 FreshWindow 判据（%ct）同源。
 func GitRecentCommits(dir string, since time.Time, timeout time.Duration) ([]CommitInfo, error) {
 	out, err := gitOutput(dir, timeout, "log", "--since="+since.UTC().Format(time.RFC3339), "--format=%H%x1f%ct%x1f%s")

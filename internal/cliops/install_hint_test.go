@@ -40,9 +40,9 @@ func TestInstallPostToolUseMerged(t *testing.T) {
 	}
 	cfg := loadJSON(t, path)
 	groups := postToolUseGroupsOf(t, cfg)
-	// 2026-11-02 三合一：hint+steer+stale 三挂点并入单条目，恰 1 组。
+	// 2026-11-02 起 hint+steer+stale 三挂点并入单条目（后并入双派/敏感面源），恰 1 组。
 	if len(groups) != 1 {
-		t.Fatalf("PostToolUse 三合一后应单组，得 %d", len(groups))
+		t.Fatalf("PostToolUse 合并后应单组，得 %d", len(groups))
 	}
 	g, ok := groups[0].(map[string]any)
 	if !ok {

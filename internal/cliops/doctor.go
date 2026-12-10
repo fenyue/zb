@@ -134,9 +134,9 @@ func Doctor(home, dataDir, exePath string) *DoctorReport {
 			"PreToolUse 缺少本 exe 的 guard 围栏（matcher "+guardMatcher+" 组；zb install 修复）")
 	case !postOK:
 		r.add("围栏注册", StatusFail,
-			"PostToolUse 缺少本 exe 的 posttool 三合一 hook（hint 恰时注入+steer 插话+漂移警示合并单条目；zb install 修复）")
+			"PostToolUse 缺少本 exe 的 posttool 五合一 hook（hint 恰时注入+steer 插话+漂移警示+双派提醒+敏感面提醒合并单条目；zb install 修复）")
 	default:
-		r.add("围栏注册", StatusPass, fmt.Sprintf("PreToolUse %s → %s guard；PostToolUse → %s posttool（三合一）",
+		r.add("围栏注册", StatusPass, fmt.Sprintf("PreToolUse %s → %s guard；PostToolUse → %s posttool（五合一）",
 			guardMatcher, exePath, exePath))
 	}
 
@@ -642,9 +642,9 @@ func ownMatcherValue(cfg map[string]any, exePath string) (string, bool) {
 }
 
 // PostToolUseRegistered 报告 config.json 中 hooks.enabled 且 events.
-// PostToolUse 存在本 exe 的 posttool 三合一 hook（args 首参 posttool、
-// command 指向本 exe；2026-11-02 合并后单条目形态，旧 matcher 组形态
-// 不再算有效注册——doctor FAIL 引导 zb install 迁移）。
+// PostToolUse 存在本 exe 的 posttool 五合一 hook（args 首参 posttool、
+// command 指向本 exe；2026-11-02 三合一起步的合并条目形态，旧 matcher
+// 组形态不再算有效注册——doctor FAIL 引导 zb install 迁移）。
 func PostToolUseRegistered(cfg map[string]any, exePath string) bool {
 	hooks, ok := cfg["hooks"].(map[string]any)
 	if !ok || !cfgHookEnabled(cfg) {

@@ -1,11 +1,11 @@
-// posttool 子命令——PostToolUse 四合一 hook 进程壳（2026-11-02 合并，
-// 2026-12-02 并入双派提醒第四源）。
+// posttool 子命令——PostToolUse 五源合一 hook 进程壳（2026-11-02 合并，
+// 2026-12-02 并入双派提醒第四源，2026-12-10 并入敏感面提醒第五源）。
 //
 // 背景：每次工具调用 ZCode 按注册条目逐条孵化 hook 进程（单进程孵化
 // ~125ms 下限）；原 PostToolUse 挂 hint/steer/stale 三条 → 3×125ms/次，
 // 合并后单进程顺序执行核心逻辑并聚合输出 → 1×125ms/次；第四源（双派
-// 提醒）仅在 tool_name=Agent/Task 且 subagent_type 非空时触发，其他工具
-// 零 IO 早退。
+// 提醒）仅在 tool_name=Agent/Task 且 subagent_type 非空时触发，第五源
+// （敏感面提醒）仅在 Bash 且命令为 git commit 时触发，其他工具零 IO 早退。
 //
 // 输出契约：ZCode 对一次 PostToolUse 只读一份合法 stdout JSON。各源输出
 // schema 相同（单行 {"additionalContext":"..."}，静默时不输出），聚合 =
@@ -122,6 +122,7 @@ type posttoolSrcs struct {
 	delivery   func(stdin io.Reader, stdout io.Writer, dbPath, statePath string, now time.Time) int
 	stale      func(args []string, stdin io.Reader, stdout io.Writer) int
 	dual       func(raw []byte, stdout io.Writer, dataDir string) int
+	sensitive  func(raw []byte, stdout io.Writer, dataRoot string) int
 }
 
 // prodPosttoolSrcs 生产调用面（steer 无参：读 ZCode db 默认路径，与原
@@ -137,6 +138,10 @@ func prodPosttoolSrcs() posttoolSrcs {
 		delivery: deliveryHintRun,
 		stale:    stale.Run,
 		dual:     dualDispatchRun,
+		// 敏感面提醒（2026-12-10）：仅 Bash 且命令含 git 执行词时进入
+		// （判定放宽到任意 git 子命令，靠窗口内提交+sha 去重决定是否提醒；
+		// 其余工具零 IO 早退）。
+		sensitive: sensitiveSurfaceRun,
 		// 已知问题注入源：仅失败分支在 hint 之后调用（成功路径零调用）。
 		knownIssue: knownIssueRun,
 	}
@@ -215,10 +220,10 @@ func posttoolRunWith(srcs posttoolSrcs, args []string, stdin io.Reader, stdout i
 	if !failed {
 		srcs.ledger(raw, ledgerData, os.Stderr, time.Now())
 	}
-	// 顺序执行四源（steer 排水 → hint 匹配 → stale 闲时轨 → dualdispatch
-	// 双派提醒），stdout 各自缓冲收集后聚合。各源内部行为零变化：hint 留痕、
-	// steer 水位与 T7 标记、stale 去重状态、dualdispatch 状态照旧落盘，只是
-	// stdout 收进缓冲由本进程统一出口。
+	// 顺序执行五源（steer 排水 → hint 匹配 → stale 闲时轨 → dualdispatch
+	// 双派提醒 → 敏感面提醒），stdout 各自缓冲收集后聚合。各源内部行为零
+	// 变化：hint 留痕、steer 水位与 T7 标记、stale 去重状态、dualdispatch
+	// 状态照旧落盘，只是 stdout 收进缓冲由本进程统一出口。
 	var outs []string
 	strictest := 0
 	feed := func(srcRaw []byte, run func(stdin io.Reader, stdout io.Writer) int) {
@@ -268,11 +273,20 @@ func posttoolRunWith(srcs posttoolSrcs, args []string, stdin io.Reader, stdout i
 	feed(raw, func(stdin io.Reader, stdout io.Writer) int {
 		return srcs.stale(staleArgs, stdin, stdout)
 	})
-	// 双派提醒（2026-12-02 四合一）：仅 Agent/Task 且 subagent_type 非空时
+	// 双派提醒（2026-12-02 并入第四源）：仅 Agent/Task 且 subagent_type 非空时
 	// 进入检查，其他工具零 IO 早退；轮询总上限 2500ms，保障整体 <3.5s。
 	if !failed && srcs.dual != nil && isDualDispatchCandidate(raw) {
 		var buf bytes.Buffer
 		if c := srcs.dual(raw, &buf, *data); c != 0 && strictest == 0 {
+			strictest = c
+		}
+		outs = append(outs, buf.String())
+	}
+	// 敏感面提醒（2026-12-10 第五源）：仅 Bash 且命令含 git 执行词时进入
+	// （其余工具/命令零 IO 早退）；清单缺失时源内直接返回、不起 git 进程。
+	if !failed && srcs.sensitive != nil && isSensitiveSurfaceCandidate(raw) {
+		var buf bytes.Buffer
+		if c := srcs.sensitive(raw, &buf, hostRoot); c != 0 && strictest == 0 {
 			strictest = c
 		}
 		outs = append(outs, buf.String())
@@ -600,6 +614,25 @@ func firstLineRunes(s string, n int) string {
 
 // ---- 台账第四源（2026-11-16 REQ-001 db 化，裁决 6/7）----
 
+const (
+	// ledgerGitBudget 本源所有 git 调用共享的单一总预算（2026-12-10 hook
+	// 总预算任务）：hook 注册上限 5000ms，敏感面源另有 1.2s；2.5s + 1.2s +
+	// 其余源与进程开销 ≈ 4.0s < 5000ms。git 变慢时主动放弃后续调用而不是
+	// 被 ZCode 杀掉——被杀=本批次所有注入与台账全部丢失。
+	ledgerGitBudget = 2500 * time.Millisecond
+	// ledgerMaxCommits 时效窗内最多回填的提交笔数：每笔一次 git diff-tree，
+	// 批量提交/rebase 时笔数无上限会让正常路径也累积到秒级；超出只取最新
+	// 20 笔（更早的漏记，fail-open，可人工补记）。
+	ledgerMaxCommits = 20
+	// ledgerMinCallBudget 单次 diff-tree 的最低预算门槛：剩余不足 100ms 时
+	// 起了也必被截断成空 files 事件，直接跳过并留痕（R1 D2），不写退化记录。
+	ledgerMinCallBudget = 100 * time.Millisecond
+	// ledgerLockMax 单笔入库写锁等待上限（与 internal/ledger 的
+	// hookLockTimeout 同值）：实际取 min(本值, 剩余预算)，锁等待计入总预算
+	// （R1 D3——固定空等 2s/笔会击穿 5000ms 注册上限）。
+	ledgerLockMax = 2 * time.Second
+)
+
 // recordLedgerCommit git commit/deploy 自动入台账 events 表：
 // ①tool_name=Bash 且命令过 token 判定（切段跳全局选项后首动词=commit，
 // 禁裸子串；deploy=命令含 deploy 且 response 无 FAIL/ERROR）；
@@ -634,35 +667,108 @@ func recordLedgerCommit(raw []byte, dataDir string, warn io.Writer, now time.Tim
 	if !isCommit && !isDeploy {
 		return
 	}
+	// 预算从进入 git 取数面开始计时：commit 的 log/diff-tree 与 deploy 的
+	// log -1 共用同一截止时间；每次调用前取 min(5s, 剩余)，剩余 ≤0 即放弃
+	// 后续 git 调用（fail-open，stderr 一行）。
+	deadline := time.Now().Add(ledgerGitBudget)
+	gitTimeout := func(max time.Duration) time.Duration {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return 0
+		}
+		return min(rem, max)
+	}
+	// budgetExhausted 统一预算耗尽出口：git 报错时区分「超预算被中止」与
+	// 普通失败（后者保留原 stderr 文案口径），返回是否已按预算放弃。
+	budgetExhausted := func(err error) bool {
+		if time.Until(deadline) > 0 {
+			return false
+		}
+		msg := "zb posttool: ledger git 预算耗尽，放弃剩余 git 调用（fail-open）"
+		if err != nil {
+			msg += ": " + err.Error()
+		}
+		warnOne(warn, msg)
+		return true
+	}
 	if isCommit {
 		// 链式多 commit 回填：一次 Bash 连打多笔 git commit 时只记 HEAD -1
-		// 会漏中间笔（2026-11-24 夜批 248cf6f 缺口根因）。--since 窗口内逐笔
+		// 会漏中间笔（历史实证：夜批多提交缺口根因）。--since 窗口内逐笔
 		// 入库，逐笔复核时效窗（裁决 6 双保险），dedup 由库侧 UNIQUE 收敛。
-		cs, cerr := ledger.GitRecentCommits(p.Cwd, now.Add(-ledger.FreshWindow), 5*time.Second)
+		cs, cerr := ledger.GitRecentCommits(p.Cwd, now.Add(-ledger.FreshWindow), gitTimeout(5*time.Second))
 		if cerr != nil {
-			warnOne(warn, "zb posttool: ledger git log 失败（fail-open）: "+cerr.Error())
+			if !budgetExhausted(cerr) {
+				warnOne(warn, "zb posttool: ledger git log 失败（fail-open）: "+cerr.Error())
+			}
 			return
 		}
+		// 先按 300s 时效窗过滤、再按新→旧截断（R1 D1）：顺序反了会让未来/
+		// 窗外时间戳占满 20 个名额，把窗内提交整体挤出上限导致零入库。
+		fresh := make([]ledger.CommitInfo, 0, len(cs))
 		for _, c := range cs {
 			if d := now.Sub(time.Unix(c.Unix, 0)); d > ledger.FreshWindow || d < -ledger.FreshWindow {
 				continue // 时效窗外=非本次工具调用的产物，丢弃（裁决 6）
 			}
-			files := ledger.GitCommitFiles(p.Cwd, c.SHA, 5*time.Second)
-			if err := ledger.RecordHookEvent(dataDir, p.Cwd, c.SHA, c.Unix, c.Subject, p.SessionID,
-				files, false); err != nil {
+			fresh = append(fresh, c)
+		}
+		if len(fresh) == 0 {
+			return
+		}
+		// 过滤后按 GitRecentCommits 原序（新→旧，同秒提交靠 git 父链定序，
+		// 不能按 Unix 重排）截断，只回填最新 ledgerMaxCommits 笔。
+		if len(fresh) > ledgerMaxCommits {
+			warnOne(warn, fmt.Sprintf("zb posttool: ledger 时效窗内 %d 笔提交超过上限 %d，截断只回填最新 %d 笔（fail-open）",
+				len(fresh), ledgerMaxCommits, ledgerMaxCommits))
+			fresh = fresh[:ledgerMaxCommits]
+		}
+		for _, c := range fresh {
+			// 剩余预算少于单次 diff-tree 最低门槛时直接跳过（R1 D2）：强行
+			// 调用只会被截断成空 files 事件，留痕但不写退化记录。
+			rem := time.Until(deadline)
+			if rem <= ledgerMinCallBudget {
+				warnOne(warn, fmt.Sprintf("zb posttool: ledger diff-tree 预算不足（剩余 %v），跳过 sha=%s（fail-open）", rem, c.SHA))
+				continue
+			}
+			files := ledger.GitCommitFiles(p.Cwd, c.SHA, gitTimeout(5*time.Second))
+			if len(files) == 0 && time.Until(deadline) <= 0 {
+				warnOne(warn, fmt.Sprintf("zb posttool: ledger diff-tree 预算耗尽，跳过 sha=%s（fail-open）", c.SHA))
+				continue
+			}
+			// 写锁等待同样计入总预算（R1 D3）：剩余不足时提前放弃，不再按
+			// hookLockTimeout 固定空等 2s/笔击穿注册上限。
+			rem = time.Until(deadline)
+			if rem <= 0 {
+				warnOne(warn, fmt.Sprintf("zb posttool: ledger 预算耗尽，跳过入库 sha=%s（fail-open）", c.SHA))
+				continue
+			}
+			if err := ledger.RecordHookEventWithTimeout(dataDir, p.Cwd, c.SHA, c.Unix, c.Subject, p.SessionID,
+				files, false, min(ledgerLockMax, rem)); err != nil {
 				warnOne(warn, "zb posttool: ledger 入库放弃（fail-open）: "+err.Error())
 			}
 		}
 		return
 	}
-	sha, ct, subject, err := ledger.GitHead(p.Cwd, 5*time.Second)
-	if err != nil {
-		warnOne(warn, "zb posttool: ledger git log 失败（fail-open）: "+err.Error())
+	timeout := gitTimeout(5 * time.Second)
+	if timeout <= 0 {
+		budgetExhausted(nil)
 		return
 	}
-	files := ledger.GitChangedFiles(p.Cwd, 5*time.Second)
-	if err := ledger.RecordHookEvent(dataDir, p.Cwd, sha, ct, subject, p.SessionID,
-		files, true); err != nil {
+	sha, ct, subject, err := ledger.GitHead(p.Cwd, timeout)
+	if err != nil {
+		if !budgetExhausted(err) {
+			warnOne(warn, "zb posttool: ledger git log 失败（fail-open）: "+err.Error())
+		}
+		return
+	}
+	// deploy 事件只记 sha（RecordDeploy 无 files 参数，R1 D4）：不再额外起
+	// 一次 diff-tree 白耗共享预算。
+	rem := time.Until(deadline)
+	if rem <= 0 {
+		warnOne(warn, "zb posttool: ledger 预算耗尽，跳过 deploy 入库（fail-open）")
+		return
+	}
+	if err := ledger.RecordHookEventWithTimeout(dataDir, p.Cwd, sha, ct, subject, p.SessionID,
+		nil, true, min(ledgerLockMax, rem)); err != nil {
 		warnOne(warn, "zb posttool: ledger 入库放弃（fail-open）: "+err.Error())
 	}
 }

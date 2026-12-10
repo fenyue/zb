@@ -88,8 +88,9 @@ func main() {
 		fmt.Fprintf(os.Stderr, "zb: %s 已退役，重启 ZCode 后自动清理注册\n", os.Args[1])
 		os.Exit(0)
 	case "posttool":
-		// PostToolUse 三合一（2026-11-02）：hint+steer+stale 单进程顺序执行，
-		// 聚合为单份 stdout JSON（每工具调用 3×125ms 孵化 → 1×125ms）；恒 0
+		// PostToolUse 五源合一（2026-11-02 hint+steer+stale 三合一起步，
+		// 2026-12-02/12-10 并入双派提醒/敏感面提醒）：单进程顺序执行，聚合为
+		// 单份 stdout JSON（每工具调用 3×125ms 孵化 → 1×125ms）；恒 0
 		// fail-open，同 guard/hint/steer/stale 单独 os.Exit（posttool.go）。
 		os.Exit(cmdPostTool(os.Args[2:]))
 	case "lint-assert":
@@ -216,6 +217,12 @@ func main() {
 		// status 维护条目。退出码 0/1/2 由 cmdBridge 自理（未知子命令必须 2，
 		// 禁走 main 的 err→exit 1 路径）。
 		os.Exit(cmdBridge(os.Args[2:]))
+	case "sensitive":
+		// 敏感面清单自检（2026-12-10 D）：zb sensitive check 只读核对
+		// .zb/sensitive-paths.txt（存在性/非法排除），不依赖数据根；退出码
+		// 0/2/1 由 cmd/zb/sensitive_cli.go 自理，单独 os.Exit 禁走
+		// main 的 err→exit 1 路径（有缺失必须是 exit 2）。
+		os.Exit(cmdSensitive(os.Args[2:]))
 	case "help", "-h", "--help":
 		usage()
 	default:
@@ -261,10 +268,17 @@ func usage() {
                                                    恒 exit 0 静默 fail-open）；UserPromptSubmit
                                                    命中本工具已注入行 exit 2 拦截排水重复派发
                                                    （其余恒 0）；state 缺省=数据根 zsteer-state.json）
-  zb posttool --data D                             PostToolUse 四合一 hook（steer 排水检查+hint
-                                                   恰时注入+stale 闲时轨+双派提醒单进程顺序执行，
+  zb posttool --data D                             PostToolUse 五合一 hook（steer 排水检查+hint
+                                                   恰时注入+stale 闲时轨+双派提醒+敏感面
+                                                   提醒单进程顺序执行，
                                                    非空 additionalContext 以空行聚合成单行 JSON；
                                                    恒 exit 0 静默 fail-open）
+  zb sensitive check [--dir D] [--json]            敏感面清单只读自检（2026-12-10）：逐条核对
+                                                   .zb/sensitive-paths.txt 正向条目是否存在、
+                                                   报告非法排除条目（! 开头，仅支持 !<目录>/
+                                                   与 !*<后缀>）；不写留痕、不调用 git；
+                                                   退出码 0=全通过 2=有 FAIL/WARN/清单缺失
+                                                   1=内部错误
   zb lint-assert <目录或 _test.go 文件...>          测试门禁：go/ast 扫测试代码恒真断言
                                                    （x==x/x!=x 恒等比较+if/for 条件恒
                                                    true/false）；0=无命中 1=有命中
@@ -2460,7 +2474,7 @@ func cmdInstall(args []string) error {
 	}
 	fmt.Printf("hook 注册: %s（SessionStart → %s inject）\n", stateMark[rep.HookState], exeAbs)
 	fmt.Printf("hook 注册: %s（PreToolUse → %s guard 围栏：deny 危险命令；项目内/白名单免审批（allow 决策）；项目外主会话 ask 弹窗 30s/子会话直接拒绝（2026-11-15 三策））\n", stateMark[rep.PreToolUseState], exeAbs)
-	fmt.Printf("hook 注册: %s（PostToolUse → %s posttool 三合一：hint 恰时注入+steer 运行中插话+stale 漂移警示，单进程 1×孵化）\n", stateMark[rep.PostToolUseState], exeAbs)
+	fmt.Printf("hook 注册: %s（PostToolUse → %s posttool 五合一：hint 恰时注入+steer 运行中插话+stale 漂移警示+双派提醒+敏感面提醒，单进程 1×孵化）\n", stateMark[rep.PostToolUseState], exeAbs)
 	fmt.Printf("hook 注册: %s（PostToolUseFailure → %s posttool：工具失败时 ZCode 只发本事件不发 PostToolUse；posttool 按事件名分流，hint 把错误文本落成提示）\n", stateMark[rep.PostToolUseFailureState], exeAbs)
 	fmt.Printf("hook 注册: %s（UserPromptSubmit → %s steer 防重拦截：已注入留言的重复派发直接拦下）\n", stateMark[rep.UserPromptSubmitSteerState], exeAbs)
 	// 退役挂点清理观测（2026-11-26 缓存提醒/上下文守卫退役）：install 清掉

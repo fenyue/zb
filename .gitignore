@@ -17,3 +17,6 @@ tmp-*
 secret/
 # Python 字节码缓存
 __pycache__/
+# ZCode 托管 worktree（2.37+ 新任务/分叉到 worktree 会建 .zcode/worktrees/；
+# 不忽略会把整份仓库副本算成 untracked，污染 git status 与围栏 diff 判定）
+.zcode/

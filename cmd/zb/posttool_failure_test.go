@@ -167,9 +167,10 @@ func TestFailureHintPayload(t *testing.T) {
 }
 
 // TestPosttoolFailureDispatch 分发断言（记录器）：成功载荷六调用全到且保
-// host→ledger→steer→hint→delivery→stale 序、各源收到的都是原载荷；失败
-// 载荷只有 hint 与 stale 被调——hint 收到的是带 tool_response 的副本，
-// stale 收到原载荷。
+// host→ledger→steer→hint→delivery→stale 序、各源收到的都是原载荷；Bash
+// git commit 成功载荷在 stale 之后多调 sensitive（第五源）；失败载荷只有
+// hint 与 stale 被调——hint 收到的是带 tool_response 的副本，stale 收到
+// 原载荷。
 func TestPosttoolFailureDispatch(t *testing.T) {
 	type call struct{ name, stdin string }
 	recorder := func(calls *[]call) posttoolSrcs {
@@ -199,6 +200,10 @@ func TestPosttoolFailureDispatch(t *testing.T) {
 				return viaStdin("delivery")(stdin, stdout)
 			},
 			stale: func(_ []string, stdin io.Reader, stdout io.Writer) int { return viaStdin("stale")(stdin, stdout) },
+			sensitive: func(raw []byte, _ io.Writer, _ string) int {
+				*calls = append(*calls, call{"sensitive", string(raw)})
+				return 0
+			},
 		}
 	}
 	names := func(calls []call) string {
@@ -251,6 +256,24 @@ func TestPosttoolFailureDispatch(t *testing.T) {
 	}
 	if calls[2].stdin != failed {
 		t.Fatalf("stale 应收到原失败载荷，得 %q", calls[2].stdin)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("记录器不产出时应零输出，得 %q", out.String())
+	}
+
+	// 成功载荷 Bash git commit：sensitive 第五源在 stale 之后被调用（dual 非
+	// Agent/Task 不进入），即聚合输出前的最后一段。
+	commitPayload := `{"hook_event_name":"PostToolUse","session_id":"sess-dg","tool_name":"Bash","cwd":"F:/proj","tool_input":{"command":"git commit -m x"},"tool_response":"[main abc] x"}`
+	calls = nil
+	out.Reset()
+	if code := posttoolRunWith(recorder(&calls), []string{"--data", data}, strings.NewReader(commitPayload), &out); code != 0 {
+		t.Fatalf("成功载荷恒 exit 0，得 %d", code)
+	}
+	if want := "host,ledger,steer,hint,delivery,stale,sensitive"; names(calls) != want {
+		t.Fatalf("Bash commit 载荷调用序应 %q，得 %q", want, names(calls))
+	}
+	if calls[len(calls)-1].stdin != commitPayload {
+		t.Fatalf("sensitive 应收到原载荷，得 %q", calls[len(calls)-1].stdin)
 	}
 	if out.Len() != 0 {
 		t.Fatalf("记录器不产出时应零输出，得 %q", out.String())
