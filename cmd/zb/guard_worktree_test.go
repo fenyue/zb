@@ -250,6 +250,12 @@ func wtRepo(t *testing.T, ignoreDotZcode bool) string {
 	}
 	wtGit(t, repo, "add", "-A")
 	wtGit(t, repo, "commit", "-q", "-m", "init")
+	// 产品以 gitTopLevel 结果为仓库根；Windows 下 git 会把 8.3 短名
+	// （CI 的 RUNNER~1）展开为长名。测试必须同口径返回，否则路径断言
+	// 与 worktree 子命令在短名临时目录下假失败（12-14 CI 实证）。
+	if top, err := gitTopLevel(repo); err == nil {
+		repo = top
+	}
 	return repo
 }
 
