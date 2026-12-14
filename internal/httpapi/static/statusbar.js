@@ -795,17 +795,26 @@
   var failSeq = 0;        // 在途请求序号：只认最新一次响应
   var failTotal = 0;      // summary 的全量失败数（徽标 N／浮层「共 X 条」来源）
   var failStamp = '';     // 上次渲染的内容签名（未变不重建 DOM，保滚动/选区）
+  var failStyleStamp = ''; // 上次样式签名（未变不重设 cssText，不打断拖选）
   var curSid = null;      // 最近一次 render 的请求 sid（徽标点击立即拉取用）
 
   // 徽标用琥珀警示色（与闲时段同源，每 tick 重取跟随主题）；面板只定排版，
   // 亮暗底色仍走 POP_BASE+popTheme（与主详情浮层同一判法）。
+  // 字号口径（真机反馈 12-13）：报错正文与状态条本体同为 1em（设置页
+  // font_size，状态条本体同源）；头部时间/类型行同字号，仅用透明度分层；
+  // 说明行略小。禁再对正文做 0.75/0.69 这类缩字号。
   var FAIL_STYLE = '.zb-sb-fail{white-space:nowrap;cursor:pointer}'
     + '.zb-sb-fail-pop{max-height:min(60vh,320px);overflow-y:auto;overflow-x:hidden;'
     + 'white-space:normal;user-select:text;-webkit-user-select:text}'
-    + '.zb-sb-fail-note{font-size:0.69em;opacity:.65;padding:2px 0}'
+    + '.zb-sb-fail-top{display:flex;align-items:center;justify-content:space-between;gap:8px}'
+    + '.zb-sb-fail-note{font-size:0.85em;opacity:.65;padding:2px 0}'
     + '.zb-sb-fail-row{padding:5px 0;border-top:1px solid rgba(128,128,128,0.25)}'
-    + '.zb-sb-fail-head{font-size:0.69em;opacity:.75;margin-bottom:2px}'
-    + '.zb-sb-fail-msg{font-size:0.75em;white-space:pre-wrap;word-break:break-word}';
+    + '.zb-sb-fail-head{display:flex;align-items:center;gap:8px;font-size:1em;opacity:.8;margin-bottom:2px}'
+    + '.zb-sb-fail-head-text{flex:1;min-width:0}'
+    + '.zb-sb-fail-msg{font-size:1em;white-space:pre-wrap;word-break:break-word}'
+    + '.zb-sb-fail-copy{flex:none;padding:0 6px;font-size:0.85em;line-height:1.5;'
+    + 'border:1px solid rgba(128,128,128,0.4);border-radius:4px;background:transparent;'
+    + 'color:inherit;opacity:.75;cursor:pointer;user-select:none;-webkit-user-select:none}';
 
   function failEnsureStyle() {
     try {
@@ -873,6 +882,68 @@
     return t.length > FAIL_MAX_MSG ? t.slice(0, FAIL_MAX_MSG) + '…' : t;
   }
 
+  // failGroupText 是单组失败的可复制纯文本（与浮层显示同构：头行＋全文，
+  // 组间空行分隔）。复制是给用户拿去搜索/反馈的，内容与界面逐字一致。
+  function failGroupText(g) {
+    var parts = [failHHMM(g.at), g.agent];
+    if (g.type) parts.push(g.type);
+    if (g.n > 1) parts.push('×' + g.n);
+    return parts.join(' · ') + '\n' + (failTrunc(g.msg) || '（无错误信息）');
+  }
+
+  // failGroupsText 是「复制全部」的纯文本（当前列表按显示顺序聚合）。
+  function failGroupsText() {
+    if (failErr || !failRows) return '';
+    var gs = failGroup(failRows), out = [];
+    for (var i = 0; i < gs.length; i++) out.push(failGroupText(gs[i]));
+    return out.join('\n\n');
+  }
+
+  // failCopyFallback 用隐藏 textarea + execCommand 兜底（宿主拦快捷键/
+  // clipboard API 不可用的环境）；任何环节失败都静默返回 false。
+  function failCopyFallback(text) {
+    try {
+      if (!document.createElement || !document.body || !document.execCommand) return false;
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+      document.body.appendChild(ta);
+      if (ta.select) ta.select();
+      var okCopy = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return !!okCopy;
+    } catch (eCopy) { return false; }
+  }
+
+  // failCopy 先走异步剪贴板，失败/不可用再同步兜底。返回“已发起”而非最终
+  // 结果（异步结果无法同步回传；失败时按钮文案由超时路径覆盖）。
+  function failCopy(text) {
+    if (!text) return false;
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard &&
+        typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(text).catch(function () { failCopyFallback(text); });
+        return true;
+      }
+    } catch (eClip) { /* 落同步兜底 */ }
+    return failCopyFallback(text);
+  }
+
+  // failCopyBtn 建一个复制按钮（点击取文本→复制→1.5s 内回显结果）。
+  function failCopyBtn(getText) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'zb-sb-fail-copy';
+    b.textContent = '复制';
+    b.addEventListener('click', function (ev) {
+      if (ev) { ev.stopPropagation(); ev.preventDefault(); }
+      var okCopy = failCopy(getText());
+      b.textContent = okCopy ? '已复制' : '复制失败';
+      setTimeout(function () { if (b.parentNode) b.textContent = '复制'; }, 1500);
+    });
+    return b;
+  }
+
   // failGroup 按 (agent,error_type,message) 聚合（服务端新在前：组内首个
   // 出现的 started_at 即末次时刻）。
   function failGroup(list) {
@@ -912,7 +983,11 @@
     var parts = [failHHMM(g.at), g.agent];
     if (g.type) parts.push(g.type);
     if (g.n > 1) parts.push('×' + g.n); // 时刻只印一次（行首＝组内最新一次）
-    head.textContent = parts.join(' · ');
+    var headText = document.createElement('span');
+    headText.className = 'zb-sb-fail-head-text';
+    headText.textContent = parts.join(' · ');
+    head.appendChild(headText);
+    head.appendChild(failCopyBtn(function () { return failGroupText(g); }));
     row.appendChild(head);
     var msg = document.createElement('div');
     msg.className = 'zb-sb-fail-msg';
@@ -944,7 +1019,16 @@
     failStamp = sig;
     var keepTop = failPop.scrollTop || 0;
     while (failPop.children.length) failPop.removeChild(failPop.children[0]);
-    failPop.appendChild(failNoteEl('zb 状态条 · 失败请求（当前会话＋子代理）'));
+    var top = document.createElement('div');
+    top.className = 'zb-sb-fail-top';
+    var topNote = document.createElement('span');
+    topNote.className = 'zb-sb-fail-note';
+    topNote.textContent = 'zb 状态条 · 失败请求（当前会话＋子代理）';
+    top.appendChild(topNote);
+    if (!failErr && failRows && failGroup(failRows).length) {
+      top.appendChild(failCopyBtn(failGroupsText)); // 无内容不显示（避免点了必失败）
+    }
+    failPop.appendChild(top);
     if (failErr) {
       failPop.appendChild(failNoteEl('(状态条服务未响应)'));
     } else if (!failRows) {
@@ -976,18 +1060,29 @@
     failPop.style.bottom = (window.innerHeight - br.top + 6) + 'px';
   }
 
-  // refreshFailPop 每 tick 跟随主题/字体重设面板样式并重画（数据 1s 节奏；
-  // 内容未变时 renderFailPop 内部短路，不动 DOM）。
-  function refreshFailPop() {
-    if (!failPop || !failPop.parentNode) return;
+  // failApplyStyle 只在主题/字号/字体变化时重设面板样式——每 tick 重设
+  // cssText 会清掉内联 user-select 并触发无谓重排，拖选期间尤甚。
+  function failApplyStyle() {
+    if (!failPop) return;
+    var sig = (pickDark() ? 'd' : 'l') + '|' + uiFontSize() + '|'
+      + ((cfg && cfg.font_family) ? cfg.font_family : '');
+    if (sig === failStyleStamp) return;
+    failStyleStamp = sig;
     failPop.style.cssText = POP_BASE + popTheme() +
       (cfg && cfg.font_family ? 'font-family:' + cfg.font_family + ';' : '');
     failPop.style.maxWidth = '420px'; // 失败全文更宽；不在 cssText 里重复覆盖
     failPop.style.fontSize = uiFontSize() + 'px'; // cssText 重置后回写字号
     // POP_BASE 内联 user-select:none 会压过类里的 user-select:text：错误全文
-    // 要可选中复制，cssText 每次重设后必须显式回写（含 -webkit- 前缀）。
+    // 要可选中复制，cssText 重设后必须显式回写（含 -webkit- 前缀）。
     failPop.style.userSelect = 'text';
     failPop.style.webkitUserSelect = 'text';
+  }
+
+  // refreshFailPop 每 tick 跟随主题/字体重设面板样式并重画（数据 1s 节奏；
+  // 内容未变时 renderFailPop 内部短路，不动 DOM）。
+  function refreshFailPop() {
+    if (!failPop || !failPop.parentNode) return;
+    failApplyStyle();
     renderFailPop();
     positionFailPop();
   }
@@ -1015,16 +1110,11 @@
     failRows = null;
     failErr = false;
     failStamp = '';
+    failStyleStamp = '';
     failPop = document.createElement('div');
     failPop.id = FAIL_POP_ID;
     failPop.className = 'zb-sb-fail-pop'; // 滚动/换行/可选中（样式单例注入）
-    failPop.style.cssText = POP_BASE + popTheme();
-    failPop.style.maxWidth = '420px';
-    // 字号跟随设置页 font_size（内部类用 em 相对这根等比缩放，真机反馈 12-08）
-    failPop.style.fontSize = uiFontSize() + 'px';
-    failPop.style.userSelect = 'text';
-    failPop.style.webkitUserSelect = 'text';
-    if (cfg && cfg.font_family) failPop.style.fontFamily = cfg.font_family;
+    failApplyStyle(); // 字号跟随设置页 font_size（内部类 em 相对这根缩放）
     document.body.appendChild(failPop);
     failEnsureStyle();
     renderFailPop();

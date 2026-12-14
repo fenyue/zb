@@ -927,6 +927,49 @@ func guardRun(args []string, stdin io.Reader, stdout, stderr io.Writer, analyzeF
 			rawToolInput = rawIn.ToolInput
 		}
 	}
+	// worktree 拦截器（2026-12-12 试行，guard_worktree.go）：coder 派发无
+	// 「工作根=」→ 建独立 worktree 后 deny；子代理 Edit/Write 越界 → deny。
+	// 挂接点选在工具名白名单分流前：Task 不经下方 Agent 分流
+	//（default→allowOut），此处才能覆盖；Bash/Read 等非目标工具只付一次
+	// 工具名比较（零 IO）。projRoot/dataRoot 取 flag 现值（任务书口径）：
+	// --dir 空回退 payload.Cwd；--data 是 db 目录、留痕放其父；hitsPath 空
+	// 时 RecordHit 自身 no-op。
+	wtSession := firstNonEmpty(payload.SessionID, payload.SessionIDCC)
+	wtRes := worktreeGuardShell(worktreeGuardInput{
+		ToolName:     payload.ToolName,
+		Prompt:       payload.ToolInput.Prompt,
+		SubagentType: firstNonEmpty(payload.ToolInput.SubagentType, payload.ToolInput.SubagentCC),
+		FilePath:     filePath,
+		Command:      payload.ToolInput.Command,
+		Cwd:          payload.Cwd,
+		SessionID:    wtSession,
+		ProjDir:      strings.TrimSpace(*dir),
+	})
+	if wtRes.Deny || wtRes.AllowHit {
+		wtDirRaw := strings.TrimSpace(*dir)
+		wtHitsPath := ""
+		if strings.TrimSpace(*data) != "" {
+			wtHitsPath = filepath.Join(filepath.Dir(*data), guard.HitsFile)
+		}
+		wtProjRoot := wtDirRaw
+		if wtProjRoot == "" {
+			wtProjRoot = payload.Cwd
+		}
+		wtCmd := payload.ToolInput.Command
+		if wtCmd == "" {
+			wtCmd = filePath
+		}
+		action := "deny-wt"
+		if !wtRes.Deny {
+			action = "allow-wt" // fail-open/熔断留痕（R-wt 观测闭环）
+		}
+		guard.RecordHit(wtHitsPath, "R-wt", action, wtRes.HitPaths, wtProjRoot,
+			wtCmd, payload.Cwd, *session, wtDirRaw)
+	}
+	if wtRes.Deny {
+		fmt.Fprintln(stderr, wtRes.Reason)
+		return 2
+	}
 	// matcher=.*（2026-11-15 三策第二条扩大到全部工具）；Agent 在下方三
 	// 拦截器分流块短路，不受管名防御性放行+allow。OffPeakCreate 无专门
 	// 分支：2026-11-23 撤 R-offpeak-model 模型名硬拦（模型一律继承默认），

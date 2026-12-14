@@ -390,6 +390,16 @@ var document = {
     return all.length ? all[0] : null;
   }
 };
+// 剪贴板兜底桩：execCommand('copy') 时把隐藏 textarea 的值记下来（复制用例
+// 断言复制内容用；真实环境走 navigator.clipboard 或原生 execCommand）。
+var lastCopied = null;
+document.execCommand = function (cmd) {
+  if (cmd !== 'copy') return false;
+  for (var i = body.children.length - 1; i >= 0; i--) {
+    if (body.children[i].tagName === 'textarea') { lastCopied = body.children[i].value; return true; }
+  }
+  return false;
+};
 
 var disposed = false;
 `
@@ -666,10 +676,18 @@ func TestStatusbarJSServeFailMarkers(t *testing.T) {
 		"failPop && failPop.parentNode",
 		"fetchFailures(sid)",
 		"seq !== failSeq",
-		// 字号跟随设置页 font_size（真机反馈 12-08）：根 fontSize＋em 相对类
+		// 字号跟随设置页 font_size：根 fontSize＋内部类相对缩放；报错正文
+		// 与状态条本体同为 1em（真机反馈 12-13：禁再对正文缩字号）
 		"uiFontSize()",
 		"failPop.style.fontSize = uiFontSize() + 'px'",
-		".zb-sb-fail-msg{font-size:0.75em",
+		".zb-sb-fail-msg{font-size:1em",
+		".zb-sb-fail-head{display:flex;align-items:center;gap:8px;font-size:1em",
+		// 复制入口（不依赖宿主 Ctrl+C）：每行/顶部按钮＋clipboard＋同步兜底
+		"zb-sb-fail-copy",
+		"function failCopyBtn(",
+		"navigator.clipboard",
+		"document.execCommand('copy')",
+		"function failGroupsText(",
 		// 内容未变不重建（保滚动/选区）＋重建恢复 scrollTop
 		"failStamp",
 		"function failSig(",
@@ -902,13 +920,29 @@ const statusbarFailHarnessScenarios = `// ===== 失败徽标行为场景 =====
   await flush();
   var rs = popRows();
   ok('聚合后两行', rs.length === 2, rs.length);
-  var head0 = rs[0].querySelector('.zb-sb-fail-head').textContent;
+  var head0 = rs[0].querySelector('.zb-sb-fail-head-text').textContent;
   var times = head0.match(/\d{2}:\d{2}/g) || [];
   ok('聚合行显示 ×N 且时间只印一次', head0.indexOf('×2') >= 0 && times.length === 1, head0);
   ok('agent 去 zcode- 前缀', head0.indexOf('scout') >= 0 && head0.indexOf('zcode-') < 0, head0);
   ok('分组保持服务端新在前', rs[0].querySelector('.zb-sb-fail-msg').textContent === 'boom' &&
     rs[1].querySelector('.zb-sb-fail-msg').textContent === '429');
   ok('浮层头计数用全量 fail_count', popNotes().indexOf('显示最近 3 条（共 55 条）') >= 0, popNotes());
+
+  // 8.5 复制入口（真机反馈 12-13：宿主快捷键未必放行，须有显式按钮）：
+  //     每行一个「复制」＋顶部「复制全部」，都走文本复制（非 HTML）。
+  var copyBtns = popEl().querySelectorAll('.zb-sb-fail-copy');
+  ok('两行各一复制按钮＋顶部复制全部', copyBtns.length === 3, copyBtns.length);
+  var topBtn = popEl().children[0].querySelectorAll('.zb-sb-fail-copy')[0];
+  ok('顶部有复制全部按钮', !!topBtn);
+  lastCopied = null;
+  topBtn.fire('click', ev());
+  ok('复制全部含聚合头与正文', lastCopied !== null && lastCopied.indexOf('×2') >= 0 &&
+    lastCopied.indexOf('boom') >= 0 && lastCopied.indexOf('429') >= 0, lastCopied);
+  var rowBtn = rs[0].querySelector('.zb-sb-fail-copy');
+  lastCopied = null;
+  rowBtn.fire('click', ev());
+  ok('单行复制含该组全文（头行＋正文）', lastCopied !== null &&
+    lastCopied.indexOf('boom') >= 0 && lastCopied.indexOf('\n') >= 0, lastCopied);
 
   // 7. 内容未变不重建（保滚动/选区）；内容变化才重建且恢复 scrollTop。
   var domBefore = popEl().children[2];
@@ -968,7 +1002,7 @@ const statusbarFailHarnessScenarios = `// ===== 失败徽标行为场景 =====
   var shown = popEl().querySelector('.zb-sb-fail-msg').textContent;
   ok('超长错误截断到 500+…', shown.length === 501 && shown.slice(-1) === '…' &&
     shown.indexOf('<') < 0, shown.length);
-  ok('空 error_type 行不显示类型段', popEl().querySelector('.zb-sb-fail-head').textContent.indexOf('·  · ') < 0);
+  ok('空 error_type 行不显示类型段', popEl().querySelector('.zb-sb-fail-head-text').textContent.indexOf('·  · ') < 0);
 
   // 11. 拉取失败显示状态条服务未响应（并清空旧列表，不展示陈旧数据）。
   fetchNext.push({ ok: false });
