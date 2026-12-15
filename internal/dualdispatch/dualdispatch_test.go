@@ -277,7 +277,7 @@ func TestCheckBranches(t *testing.T) {
 		}
 	})
 
-	t.Run("窗口内已有副本静默", func(t *testing.T) {
+	t.Run("窗口内已有副本发成对提醒", func(t *testing.T) {
 		agentsDir := seedDefaultAgents(t)
 		statePath := filepath.Join(t.TempDir(), StateFileName)
 		// 预先在 60s 前写一条副本 dispatch
@@ -300,15 +300,22 @@ func TestCheckBranches(t *testing.T) {
 			PollTimeout:   50 * time.Millisecond,
 			MainModelFunc: func(_, _ string) string { return "GLM-5.4" },
 		})
-		if got != "" {
-			t.Fatalf("窗口内已有副本应静默，得 %q", got)
+		if got != FormatPairedReminder("scout", "scout-ds") {
+			t.Fatalf("窗口内已有副本应发成对提醒，得 %q", got)
 		}
 		if atomic.LoadInt32(&sleeps) != 0 {
 			t.Fatalf("窗口内已命中不应轮询，sleep 次数=%d", sleeps)
 		}
+		recs, err := readRecords(statePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(recs) != 3 || recs[2].Session != "sess_1" || recs[2].Agent != "scout" || recs[2].Kind != "paired" || recs[2].Ts != baseTime.UnixMilli() {
+			t.Fatalf("状态文件应含 (sess_1, scout, paired) 末行记录，得 %#v", recs)
+		}
 	})
 
-	t.Run("轮询中出现副本即静默", func(t *testing.T) {
+	t.Run("轮询中出现副本即成对提醒", func(t *testing.T) {
 		agentsDir := seedDefaultAgents(t)
 		statePath := filepath.Join(t.TempDir(), StateFileName)
 		// 45ms 后模拟并发的第二个 hook 进程写入副本 dispatch
@@ -331,11 +338,24 @@ func TestCheckBranches(t *testing.T) {
 			MainModelFunc: func(_, _ string) string { return "GLM-5.4" },
 		})
 		elapsed := time.Since(start)
-		if got != "" {
-			t.Fatalf("轮询期间出现副本应静默，得 %q", got)
+		if got != FormatPairedReminder("scout", "scout-ds") {
+			t.Fatalf("轮询期间出现副本应发成对提醒，得 %q", got)
 		}
 		if elapsed >= 400*time.Millisecond {
 			t.Fatalf("副本出现后应尽早退出轮询，实耗 %v", elapsed)
+		}
+		recs, err := readRecords(statePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		paired := false
+		for _, r := range recs {
+			if r.Session == "sess_race" && r.Agent == "scout" && r.Kind == "paired" && r.Ts > 0 {
+				paired = true
+			}
+		}
+		if !paired {
+			t.Fatalf("状态文件应含 (sess_race, scout, paired) 记录，得 %#v", recs)
 		}
 	})
 
@@ -441,6 +461,63 @@ func TestCheckBranches(t *testing.T) {
 		}
 	})
 
+	t.Run("成对提醒冷却窗去重与跨源跨会话及窗外再提醒", func(t *testing.T) {
+		agentsDir := seedDefaultAgents(t)
+		statePath := filepath.Join(t.TempDir(), StateFileName)
+		now := baseTime
+		opts := func() Options {
+			return Options{
+				AgentsDir:     agentsDir,
+				Pairs:         allPairs,
+				StatePath:     statePath,
+				Now:           func() time.Time { return now },
+				Sleep:         func(d time.Duration) { now = now.Add(d) },
+				PollInterval:  10 * time.Millisecond,
+				PollTimeout:   20 * time.Millisecond,
+				MainModelFunc: func(_, _ string) string { return "GLM-5.4" },
+			}
+		}
+		// 预先写入三个会话的副本 dispatch，使后续 Check 走回看窗成对提醒分支
+		for _, rec := range []StateRecord{
+			{Ts: baseTime.UnixMilli(), Session: "sess_paired", Agent: "scout-ds", Kind: KindDispatch},
+			{Ts: baseTime.UnixMilli(), Session: "sess_paired", Agent: "reviewer-ds", Kind: KindDispatch},
+			{Ts: baseTime.UnixMilli(), Session: "sess_paired_other", Agent: "scout-ds", Kind: KindDispatch},
+		} {
+			if err := appendRecord(statePath, rec); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// 首次：成对提醒
+		if got := Check("sess_paired", "scout", opts()); got != FormatPairedReminder("scout", "scout-ds") {
+			t.Fatalf("首次成对命中应发成对提醒，得 %q", got)
+		}
+		// 冷却窗内同 (session, scout)：去重静默
+		if got := Check("sess_paired", "scout", opts()); got != "" {
+			t.Fatalf("冷却窗内同 (session, scout) 应去重静默，得 %q", got)
+		}
+		// 同 session 不同源 reviewer：独立去重，应成对提醒
+		if got := Check("sess_paired", "reviewer", opts()); got != FormatPairedReminder("reviewer", "reviewer-ds") {
+			t.Fatalf("不同源 reviewer 应成对提醒，得 %q", got)
+		}
+		// 不同 session 同源 scout：独立去重，应成对提醒
+		if got := Check("sess_paired_other", "scout", opts()); got != FormatPairedReminder("scout", "scout-ds") {
+			t.Fatalf("不同 session 应成对提醒，得 %q", got)
+		}
+		// 冷却窗外同 (sess_paired, scout)：补一条窗内副本记录后应再次成对提醒
+		now = baseTime.Add(RemindCooldown + 5*time.Second)
+		if err := appendRecord(statePath, StateRecord{
+			Ts:      now.UnixMilli(),
+			Session: "sess_paired",
+			Agent:   "scout-ds",
+			Kind:    KindDispatch,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := Check("sess_paired", "scout", opts()); got != FormatPairedReminder("scout", "scout-ds") {
+			t.Fatalf("超冷却窗应再次成对提醒，得 %q", got)
+		}
+	})
+
 	t.Run("状态文件不可写时静默", func(t *testing.T) {
 		agentsDir := seedDefaultAgents(t)
 		// 传已存在的目录路径作为状态文件：OpenFile 必败（跨平台稳定）
@@ -471,7 +548,7 @@ func TestCheckBranches(t *testing.T) {
 			t.Fatalf("panic 应 recover 后静默，得 %q", got)
 		}
 	})
-	t.Run("PreToolUse前置Record消除blocking误报且非双派代理零写入", func(t *testing.T) {
+	t.Run("PreToolUse前置Record命中回看窗即成对提醒且非双派代理零写入", func(t *testing.T) {
 		agentsDir := seedDefaultAgents(t)
 		// 非双派代理 coder：Record 零写入
 		coderState := filepath.Join(t.TempDir(), StateFileName)
@@ -479,7 +556,7 @@ func TestCheckBranches(t *testing.T) {
 		if _, err := os.Stat(coderState); !os.IsNotExist(err) {
 			t.Fatalf("非双派代理 Record 不应创建状态文件，stat err=%v", err)
 		}
-		// blocking 模式：PreToolUse 先落盘 scout-ds，随后 PostToolUse Check(scout) 须瞬间静默
+		// blocking 模式：PreToolUse 先落盘 scout-ds，随后 PostToolUse Check(scout) 须瞬间发成对提醒
 		statePath := filepath.Join(t.TempDir(), StateFileName)
 		Record("sess_pre", "scout-ds", Options{AgentsDir: agentsDir, StatePath: statePath, Pairs: allPairs})
 		start := time.Now()
@@ -492,8 +569,8 @@ func TestCheckBranches(t *testing.T) {
 			MainModelFunc: func(_, _ string) string { return "GLM-5.4" },
 		})
 		elapsed := time.Since(start)
-		if got != "" {
-			t.Fatalf("前置 Record 后 Check 应静默，得 %q", got)
+		if got != FormatPairedReminder("scout", "scout-ds") {
+			t.Fatalf("前置 Record 后 Check 应发成对提醒，得 %q", got)
 		}
 		if elapsed >= 200*time.Millisecond {
 			t.Fatalf("前置 Record 命中回看窗应瞬间返回，实耗 %v", elapsed)
@@ -519,7 +596,7 @@ func TestCheckBranches(t *testing.T) {
 		if got != FormatReminder("scout", "scout-ds") {
 			t.Fatalf("多副本提醒应优先取 scout-ds，得 %q", got)
 		}
-		// 派发 scout-alt 后再派 scout：合规静默
+		// 派发 scout-alt 后再派 scout：成对提醒，命中的副本为 scout-alt
 		state2 := filepath.Join(t.TempDir(), StateFileName)
 		Record("sess_multi_2", "scout-alt", Options{
 			AgentsDir: agentsDir,
@@ -536,8 +613,8 @@ func TestCheckBranches(t *testing.T) {
 			PollTimeout:   20 * time.Millisecond,
 			MainModelFunc: func(_, _ string) string { return "GLM-5.4" },
 		})
-		if got2 != "" {
-			t.Fatalf("派发 scout-alt 后应合规豁免静默，得 %q", got2)
+		if got2 != FormatPairedReminder("scout", "scout-alt") {
+			t.Fatalf("派发 scout-alt 后应发成对提醒（命中副本 scout-alt），得 %q", got2)
 		}
 	})
 }
@@ -657,7 +734,38 @@ func TestReadRecordsTailRead(t *testing.T) {
 	}
 }
 
+func TestFormatPairedReminder(t *testing.T) {
+	t.Run("注入契约", func(t *testing.T) {
+		got := FormatPairedReminder("scout", "scout-ds")
+		want := "【zb 双派】scout 与 scout-ds 已同轮派出。两份结果回来后先对照：结论一致直接采用；若结论或严重度有实质分歧（如一份说通过、另一份说必须修），只针对分歧点派一轮只读短复核（带双方相反结论与证据查证），不要整份重跑。"
+		if got != want {
+			t.Fatalf("成对提醒文案不符:\n得 %q\n要 %q", got, want)
+		}
+		if strings.ContainsAny(got, "\r\n") {
+			t.Fatalf("文案须单行，得 %q", got)
+		}
+		for _, bad := range []string{"新开会话", "上下文水位"} {
+			if strings.Contains(got, bad) {
+				t.Fatalf("文案违背注入契约（含 %q）: %q", bad, got)
+			}
+		}
+		for _, r := range got {
+			if unicode.IsDigit(r) {
+				t.Fatalf("文案违背注入契约（含数字 %q）: %q", r, got)
+			}
+		}
+		for _, k := range []string{"scout", "scout-ds", "分歧", "短复核"} {
+			if !strings.Contains(got, k) {
+				t.Fatalf("文案须含 %q，得 %q", k, got)
+			}
+		}
+	})
+}
+
 func TestConstantsAndPaths(t *testing.T) {
+	if KindPaired != "paired" {
+		t.Fatalf("KindPaired=%q，期望 paired", KindPaired)
+	}
 	if LookbackWindow != 180*time.Second {
 		t.Fatalf("LookbackWindow=%v，期望 180s", LookbackWindow)
 	}

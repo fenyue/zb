@@ -320,7 +320,7 @@ func TestPosttoolRunDualDispatchNonAgentZeroIO(t *testing.T) {
 }
 
 func TestPosttoolRunDualDispatchTaskAlias(t *testing.T) {
-	dataDir, _ := setupDualDispatchEnv(t, "sess_e2e_3", "GLM-5.4")
+	dataDir, stateFile := setupDualDispatchEnv(t, "sess_e2e_3", "GLM-5.4")
 
 	// 先派副本 reviewer-ds（静默写入 dispatch）
 	var out bytes.Buffer
@@ -329,17 +329,34 @@ func TestPosttoolRunDualDispatchTaskAlias(t *testing.T) {
 		t.Fatalf("副本派发应静默，得 code=%d out=%q", code, out.String())
 	}
 
-	// 再以别名 Task 派源 reviewer：窗口内已有 reviewer-ds，瞬间静默
+	// 再以别名 Task 派源 reviewer：窗口内已有 reviewer-ds，瞬间发成对提醒
+	out.Reset()
 	start := time.Now()
 	taskOK := `{"hook_event_name":"PostToolUse","session_id":"sess_e2e_3","tool_name":"Task","tool_input":{"subagent_type":"reviewer"},"tool_response":"ok"}`
-	if code := posttoolRun([]string{"--data", dataDir}, strings.NewReader(taskOK), &out); code != 0 || out.Len() != 0 {
-		t.Fatalf("已有副本时 Task 派源应静默，得 code=%d out=%q", code, out.String())
+	if code := posttoolRun([]string{"--data", dataDir}, strings.NewReader(taskOK), &out); code != 0 {
+		t.Fatalf("已有副本时 Task 派源恒 exit 0，得 %d", code)
 	}
 	if time.Since(start) >= 1000*time.Millisecond {
 		t.Fatalf("已有副本不应进入轮询，实耗 %v", time.Since(start))
 	}
+	var paired map[string]string
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out.String())), &paired); err != nil {
+		t.Fatalf("已有副本时 Task 派源输出非合法 JSON: %v（%q）", err, out.String())
+	}
+	wantPaired := dualdispatch.FormatPairedReminder("reviewer", "reviewer-ds")
+	if paired["additionalContext"] != wantPaired {
+		t.Fatalf("已有副本时 Task 派源 additionalContext 不符:\n得 %q\n要 %q", paired["additionalContext"], wantPaired)
+	}
+	rawState, err := os.ReadFile(stateFile)
+	if err != nil {
+		t.Fatalf("状态文件应落于数据根 %s: %v", stateFile, err)
+	}
+	if !strings.Contains(string(rawState), `"kind":"paired"`) {
+		t.Fatalf("状态文件应含 paired 记录:\n%s", rawState)
+	}
 
 	// 以别名 Task 单派 scout（无副本）：应输出提醒
+	out.Reset()
 	taskMiss := `{"hook_event_name":"PostToolUse","session_id":"sess_e2e_3","tool_name":"Task","tool_input":{"subagent_type":"scout"},"tool_response":"ok"}`
 	if code := posttoolRun([]string{"--data", dataDir}, strings.NewReader(taskMiss), &out); code != 0 {
 		t.Fatalf("Task 单派 scout 恒 exit 0，得 %d", code)

@@ -50,7 +50,9 @@ func TestWorktreeSlug(t *testing.T) {
 	if worktreeSlug("s1", "a") == worktreeSlug("s1", "b") {
 		t.Fatalf("不同 prompt 必须不同 slug")
 	}
-	if worktreeSlug("s1", "a") != worktreeSlug("s1", "a") {
+	firstSlug := worktreeSlug("s1", "a")
+	secondSlug := worktreeSlug("s1", "a")
+	if firstSlug != secondSlug {
 		t.Fatalf("同 prompt 必须稳定同 slug")
 	}
 }

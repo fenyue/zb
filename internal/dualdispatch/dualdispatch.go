@@ -31,8 +31,10 @@ const (
 	KindDispatch = "dispatch"
 	// KindReminded 表示已向同一 (session, 源代理) 发送过双派提醒（用于去重）。
 	KindReminded = "reminded"
+	// KindPaired 表示已向同一 (session, 源代理) 发送过双派成对提醒（用于去重）。
+	KindPaired = "paired"
 
-	// LookbackWindow 回看窗口：同 session 窗内已有对应副本 dispatch 即判合规静默。
+	// LookbackWindow 回看窗口：同 session 窗内已有对应副本 dispatch 即判合规（发成对提醒）。
 	LookbackWindow = 180 * time.Second
 	// RemindCooldown 提醒去重窗口：同 (session, 源代理) 窗内只提醒一次。
 	RemindCooldown = 600 * time.Second
@@ -239,6 +241,15 @@ func FormatReminder(src, twin string) string {
 	)
 }
 
+// FormatPairedReminder 构造源代理与副本已同轮派出时的成对提醒文案（遵循注入契约：
+// 单行、无数字、无「新开会话」、无「上下文水位」）。
+func FormatPairedReminder(src, twin string) string {
+	return fmt.Sprintf(
+		"【zb 双派】%s 与 %s 已同轮派出。两份结果回来后先对照：结论一致直接采用；若结论或严重度有实质分歧（如一份说通过、另一份说必须修），只针对分歧点派一轮只读短复核（带双方相反结论与证据查证），不要整份重跑。",
+		src, twin,
+	)
+}
+
 // Record 在 PreToolUse 放行时前置落盘一条 dispatch 记录，根治 blocking 模式下
 // 同轮并发子代理先后返回导致 PostToolUse 轮询超时误报。全 fail-open（不返回 error，
 // 任何异常/panic 静默）；仅当 agent 是双派源代理或任一副本代理、且（Pairs
@@ -286,8 +297,8 @@ func Record(sessionID, agent string, opts Options) {
 //  2. 追加一条 dispatch 记录（源代理与副本代理均落盘，使同轮并发的两个 hook 进程彼此可见）；
 //     若 agent 是副本代理，落盘后即静默返回；
 //  3. 查主会话模型：未知（空串）静默；与任一副本 modelId 不分大小写相同（DS 主会话）静默；
-//  4. 回看窗口内同 session 已有任一副本 dispatch → 静默；
-//  5. 短轮询等待任一副本 dispatch 出现，出现即静默；
+//  4. 回看窗口内同 session 已有任一副本 dispatch → 发成对提醒（同 (session, 源) 冷却窗内去重）；
+//  5. 短轮询等待任一副本 dispatch 出现，出现即发成对提醒（同上去重）；
 //  6. 仍无副本且去重窗内未提醒过同 (session, 源) → 追加 reminded 记录并返回提醒文案（首选 twins[0]）。
 //
 // 任何 IO/解析/查询异常或 panic 一律静默返回空串（fail-open）。
@@ -349,6 +360,22 @@ func Check(sessionID, agent string, opts Options) (msg string) {
 	if statePath == "" {
 		statePath = DefaultStatePath()
 	}
+	// 成对提醒：命中副本时给源代理发一条；同 (session, 源) 冷却窗内去重，
+	// 写状态失败静默返回空串（fail-open，与 reminded 同款）。
+	pairedReminder := func(recs []StateRecord, twin string, nowMs int64) string {
+		if hasRecent(recs, sessionID, src, KindPaired, nowMs-cooldown.Milliseconds()) {
+			return ""
+		}
+		if err := appendRecord(statePath, StateRecord{
+			Ts:      nowMs,
+			Session: sessionID,
+			Agent:   src,
+			Kind:    KindPaired,
+		}); err != nil {
+			return ""
+		}
+		return FormatPairedReminder(src, twin)
+	}
 
 	// 2. 先写 dispatch 记录，确保并发启动的同轮 hook 进程能够观测到彼此。
 	startNow := nowFn()
@@ -382,8 +409,8 @@ func Check(sessionID, agent string, opts Options) (msg string) {
 	if err != nil {
 		return ""
 	}
-	if hasRecentAny(recs, sessionID, twinList, KindDispatch, lookbackCutoff) {
-		return ""
+	if twin := recentAnyAgent(recs, sessionID, twinList, KindDispatch, lookbackCutoff); twin != "" {
+		return pairedReminder(recs, twin, startNow.UnixMilli())
 	}
 	// 冷却期内无论轮询结果如何都不再提醒，提前退出省去无意义等待。
 	if hasRecent(recs, sessionID, agent, KindReminded, startNow.UnixMilli()-cooldown.Milliseconds()) {
@@ -406,8 +433,8 @@ func Check(sessionID, agent string, opts Options) (msg string) {
 		if err != nil {
 			return ""
 		}
-		if hasRecentAny(recs, sessionID, twinList, KindDispatch, lookbackCutoff) {
-			return ""
+		if twin := recentAnyAgent(recs, sessionID, twinList, KindDispatch, lookbackCutoff); twin != "" {
+			return pairedReminder(recs, twin, nowFn().UnixMilli())
 		}
 	}
 
@@ -436,13 +463,18 @@ func hasRecent(recs []StateRecord, sessionID, agent, kind string, cutoffMs int64
 	return false
 }
 
-func hasRecentAny(recs []StateRecord, sessionID string, agents []string, kind string, cutoffMs int64) bool {
+// recentAnyAgent 返回 agents 中首个在 cutoffMs 之后有指定 kind 记录的 agent 名；无命中返回空串。
+func recentAnyAgent(recs []StateRecord, sessionID string, agents []string, kind string, cutoffMs int64) string {
 	for _, a := range agents {
 		if hasRecent(recs, sessionID, a, kind, cutoffMs) {
-			return true
+			return a
 		}
 	}
-	return false
+	return ""
+}
+
+func hasRecentAny(recs []StateRecord, sessionID string, agents []string, kind string, cutoffMs int64) bool {
+	return recentAnyAgent(recs, sessionID, agents, kind, cutoffMs) != ""
 }
 
 func appendRecord(statePath string, rec StateRecord) error {
