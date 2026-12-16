@@ -60,8 +60,15 @@ func cmdTaskVerify(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	// flag 的缺省值就是空串，分不清「没写」和「写了但空」：用 Visit 判断写没写。
+	onlySet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "only" {
+			onlySet = true
+		}
+	})
 	var only map[string]bool
-	if spec := strings.TrimSpace(*onlySpec); spec != "" {
+	if spec := strings.TrimSpace(*onlySpec); spec != "" || onlySet {
 		known := make(map[string]bool, len(doc.Items))
 		for _, it := range doc.Items {
 			known[it.ID] = true
@@ -95,7 +102,14 @@ func cmdTaskVerify(args []string, stdout, stderr io.Writer) int {
 
 	workDir := strings.TrimSpace(*dirFlag)
 	if workDir == "" {
-		workDir = gitRootUpward(filepath.Dir(path))
+		// 先转绝对路径再向上找：任务文件写成相对路径时 filepath.Dir 得到 "."，
+		// gitRootUpward 在 "." 上找不到 .git 就直接终止，不会往上走。
+		absPath, aerr := filepath.Abs(path)
+		if aerr != nil {
+			fmt.Fprintf(stderr, "ERROR: 解析任务文件路径 %s: %v\n", path, aerr)
+			return 1
+		}
+		workDir = gitRootUpward(filepath.Dir(absPath))
 	}
 	absDir, err := filepath.Abs(workDir)
 	if err != nil {

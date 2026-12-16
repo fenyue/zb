@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -313,6 +314,75 @@ func TestGuardRunPlanCheckRelativeCwd(t *testing.T) {
 				strings.NewReader(stdin), &out, &errBuf, guard.AnalyzeSession)
 			if code != c.wantCode {
 				t.Fatalf("exit=%d want %d（stderr=%q）", code, c.wantCode, errBuf.String())
+			}
+			if c.stderrHas != "" && !strings.Contains(errBuf.String(), c.stderrHas) {
+				t.Fatalf("stderr 缺 %q：%q", c.stderrHas, errBuf.String())
+			}
+		})
+	}
+}
+
+// TestGuardRunPlanCheckExtPrefixCwd 钩子载荷 cwd 带 \\?\（或 //?/）扩展长度
+// 前缀时，相对路径仍以该 cwd 为基准，行为与不带前缀一致：子目录下 ..\task
+// 回项目 task/ 被拦，子目录自己的 task/ 不按计划拦。此前带前缀的 cwd 被
+// 当成项目外而退回项目根：前者落成「项目外需批准」，后者被误拦。
+func TestGuardRunPlanCheckExtPrefixCwd(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("扩展长度前缀是 Windows 路径写法")
+	}
+	proj, data := guardTestEnv(t)
+	sub := filepath.Join(proj, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !planCwdInsideProject(`\\?\`+sub, proj) || !planCwdInsideProject(proj, `\\?\`+proj) {
+		t.Fatal("带扩展长度前缀的 cwd/项目根应可比出「在项目内」")
+	}
+	if planCwdInsideProject(`\\?\`+filepath.Join(filepath.Dir(proj), "elsewhere"), proj) {
+		t.Fatal("带前缀的项目外 cwd 不应判成项目内")
+	}
+	planBad := "# 计划\n\n随便写点什么，缺必备节。\n"
+	cases := []struct {
+		name      string
+		cwd       string
+		rel       string
+		wantCode  int
+		stderrHas string
+	}{
+		{
+			name:      "带前缀 子目录 .. 回项目 task 仍拦",
+			cwd:       `\\?\` + sub,
+			rel:       filepath.Join("..", "task", "ext_sub.md"),
+			wantCode:  2,
+			stderrHas: "plan-check",
+		},
+		{
+			name:     "带前缀 子目录 task 落子目录不拦",
+			cwd:      `\\?\` + sub,
+			rel:      filepath.Join("task", "ext_sub.md"),
+			wantCode: 0,
+		},
+		{
+			name:      "正斜杠写法 子目录 .. 回项目 task 仍拦",
+			cwd:       `//?/` + filepath.ToSlash(sub),
+			rel:       filepath.Join("..", "task", "ext_sub2.md"),
+			wantCode:  2,
+			stderrHas: "plan-check",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			stdin := fmt.Sprintf(`{"tool_name":"Write","tool_input":{"file_path":%q,"content":%q},"cwd":%q}`,
+				c.rel, planBad, c.cwd)
+			var out, errBuf bytes.Buffer
+			code := guardRun([]string{"--data", data, "--dir", proj},
+				strings.NewReader(stdin), &out, &errBuf, guard.AnalyzeSession)
+			if code != c.wantCode {
+				t.Fatalf("exit=%d want %d（stderr=%q）", code, c.wantCode, errBuf.String())
+			}
+			// 退出码 0 既可能是放行也可能是「需批准」，必须认到放行。
+			if c.wantCode == 0 && !strings.Contains(out.String(), `"permissionDecision":"allow"`) {
+				t.Fatalf("应放行却得到：%s", out.String())
 			}
 			if c.stderrHas != "" && !strings.Contains(errBuf.String(), c.stderrHas) {
 				t.Fatalf("stderr 缺 %q：%q", c.stderrHas, errBuf.String())

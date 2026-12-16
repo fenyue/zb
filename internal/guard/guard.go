@@ -306,6 +306,8 @@ func analyzeFilePath(filePath, tool, command, content, cwd, projectRoot, session
 		session:     session,
 		offPeak:     offPeak,
 	}
+	// file_path 交给 Node 的 path.resolve，没有 MSYS 语义（见 normalizer.nodePath）。
+	a.nrm.nodePath = true
 	a.roots = append([]string{normBase(projectRoot)}, normalizeAll(rf.ExtraRoots)...)
 	a.junc = rf.JunctionMap
 	a.allows = allowEntriesOf(rf, projectRoot)
@@ -1349,6 +1351,10 @@ func upstreamPaths(segs []segment, i int) []string {
 type normalizer struct {
 	cwd      string // 归一化 cwd（相对路径基准）
 	tempDirs []string
+	// nodePath=true 表示路径由 Node 的 path.resolve 解析（Write/Edit 工具面），
+	// 没有 MSYS 语义：以 `/` 起头不走盘符挂载与 /tmp 映射。零值=false 即 Bash
+	// 面，既有调用方行为不变。
+	nodePath bool
 }
 
 func newNormalizer(cwd string, tempDirs []string) *normalizer {
@@ -1373,30 +1379,53 @@ func (n *normalizer) normalize(token string) string {
 	// `\\?\` 长路径前缀剥离（批次 D 2026-11-26）：`\\?\C:\x` 剥后按普通盘符
 	// 形态走既有判定（原样落入下方相对分支被 cleanJoin 折进 cwd=项目内假象
 	// 放行，实测绕过）；`\\?\UNC\server\share` 还原 UNC。只处理绝对形态，
-	// 相对路径语义零扰动。
-	t = stripWinLongPrefix(t)
+	// 相对路径语义零扰动。叠了几层就剥几层（`\\?\` 接 `\\?\F:\x`）：只剥一层
+	// 时剩下的半截会被下面的通配符规则当成项目外（tester 第七轮：真叠层写
+	// 项目内被误拦）。
+	longPrefix := false
+	for {
+		stripped := stripWinLongPrefix(t)
+		if stripped == t {
+			break
+		}
+		t, longPrefix = stripped, true
+	}
 	if isNullDevice(t) {
 		return nullMark
+	}
+	// Write/Edit 面（Node 解析路径）：以 `/` 起头不是 MSYS 盘符挂载，也不是
+	// /tmp——按绝对形态保守判外。此前照 Bash 面解读，`/f/<项目内路径>` 被当成
+	// 项目内放行，而 Node 实际解析到 F:\f\…（tester 第七轮）。UNC 形态不进此
+	// 分支，仍按 UNC 走下面既有判定。
+	if n.nodePath && strings.HasPrefix(t, "/") && !isUNCPath(t) {
+		return cleanLower(t)
 	}
 	// 通配符：取字面目录前缀（* 前部分）；空前缀=bare 名（cwd 相对=项目内）。
 	if i := strings.IndexAny(t, "*?"); i >= 0 {
 		t = t[:i]
 		if t == "" || t == "." {
+			if longPrefix {
+				return "/" // `\\?\*`：前缀后面没有盘符，不是一个能落盘的项目内路径
+			}
 			return path.Join(n.cwd, "*")
+		}
+		// 截断后只剩分隔符且不止一个（`\\*\x`、`//?*` 这类以两个分隔符起头
+		// 的写法）：是 UNC/设备路径一类的绝对形态，不是能折进 cwd 的相对目录，
+		// 按绝对形态保守判外——原样 cleanJoin 会把它折成 cwd 本身=项目内假象。
+		// 单个 `\*` 是 bash 转义后的字面星号（cwd 相对），不在此列。
+		if len(t) >= 2 && strings.Trim(t, "\\/") == "" {
+			return cleanLower(t)
 		}
 	}
 	if rest, ok := tempPrefix(t); ok {
 		if len(n.tempDirs) > 0 {
-			return cleanJoin(n.tempDirs[0], rest) // 以首个成员为锚展开
+			return joinRest(n.tempDirs[0], rest) // 以首个成员为锚展开；余段里的 .. 相对该锚点解析
 		}
-		if rest == "" {
-			return tempMark
-		}
-		return tempMark + "/" + cleanLower(rest) // env 缺失：temp 标记仍白名单
+		return joinRest(tempMark, rest) // env 缺失：仍在临时目录之下才保留 temp 标记
 	}
 	if rest, ok := homePrefix(t); ok {
 		if h := homeDir(); h != "" {
-			return cleanJoin(h, rest)
+			return joinRest(h, rest)
 		}
 		return cleanLower("~" + strings.ReplaceAll(rest, "\\", "/")) // env 缺失字面 → 非白名单
 	}
@@ -1412,7 +1441,21 @@ func (n *normalizer) normalize(token string) string {
 	if strings.HasPrefix(t, "/") {
 		return cleanLower(t) // 其余绝对 POSIX 路径（非白名单 → 保守拦）
 	}
+	// 单个 `\` 起头、后面不是分隔符，或通配符截断后只剩它自己（`\code\x`、
+	// `\*`）：Windows 语义是「当前盘盘根相对」= F:\code\x（Node path.resolve
+	// 实测），不是 cwd 相对——按 cwd 相对折算等于「项目内」假象，Write 面写
+	// 项目外被放行（2026-12-16 探测）。基准是盘符形态时挂到该盘盘根下再
+	// 判定；基准不是盘符形态（POSIX）时 `\` 是普通文件名字符，不进本分支。
+	// bash 裸词里元字符前的 `\c` 已由分词器转义成 `c`，到不了这里。
+	if isDriveForm(n.cwd) && len(t) >= 1 && t[0] == '\\' && (len(t) == 1 || !isWinSep(t[1])) {
+		return path.Join(n.cwd[:3], strings.TrimPrefix(cleanLower(t), "/"))
+	}
 	return cleanJoin(n.cwd, t) // 相对路径
+}
+
+// isDriveForm 报告归一化后的基准路径是否盘符形态（`f:/x`、`f:/`）。
+func isDriveForm(n string) bool {
+	return len(n) >= 3 && isASCIILetter(n[0]) && n[1] == ':' && n[2] == '/'
 }
 
 // displayForm 渲染显示层用的明确绝对路径形态（ask/deny 文案展示，与判定
@@ -1436,7 +1479,7 @@ func displayForm(raw, cwd string) string {
 		if h == "" {
 			return t
 		}
-		return cleanJoin(h, t[1:])
+		return joinRest(h, t[1:]) // 余段里的 .. 相对家目录解析，与判定同形态
 	}
 	t = stripWinLongPrefix(t) // \\?\ 剥前缀（批次 D）：显示与判定同形态
 	if isUNCPath(t) {
@@ -1450,6 +1493,9 @@ func displayForm(raw, cwd string) string {
 	}
 	if strings.HasPrefix(t, "/") {
 		return cleanLower(t) // 其余 POSIX 绝对路径（/usr/bin 等）
+	}
+	if cb := normBase(cwd); isDriveForm(cb) && len(t) >= 2 && t[0] == '\\' && !isWinSep(t[1]) {
+		return path.Join(cb[:3], cleanLower(t[1:])) // 盘根相对 \code\x → F:/code/x：显示与判定同形态
 	}
 	if cb := normBase(cwd); cb != "" {
 		return cleanJoin(cb, t) // 相对路径按 cwd 解析（normBase 兼容 MSYS cwd）
@@ -1546,11 +1592,25 @@ func trimTrailSyntax(t string) string {
 
 // cleanLower 统一形态：反斜杠→正斜杠、小写、path.Clean（消 ./ ../）。
 func cleanLower(p string) string {
-	p = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"))
+	p = foldLower(p)
 	if p == "" {
 		return ""
 	}
 	return path.Clean(p)
+}
+
+// foldLower 只统一形态（反斜杠→正斜杠、小写、去首尾空白），不清理 . 与 ..
+// ——需要保留余段里 ../ 的调用方用它。
+func foldLower(p string) string {
+	return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/"))
+}
+
+// joinRest 把「锚点根 + 余段」拼起来之后再整体清理：余段里的 .. 必须相对
+// 锚点根解析。此前两段各自清理，余段开头的 ../ 被单独清掉（path.Clean
+// "/../x"="/x"），`$TMP/../x` 就成了 `$TMP/x`，又落回临时目录白名单（tester
+// 第七轮：`rm -rf $TMP/../../..` 够得到用户主目录，被直接放行）。
+func joinRest(base, rest string) string {
+	return path.Clean(foldLower(base) + "/" + strings.TrimLeft(foldLower(rest), "/"))
 }
 
 // msysDriveRoot 把 MSYS 盘符挂载形态（/e、/e/x）转 Windows 盘符形态

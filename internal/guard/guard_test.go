@@ -949,6 +949,191 @@ func TestVarAnchoredPrefixMatrix(t *testing.T) {
 	}
 }
 
+// 长路径前缀的分隔符混写（2026-12-16 tester 第六轮复现）：`\\?/`、`\/?\`
+// 与标准 `\\?\` 指向同一个文件，判定必须一致——原实现只认同种分隔符，混写
+// 剥不掉，`?` 被当通配符截断后折进 cwd，写项目外被放行。
+func TestStripWinLongPrefixMixedSeparators(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{`\\?\F:\x`, `F:\x`},
+		{`//?/F:/x`, `F:/x`},
+		{`\\?/F:\x`, `F:\x`},
+		{`\/?\F:\x`, `F:\x`},
+		{`\/?/F:/x`, `F:/x`},
+		{`/\?\F:\x`, `F:\x`},
+		{`//?\F:\x`, `F:\x`},
+		{`\\?\UNC\nas\share\x`, `\\nas\share\x`},
+		{`\\?/UNC/nas/share/x`, `\\nas/share/x`},
+		{`\/?\UNC\nas\share\x`, `\\nas\share\x`},
+		{`\\?\`, `\\?\`},         // 只有前缀没有后续：不够长，不动
+		{`\\.\C:\x`, `\\.\C:\x`}, // 设备命名空间不归这里
+		{`F:\x`, `F:\x`},         // 无前缀原样
+		{`sub\\?\a`, `sub\\?\a`}, // 前缀不在开头
+		{`\\?\x`, `x`},           // 刚好够长
+	}
+	for _, tc := range cases {
+		if got := stripWinLongPrefix(tc.in); got != tc.want {
+			t.Errorf("stripWinLongPrefix(%q)=%q want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// 混写前缀与「两个分隔符起头」形态的最终判定：项目外一律 ask、项目内 allow；
+// bash 转义后的单个 `\*` 仍是 cwd 相对（不受新规则影响）。
+func TestAnalyzeLongPrefixMixedSeparators(t *testing.T) {
+	root, cwd, temps, protects := guardEnv(t)
+	rf := RulesFile{}
+	cases := []struct {
+		name     string
+		tool     string
+		command  string
+		filePath string
+		want     Decision
+	}{
+		{"标准前缀写项目外 ask", "Write", "", `\\?\F:\other\out.txt`, DecisionAsk},
+		{"混写前缀写项目外 ask", "Write", "", `\\?/F:\other\out.txt`, DecisionAsk},
+		{"混写前缀斜杠起头写项目外 ask", "Write", "", `\/?/F:/other/out.txt`, DecisionAsk},
+		{"标准前缀写项目内 allow", "Write", "", `\\?\F:\proj\in.txt`, DecisionAllow},
+		{"混写前缀写项目内 allow", "Write", "", `\\?/F:\proj\in.txt`, DecisionAllow},
+		{"混写前缀斜杠起头写项目内 allow", "Write", "", `/\?/F:/proj/in.txt`, DecisionAllow},
+		{"混写前缀 UNC 写网络路径 ask", "Write", "", `\\?/UNC/nas/share/out.txt`, DecisionAsk},
+		{"混写 UNC 起头 ask", "Write", "", `\/server\share\out.txt`, DecisionAsk},
+		{"混写设备命名空间 ask", "Write", "", `\\/.\C:\other\out.txt`, DecisionAsk},
+		{"命令面混写前缀带通配 ask", "Bash", `rm -f '\\?/F:/other/x*'`, "", DecisionAsk},
+		{"命令面混写前缀 ask", "Bash", `rm -f '\/?/F:/other/x'`, "", DecisionAsk},
+		{"命令面两个分隔符起头带通配 ask", "Bash", `rm -f '\\*\x'`, "", DecisionAsk},
+		{"命令面转义星号仍项目内 allow", "Bash", `rm -f \*`, "", DecisionAllow},
+		{"命令面项目内通配仍 allow", "Bash", `rm -f *.tmp`, "", DecisionAllow},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v := Analyze(tc.tool, tc.command, tc.filePath, cwd, root, temps, protects, rf)
+			if v.Decision != tc.want {
+				t.Fatalf("decision=%v want %v（rule=%s reason=%q）", v.Decision, tc.want, v.Rule, v.Reason)
+			}
+		})
+	}
+}
+
+// 盘根相对路径（`\code\x`：不带盘符、单个反斜杠起头）：Windows 语义是当前盘
+// 盘根下（F:\code\x），不是 cwd 相对——按 cwd 相对折算等于「项目内」假象
+// （2026-12-16 探测：Write 面写项目外被放行）。基准不是盘符形态时不动。
+func TestAnalyzeDriveRootRelative(t *testing.T) {
+	root, cwd, temps, protects := guardEnv(t)
+	rf := RulesFile{}
+	cases := []struct {
+		name     string
+		tool     string
+		command  string
+		filePath string
+		want     Decision
+	}{
+		{"盘根相对写项目外 ask", "Write", "", `\other\out.txt`, DecisionAsk},
+		{"盘根相对写项目内 allow", "Write", "", `\proj\in.txt`, DecisionAllow},
+		{"正斜杠盘根相对写项目外 ask", "Write", "", `/other/out.txt`, DecisionAsk},
+		{"命令面引号里的盘根相对写项目外 ask", "Bash", `rm -f '\other\x'`, "", DecisionAsk},
+		{"命令面引号里的盘根相对写项目内 allow", "Bash", `rm -f '\proj\x'`, "", DecisionAllow},
+		{"命令面裸词盘根相对写项目外 ask", "Bash", `rm -f \other\x`, "", DecisionAsk},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v := Analyze(tc.tool, tc.command, tc.filePath, cwd, root, temps, protects, rf)
+			if v.Decision != tc.want {
+				t.Fatalf("decision=%v want %v（rule=%s reason=%q）", v.Decision, tc.want, v.Rule, v.Reason)
+			}
+		})
+	}
+	// 基准不是盘符形态（POSIX）：`\` 是普通文件名字符，仍按相对路径处理
+	n := newNormalizer(`/home/u/p`, nil)
+	if got, want := n.normalize(`\code\x`), cleanJoin(n.cwd, `\code\x`); got != want {
+		t.Fatalf("POSIX 基准下 normalize=%q want %q", got, want)
+	}
+	// 基准是盘符形态：挂到该盘盘根下；显示形态与判定一致
+	if got, want := newNormalizer(`F:\proj\sub`, nil).normalize(`\code\x`), `f:/code/x`; got != want {
+		t.Fatalf("normalize(`\\code\\x`)=%q want %q", got, want)
+	}
+	if got, want := displayForm(`\code\x`, `F:\proj`), `f:/code/x`; got != want {
+		t.Fatalf("displayForm=%q want %q", got, want)
+	}
+}
+
+// 锚点根与余段必须整体清理（tester 第七轮）：余段单独清理会吃掉开头的 ../，
+// `$TMP/../x` 被当成 `$TMP/x` 落回临时目录白名单，借 $TMP/../../.. 够得到
+// 用户主目录。
+func TestJoinRestKeepsParentEscape(t *testing.T) {
+	cases := []struct{ base, rest, want string }{
+		{`c:/t`, `/x`, `c:/t/x`},
+		{`c:/t`, ``, `c:/t`},
+		{`c:/t`, `/../x`, `c:/x`},
+		{`c:/t`, `\..\x`, `c:/x`},
+		{`c:/t`, `/a/../../x`, `c:/x`},
+		{`c:/t/sub`, `/../../x`, `c:/x`},
+		{tempMark, `/x`, tempMark + "/x"},
+		{tempMark, `/../x`, `x`},
+	}
+	for _, tc := range cases {
+		if got := joinRest(tc.base, tc.rest); got != tc.want {
+			t.Errorf("joinRest(%q,%q)=%q want %q", tc.base, tc.rest, got, tc.want)
+		}
+	}
+	temps := []string{`C:\Users\u\AppData\Local\Temp`}
+	n := newNormalizer(`F:\proj`, temps)
+	for in, want := range map[string]string{
+		"$TMP/x":            `c:/users/u/appdata/local/temp/x`,
+		"$TMP/../x":         `c:/users/u/appdata/local/x`,
+		"$TMP/a/../../x":    `c:/users/u/appdata/local/x`,
+		"/tmp/../x":         `c:/users/u/appdata/local/x`,
+		"${TMP}/../../../x": `c:/users/u/x`,
+	} {
+		if got := n.normalize(in); got != want {
+			t.Errorf("normalize(%q)=%q want %q", in, got, want)
+		}
+	}
+}
+
+// tester 第七轮结论的修复面：前缀叠层剥净、单个反斜杠起头含通配符按盘根
+// 相对、Write 面不按 Git Bash 语义解读以 / 起头的路径、$TMP/../ 不再落回
+// 临时目录白名单。
+func TestAnalyzeRound7Findings(t *testing.T) {
+	root, cwd, temps, protects := guardEnv(t)
+	rf := RulesFile{}
+	cases := []struct {
+		name     string
+		tool     string
+		command  string
+		filePath string
+		want     Decision
+	}{
+		{"前缀真叠层写项目内 allow（上轮误拦）", "Write", "", `\\?\\\?\F:\proj\in.txt`, DecisionAllow},
+		{"前缀真叠层写项目外 ask", "Write", "", `\\?\\\?\F:\other\out.txt`, DecisionAsk},
+		{"前缀假叠层写项目外 ask", "Write", "", `\\?\\?\F:\other\out.txt`, DecisionAsk},
+		{"Write 反斜杠问号（盘根）ask", "Write", "", `\?x`, DecisionAsk},
+		{"Write 反斜杠星号（盘根通配）ask", "Write", "", `\*`, DecisionAsk},
+		{"Write 纯前缀加星 ask", "Write", "", `\\?\*`, DecisionAsk},
+		{"Write 裸星号仍项目内 allow", "Write", "", `*.tmp`, DecisionAllow},
+		{"Bash 单引号反斜杠星号 ask", "Bash", `rm -f '\*'`, "", DecisionAsk},
+		{"Bash 裸词转义星号仍 allow", "Bash", `rm -f \*`, "", DecisionAllow},
+		{"Write 斜杠盘符写法不按 Git Bash 解读 ask", "Write", "", `/f/proj/x`, DecisionAsk},
+		{"Write 斜杠 tmp 写法不按临时目录解读 ask", "Write", "", `/tmp/x`, DecisionAsk},
+		{"Write 变量形态临时目录仍 allow", "Write", "", `$TMP/x`, DecisionAllow},
+		{"Write UNC 不受影响 ask", "Write", "", `//server/share/x`, DecisionAsk},
+		{"Bash 斜杠盘符写法仍按 Git Bash 解读 allow", "Bash", `rm -f '/f/proj/x'`, "", DecisionAllow},
+		{"Bash 临时目录内 allow", "Bash", `rm -rf $TMP/x`, "", DecisionAllow},
+		{"Bash 临时目录向上逃逸 ask", "Bash", `rm -rf $TMP/../x`, "", DecisionAsk},
+		{"Bash 临时目录向上逃逸三级 ask", "Bash", `rm -rf $TMP/../../../x`, "", DecisionAsk},
+		{"Bash MSYS tmp 向上逃逸 ask", "Bash", `rm -rf /tmp/../x`, "", DecisionAsk},
+		{"Bash 临时目录加未知变量尾段仍 allow（锚定归属不变）", "Bash", `rm -rf $TMP/$X/y`, "", DecisionAllow},
+		{"Bash 临时目录先向上再接变量 ask", "Bash", `rm -rf $TMP/../$X`, "", DecisionAsk},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v := Analyze(tc.tool, tc.command, tc.filePath, cwd, root, temps, protects, rf)
+			if v.Decision != tc.want {
+				t.Fatalf("decision=%v want %v（rule=%s reason=%q）", v.Decision, tc.want, v.Rule, v.Reason)
+			}
+		})
+	}
+}
+
 func TestAnalyzeTempDirsEmptyFallback(t *testing.T) {
 	t.Setenv("TEMP", "")
 	t.Setenv("TMP", "")

@@ -73,7 +73,8 @@ func runTaskVerify(doc *taskfile.Doc, opt taskVerifyOpts, stdout, stderr io.Writ
 				autoN++
 			}
 			for _, p := range it.Problems {
-				fmt.Fprintf(stdout, "FAIL %s\n", p)
+				// 带上编号：与未选中分支、行首格式一致，按编号定位时不漏这一条。
+				fmt.Fprintf(stdout, "FAIL %s %s\n", it.ID, p)
 				failN++
 			}
 			continue

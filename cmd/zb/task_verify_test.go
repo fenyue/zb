@@ -403,6 +403,9 @@ func TestTaskVerifyProblems(t *testing.T) {
 		if !strings.Contains(stdout, "FAIL ") || !strings.Contains(stdout, "期望写法不认识") {
 			t.Fatalf("stdout 未打印格式问题 FAIL:\n%s", stdout)
 		}
+		if !strings.Contains(stdout, "FAIL A1 第 ") {
+			t.Fatalf("选中的问题条目 FAIL 行应带编号（FAIL A1 …），实际:\n%s", stdout)
+		}
 		if strings.Contains(stdout, "→ ") {
 			t.Fatalf("有问题的条目不应出现执行行:\n%s", stdout)
 		}

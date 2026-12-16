@@ -78,14 +78,7 @@ func planFilePathKind(filePath, projectRoot string, fold, trimTrailingDot bool) 
 // 需批准」规则（安全侧），不按项目内计划文件比对。
 func normalizePlanPath(p string) string {
 	p = strings.ReplaceAll(p, "/", `\`)
-	if strings.HasPrefix(p, `\\?\`) {
-		rest := p[4:]
-		if len(rest) >= 4 && strings.EqualFold(rest[:4], `UNC\`) {
-			p = `\\` + rest[4:]
-		} else {
-			p = rest
-		}
-	}
+	p = stripPlanExtPrefix(p)
 	if i := strings.LastIndexByte(p, '\\'); i >= 0 {
 		comp := p[i+1:]
 		if j := strings.IndexByte(comp, ':'); j > 0 {
@@ -93,6 +86,36 @@ func normalizePlanPath(p string) string {
 		}
 	}
 	return p
+}
+
+// stripPlanExtPrefix 去掉开头的 \\?\ 扩展长度前缀（\\?\UNC\ 还原成 \\）；
+// 没有前缀原样返回。调用方须先把分隔符统一成反斜杠。
+func stripPlanExtPrefix(p string) string {
+	if !strings.HasPrefix(p, `\\?\`) {
+		return p
+	}
+	rest := p[4:]
+	if len(rest) >= 4 && strings.EqualFold(rest[:4], `UNC\`) {
+		return `\\` + rest[4:]
+	}
+	return rest
+}
+
+// StripPlanPathExtPrefix 只做一件事：路径带 \\?\（或 //?/）扩展长度前缀时
+// 去掉它（\\?\UNC\ 还原成 \\），其余原样返回。给调用方归一钩子载荷里的
+// cwd 用——cwd 带这个前缀时若直接比对，会被误判成项目外而退回项目根。
+// 不带前缀的路径（含全部非 Windows 路径）按原字符串返回，分隔符不动。
+// 前缀叠了几层就剥几层（`\\?\\?\F:\x` 一次性归到 `F:\x`），免得下游各自
+// 再剥一层、剥与不剥判定不一。
+func StripPlanPathExtPrefix(p string) string {
+	folded := strings.ReplaceAll(p, "/", `\`)
+	if !strings.HasPrefix(folded, `\\?\`) {
+		return p
+	}
+	for strings.HasPrefix(folded, `\\?\`) {
+		folded = stripPlanExtPrefix(folded)
+	}
+	return folded
 }
 
 // cleanPlanPath 统一分隔符并清理 . / .. / 重复斜杠（纯字符串，不依赖构建
@@ -170,11 +193,12 @@ type planScanLine struct {
 }
 
 // scanPlanSections 按行扫描内容，维护 CommonMark 精简版代码块状态：
-//   - 围栏代码块：≤3 个前导空格 + 连续 ≥3 个反引号或波浪号起始；同行首
-//     字符、长度 ≥ 起始且其后只允许空白的围栏行结束；未闭合则到文末都在
-//     围栏内；围栏内的标题与清单项都不算真节/条目；
-//   - 缩进代码块：前导 ≥4 个空格的整行按代码块跳过；
-//   - HTML 注释块：<!-- 到 --> 可跨行，注释内文本不参与判定。
+//   - 围栏代码块：≤3 格缩进 + 连续 ≥3 个反引号或波浪号起始（反引号围栏的
+//     信息串里不能再有反引号）；同行首字符、长度 ≥ 起始且其后只允许空白的
+//     围栏行结束；未闭合则到文末都在围栏内；围栏内的标题与清单项都不算真
+//     节/条目；
+//   - 缩进代码块：缩进 ≥4 列（Tab 按 4 列制表位折算）的整行按代码块跳过；
+//   - HTML 注释块：规则见 planVisibleLine，注释内文本不参与判定。
 func scanPlanSections(content string) []planScanLine {
 	content = strings.TrimPrefix(content, "\ufeff")
 	rawLines := strings.Split(content, "\n")
@@ -192,7 +216,7 @@ func scanPlanSections(content string) []planScanLine {
 			continue
 		}
 		if !inComment {
-			if leadingPlanSpaces(line) >= 4 {
+			if cols, _ := planIndent(line); cols >= 4 {
 				out = append(out, planScanLine{Skip: true})
 				continue
 			}
@@ -202,7 +226,7 @@ func scanPlanSections(content string) []planScanLine {
 				continue
 			}
 		}
-		visible := stripPlanHTMLComments(line, &inComment)
+		visible := planVisibleLine(line, &inComment)
 		out = append(out, planScanLine{
 			Text: visible,
 			Skip: strings.TrimSpace(visible) == "",
@@ -211,77 +235,153 @@ func scanPlanSections(content string) []planScanLine {
 	return out
 }
 
-// leadingPlanSpaces 返回行首连续空格数（缩进代码块/围栏缩进判定口径）。
-func leadingPlanSpaces(line string) int {
-	n := 0
-	for n < len(line) && line[n] == ' ' {
-		n++
+// planIndent 返回行首缩进的列数与所占字节数。Tab 折算成 4 列制表位
+// （CommonMark 口径）：Tab 缩进的代码块里的假节因此不会被当成真节，Tab
+// 缩进的续行也不会被误当成标题。
+func planIndent(line string) (cols, offset int) {
+	for offset < len(line) {
+		switch line[offset] {
+		case ' ':
+			cols++
+		case '\t':
+			cols += 4 - cols%4
+		default:
+			return cols, offset
+		}
+		offset++
 	}
-	return n
+	return cols, offset
 }
 
-// planFenceOpen 报告行是否为围栏代码块起始行，返回围栏字符与长度。
+// planFenceOpen 报告行是否为围栏代码块起始行，返回围栏字符与长度。反引号
+// 围栏的信息串里不能再有反引号（CommonMark 规定），那种行只是普通段落。
 func planFenceOpen(line string) (byte, int, bool) {
-	spaces := leadingPlanSpaces(line)
-	if spaces > 3 || spaces >= len(line) {
+	cols, off := planIndent(line)
+	if cols > 3 || off >= len(line) {
 		return 0, 0, false
 	}
-	ch := line[spaces]
+	ch := line[off]
 	if ch != '`' && ch != '~' {
 		return 0, 0, false
 	}
-	j := spaces
+	j := off
 	for j < len(line) && line[j] == ch {
 		j++
 	}
-	if j-spaces < 3 {
+	if j-off < 3 {
 		return 0, 0, false
 	}
-	return ch, j - spaces, true
+	if ch == '`' && strings.ContainsRune(line[j:], '`') {
+		return 0, 0, false
+	}
+	return ch, j - off, true
 }
 
 // planFenceCloses 报告行是否闭合当前围栏：同种字符、连续长度 ≥ 起始长度、
 // 其后只允许空白。
 func planFenceCloses(line string, ch byte, n int) bool {
-	spaces := leadingPlanSpaces(line)
-	if spaces > 3 || spaces >= len(line) {
+	cols, off := planIndent(line)
+	if cols > 3 || off >= len(line) {
 		return false
 	}
-	j := spaces
+	j := off
 	for j < len(line) && line[j] == ch {
 		j++
 	}
-	if j-spaces < n {
+	if j-off < n {
 		return false
 	}
 	return strings.TrimSpace(line[j:]) == ""
 }
 
-// stripPlanHTMLComments 剥除行内 HTML 注释片段并维护跨行注释状态；返回
-// 该行注释之外的可见文本。
-func stripPlanHTMLComments(line string, inComment *bool) string {
+// planVisibleLine 返回该行注释之外的可见文本，并维护跨行注释状态：
+//   - 接在上一行之后的跨行注释：本行到 --> 为止（连同其后同一行的残余）
+//     都属于注释块，整行不可见；
+//   - 行首（≤3 格缩进）以 <!-- 开始：按 CommonMark 是 HTML 块，整行不可见；
+//     本行没有 --> 则注释延续到后面各行；
+//   - 注释起在行中：同一行内成对的行内代码与反斜杠转义里的 <!-- 不算注释
+//     开始；注释到本行的 --> 为止，其后文本可见，本行没有 --> 则延续。
+func planVisibleLine(line string, inComment *bool) string {
+	if *inComment {
+		if strings.Contains(line, "-->") {
+			*inComment = false
+		}
+		return ""
+	}
+	cols, off := planIndent(line)
+	if cols <= 3 && strings.HasPrefix(line[off:], "<!--") {
+		if !strings.Contains(line[off+4:], "-->") {
+			*inComment = true
+		}
+		return ""
+	}
 	var b strings.Builder
 	rest := line
 	for rest != "" {
-		if *inComment {
-			idx := strings.Index(rest, "-->")
-			if idx < 0 {
-				return b.String()
-			}
-			rest = rest[idx+3:]
-			*inComment = false
-			continue
-		}
-		idx := strings.Index(rest, "<!--")
+		idx := planCommentStart(rest)
 		if idx < 0 {
 			b.WriteString(rest)
 			break
 		}
 		b.WriteString(rest[:idx])
 		rest = rest[idx+4:]
-		*inComment = true
+		end := strings.Index(rest, "-->")
+		if end < 0 {
+			*inComment = true
+			break
+		}
+		rest = rest[end+3:]
 	}
 	return b.String()
+}
+
+// planCommentStart 返回 rest 里真正的 <!-- 下标：跳过反斜杠转义与同一行内
+// 成对的行内代码；没有返回 -1。
+func planCommentStart(rest string) int {
+	for i := 0; i < len(rest); {
+		switch rest[i] {
+		case '\\':
+			i += 2
+		case '`':
+			n := 1
+			for i+n < len(rest) && rest[i+n] == '`' {
+				n++
+			}
+			if close := planCodeSpanClose(rest[i+n:], n); close >= 0 {
+				i += n + close + n
+				continue
+			}
+			i += n
+		case '<':
+			if strings.HasPrefix(rest[i:], "<!--") {
+				return i
+			}
+			i++
+		default:
+			i++
+		}
+	}
+	return -1
+}
+
+// planCodeSpanClose 返回 s 里第一段恰好 n 个反引号的起始下标（行内代码的
+// 闭合位置）；没有返回 -1。
+func planCodeSpanClose(s string, n int) int {
+	for i := 0; i < len(s); {
+		if s[i] != '`' {
+			i++
+			continue
+		}
+		j := i
+		for j < len(s) && s[j] == '`' {
+			j++
+		}
+		if j-i == n {
+			return i
+		}
+		i = j
+	}
+	return -1
 }
 
 // planHeadingLevel 返回行首 # 连续个数（非标题行返回 0）。

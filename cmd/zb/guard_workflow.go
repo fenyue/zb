@@ -161,7 +161,10 @@ func planCheckShell(filePath, content, projectRoot, cwd string) (reason string, 
 
 // planCwdInsideProject 报告钩子载荷 cwd 是否落在项目根内（等于项目根或
 // 子目录）；cwd 缺失/非绝对路径/在项目外返回 false，调用方退回项目根。
+// 两边都先去掉 \\?\ 扩展长度前缀，否则同一目录的两种写法比不相等。
 func planCwdInsideProject(cwd, projectRoot string) bool {
+	cwd = guard.StripPlanPathExtPrefix(cwd)
+	projectRoot = guard.StripPlanPathExtPrefix(projectRoot)
 	if strings.TrimSpace(cwd) == "" || strings.TrimSpace(projectRoot) == "" || !filepath.IsAbs(cwd) {
 		return false
 	}

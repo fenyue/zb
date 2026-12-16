@@ -890,6 +890,10 @@ func guardRun(args []string, stdin io.Reader, stdout, stderr io.Writer, analyzeF
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return 0
 	}
+	// 载荷 cwd 带 \\?\（或 //?/）扩展长度前缀时先剥掉：它是同一目录的另一种
+	// 写法，不剥会让「相对路径按 cwd 拼绝对」处处判成项目外（计划检查、
+	// 写入归属、worktree 拦截都吃这个 cwd，所以在入口归一一次）。
+	payload.Cwd = guard.StripPlanPathExtPrefix(payload.Cwd)
 	// allowOut 三策第二条（2026-11-15 用户拍板扩大到全部工具）：放行出口
 	// 统一输出 allow 决策=项目内/无判定面操作免审批（含 Read/Glob/mcp__*
 	// 等全工具）。畸形输入路径（flag/stdin/JSON 解析失败）不输出——保守走

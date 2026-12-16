@@ -157,27 +157,36 @@ func prefixMatchAny(n string, roots []string) bool {
 
 // stripWinLongPrefix 剥 Windows 长路径前缀（批次 D）：`\\?\C:\x` → `C:\x`
 // （回落盘符分支既有判定）；`\\?\UNC\server\share` → `\\server\share`（还原
-// UNC 形态，isUNCPath 判定后按项目外处理）。兼容正斜杠变体 `//?/C:/x`。
+// UNC 形态，isUNCPath 判定后按项目外处理）。前缀里的分隔符 `\` 与 `/` 任意
+// 混写都认（`//?/C:/x`、`\\?/C:\x`、`\/?\C:\x`）：只认同种分隔符时混合写法
+// 剥不掉，`?` 被当通配符截断后只剩分隔符——`\\?/F:\…` 折进 cwd 成「项目内」
+// 假象（写项目外被放行），`/\?\F:\…` 又被当成项目外（误拦）。几种写法指向
+// 同一个文件，判定必须一致（2026-12-16 tester 第六轮复现）。
 // 红线：相对路径与 POSIX 相对形态不含该前缀零扰动（只处理绝对形态）。
 func stripWinLongPrefix(t string) string {
-	if len(t) < 5 || (t[0] != '\\' && t[0] != '/') || t[1] != t[0] || t[2] != '?' || t[3] != t[0] {
+	if len(t) < 5 || !isWinSep(t[0]) || !isWinSep(t[1]) || t[2] != '?' || !isWinSep(t[3]) {
 		return t
 	}
 	rest := t[4:]
-	if len(rest) >= 4 && strings.EqualFold(rest[:3], "unc") && (rest[3] == '\\' || rest[3] == '/') {
+	if len(rest) >= 4 && strings.EqualFold(rest[:3], "unc") && isWinSep(rest[3]) {
 		return `\\` + rest[4:]
 	}
 	return rest
 }
 
-// isUNCPath 报告 t 是否 UNC 形态（`\\server\share`、`//server/share`；MSYS
-// 双斜杠=UNC 起始）。UNC 按「明确项目外绝对路径」处理（本项目全在本地盘，
-// 无合法 UNC 项目内场景）——归一化为 POSIX 绝对形态（cleanLower 折叠双头
-// 斜杠为单斜杠），永不命中项目根/白名单前缀。`\\?\` 前缀已由
-// stripWinLongPrefix 剥除（`\\.\` 设备命名空间同样按此保守判外）。
+// isWinSep 报告 c 是否路径分隔符（`\` 或 `/`）。Windows 两种等价，判定面
+// 凡数分隔符处一律用它，不写死某一种。
+func isWinSep(c byte) bool { return c == '\\' || c == '/' }
+
+// isUNCPath 报告 t 是否以两个分隔符起头（`\\server\share`、`//server/share`，
+// 混写 `\/server\share` 同理；MSYS 双斜杠=UNC 起始）。UNC 按「明确项目外
+// 绝对路径」处理（本项目全在本地盘，无合法 UNC 项目内场景）——归一化为
+// POSIX 绝对形态（cleanLower 折叠双头斜杠为单斜杠），永不命中项目根/白名单
+// 前缀。`\\?\` 前缀已由 stripWinLongPrefix 剥除（`\\.\` 设备命名空间同样按此
+// 保守判外）。bash 裸词里 `\/x` 转义后就是 `//x`，混写与同种写法本就同义。
 func isUNCPath(t string) bool {
 	if len(t) < 3 {
 		return false
 	}
-	return (t[0] == '\\' && t[1] == '\\') || (t[0] == '/' && t[1] == '/')
+	return isWinSep(t[0]) && isWinSep(t[1])
 }

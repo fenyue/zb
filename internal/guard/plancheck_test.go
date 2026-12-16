@@ -471,12 +471,12 @@ func TestScanPlanSections(t *testing.T) {
 			wantText: map[int]string{5: "## 需求点"},
 		},
 		{
-			name: "缩进代码块前导四空格跳过",
+			name: "缩进代码块前导四空格或 Tab 跳过",
 			content: strings.Join([]string{
-				"    ## 需求点", "- [ ] R1 x", "\t## 需求点", "   ## 合法标题", "",
+				"    ## 需求点", "- [ ] R1 x", "\t## 需求点", " \t## 需求点", "   \t## 需求点", "   ## 合法标题", "",
 			}, "\n"),
-			wantSkip: []bool{true, false, false, false, true},
-			wantText: map[int]string{3: "   ## 合法标题"},
+			wantSkip: []bool{true, false, true, true, true, false, true},
+			wantText: map[int]string{5: "   ## 合法标题"},
 		},
 		{
 			name: "HTML 注释跨行与行内注释剥离",
@@ -485,6 +485,54 @@ func TestScanPlanSections(t *testing.T) {
 			}, "\n"),
 			wantSkip: []bool{true, true, true, true, false, true},
 			wantText: map[int]string{4: "## 功能验收 "},
+		},
+		{
+			name: "信息串含反引号不是围栏",
+			content: strings.Join([]string{
+				"```go`bar", "文字", "## 需求点", "",
+			}, "\n"),
+			wantSkip: []bool{false, false, false, true},
+			wantText: map[int]string{0: "```go`bar", 2: "## 需求点"},
+		},
+		{
+			name: "四反引号信息串含反引号不是围栏",
+			content: strings.Join([]string{
+				"````go`bar", "文字", "## 需求点", "````", "## 需求点", "",
+			}, "\n"),
+			wantSkip: []bool{false, false, false, true, true, true},
+			wantText: map[int]string{2: "## 需求点"},
+		},
+		{
+			name: "行内代码与转义里的注释起始符不是注释",
+			content: strings.Join([]string{
+				"- 注释写法：`<!--` 单独出现不是注释。", "- 转义写法：\\<!-- 不是注释开始。", "## 需求点", "",
+			}, "\n"),
+			wantSkip: []bool{false, false, false, true},
+			wantText: map[int]string{1: "- 转义写法：\\<!-- 不是注释开始。", 2: "## 需求点"},
+		},
+		{
+			name: "行首注释同行标题整行不可见",
+			content: strings.Join([]string{
+				"<!-- x --> ## 需求点", "  <!-- y --> ## 需求点", "## 需求点", "",
+			}, "\n"),
+			wantSkip: []bool{true, true, false, true},
+			wantText: map[int]string{2: "## 需求点"},
+		},
+		{
+			name: "跨行注释收尾行残余不可见",
+			content: strings.Join([]string{
+				"<!--", "## 需求点", "--> ## 需求点", "## 功能验收", "",
+			}, "\n"),
+			wantSkip: []bool{true, true, true, false, true},
+			wantText: map[int]string{3: "## 功能验收"},
+		},
+		{
+			name: "行中未闭合注释延续到文末",
+			content: strings.Join([]string{
+				"正文 <!-- 未闭合", "## 需求点", "",
+			}, "\n"),
+			wantSkip: []bool{false, true, true},
+			wantText: map[int]string{0: "正文 "},
 		},
 		{
 			name:     "BOM 与 CRLF 行尾",
@@ -515,6 +563,26 @@ func TestScanPlanSections(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestStripPlanPathExtPrefix(t *testing.T) {
+	cases := map[string]string{
+		`\\?\F:\code\p`:     `F:\code\p`,
+		`//?/F:/code/p`:     `F:\code\p`,
+		`\\?\UNC\nas\share`: `\\nas\share`,
+		`\\?\unc\nas\share`: `\\nas\share`,
+		`\\?\\\?\F:\code\p`: `F:\code\p`, // 前缀叠两层（\\?\ 接 \\?\F:\…）：一次剥净
+		`\\?\`:              ``,
+		`F:\code\p`:         `F:\code\p`,     // 不带前缀：原样
+		`/home/u/p`:         `/home/u/p`,     // 非 Windows 路径：原样
+		`\\nas\share\x`:     `\\nas\share\x`, // 普通 UNC：原样
+		`F:/code/p`:         `F:/code/p`,     // 正斜杠但无前缀：原样（分隔符不动）
+	}
+	for in, want := range cases {
+		if got := StripPlanPathExtPrefix(in); got != want {
+			t.Errorf("StripPlanPathExtPrefix(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 

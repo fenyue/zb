@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -32,6 +33,63 @@ func runTaskVerifyCLI(t *testing.T, args ...string) (int, string, string) {
 	var out, errBuf bytes.Buffer
 	code := cmdTaskVerify(args, &out, &errBuf)
 	return code, out.String(), errBuf.String()
+}
+
+// TestTaskVerifyCLIDefaultDirRelative 任务文件写成相对路径、且人在子目录里
+// 调用时，缺省工作目录仍要是任务文件向上找到的 git 根（不是停在子目录）。
+func TestTaskVerifyCLIDefaultDirRelative(t *testing.T) {
+	prevRun, prevBash := taskVerifyRun, taskVerifyBash
+	t.Cleanup(func() { taskVerifyRun, taskVerifyBash = prevRun, prevBash })
+	taskVerifyBash = func() (string, error) { return "bash", nil }
+	var gotDir string
+	taskVerifyRun = func(c *exec.Cmd, _ time.Duration) expExecResult {
+		gotDir = c.Dir
+		return expExecResult{ExitCode: 0, Stdout: "hello\n"}
+	}
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(root, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeVerifyCLIPlan(t, sub, "plan.md", verifyCLIPlanOK)
+	oldWd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(sub); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(oldWd) })
+
+	for _, rel := range []string{"plan.md", "./plan.md"} {
+		code, stdout, stderr := runTaskVerifyCLI(t, rel, "--tail", "0")
+		if code != 0 {
+			t.Fatalf("%s: 退出码=%d，期望 0\nstdout:\n%s\nstderr:\n%s", rel, code, stdout, stderr)
+		}
+		// 子目录里没有 .git：工作目录里能找到 .git 才说明真的往上找到了 git 根。
+		if _, err := os.Stat(filepath.Join(gotDir, ".git")); err != nil {
+			t.Fatalf("%s: 工作目录 %q 不是 git 根（没往上找）: %v", rel, gotDir, err)
+		}
+	}
+}
+
+// TestTaskVerifyCLIOnlyBlank --only 写了但没给编号（空串、纯空白）是用法错，
+// 不能当成没写而跑全量。
+func TestTaskVerifyCLIOnlyBlank(t *testing.T) {
+	installTaskVerifyFakes(t, map[string]expExecResult{
+		"echo hello": {ExitCode: 0, Stdout: "hello\n"},
+	})
+	dir := t.TempDir()
+	plan := writeVerifyCLIPlan(t, dir, "plan.md", verifyCLIPlanOK)
+	for _, args := range [][]string{{plan, "--only="}, {plan, "--only", "   "}} {
+		code, stdout, stderr := runTaskVerifyCLI(t, args...)
+		if code != 1 || stdout != "" || !strings.Contains(stderr, "--only 未给出编号") {
+			t.Fatalf("%v: 期望退出 1 且提示未给出编号，实际 code=%d stdout=%q stderr=%q", args, code, stdout, stderr)
+		}
+	}
 }
 
 func TestTaskVerifyCLIPass(t *testing.T) {
