@@ -431,7 +431,7 @@ func TestGuardRunDirPreferredNestedRepo(t *testing.T) {
 	}
 	var out, errBuf bytes.Buffer
 	code := guardRun([]string{"--dir", filepath.ToSlash(repo)},
-		strings.NewReader(`{"tool_name":"Write","tool_input":{"file_path":"../../../task/a.md"},"cwd":"`+filepath.ToSlash(nested)+`"}`),
+		strings.NewReader(`{"tool_name":"Write","tool_input":{"file_path":"../../../task/a.txt"},"cwd":"`+filepath.ToSlash(nested)+`"}`),
 		&out, &errBuf, guard.AnalyzeSession)
 	if code != 0 || errBuf.Len() != 0 || !strings.Contains(out.String(), `"permissionDecision":"allow"`) {
 		t.Fatalf("--dir=主仓库+cwd=嵌套子仓库内相对路径写主仓库应 allow JSON（三策免审批），code=%d out=%q err=%q", code, out.String(), errBuf.String())
@@ -563,7 +563,7 @@ func TestGuardSessionRootAnchoring(t *testing.T) {
 	data := filepath.ToSlash(filepath.Join(t.TempDir(), "db"))
 	rootsPath := filepath.Join(filepath.Dir(data), "guard-roots.jsonl")
 	code, o, e := run([]string{"--data", data, "--session", "s1", "--dir", repo},
-		`{"tool_name":"Write","tool_input":{"file_path":"`+repo+`/task/a.md"},"cwd":"`+repo+`"}`)
+		`{"tool_name":"Write","tool_input":{"file_path":"`+repo+`/task/a.txt"},"cwd":"`+repo+`"}`)
 	if code != 0 || e != "" || !strings.Contains(o, `"permissionDecision":"allow"`) {
 		t.Fatalf("首见写项目根内应 allow JSON（三策免审批），code=%d out=%q err=%q", code, o, e)
 	}
@@ -578,7 +578,7 @@ func TestGuardSessionRootAnchoring(t *testing.T) {
 	// 矩阵 2 二见漂移（漂移修复断言）：--dir 漂到 repo/subdir，基线仍 repo
 	// → 写 repo 根内 task/ 放行（修复前基线随漂移收窄误弹 ask）。
 	code, o, e = run([]string{"--data", data, "--session", "s1", "--dir", drift},
-		`{"tool_name":"Write","tool_input":{"file_path":"`+repo+`/task/b.md"},"cwd":"`+drift+`"}`)
+		`{"tool_name":"Write","tool_input":{"file_path":"`+repo+`/task/b.txt"},"cwd":"`+drift+`"}`)
 	if code != 0 || e != "" || !strings.Contains(o, `"permissionDecision":"allow"`) {
 		t.Fatalf("漂移后写项目根内应 allow JSON（三策免审批，锚定基线=repo），code=%d out=%q err=%q", code, o, e)
 	}
@@ -605,7 +605,7 @@ func TestGuardSessionRootAnchoring(t *testing.T) {
 	// 相对路径回写主仓库 task/ → 放行（锚定值直接覆盖，无需上探）。
 	// nested=repo 下两层（tmp/nested-repo），上溯两级回 repo。
 	code, o, e = run([]string{"--data", data, "--session", "s1", "--dir", nested},
-		`{"tool_name":"Write","tool_input":{"file_path":"../../task/c.md"},"cwd":"`+nested+`"}`)
+		`{"tool_name":"Write","tool_input":{"file_path":"../../task/c.txt"},"cwd":"`+nested+`"}`)
 	if code != 0 || e != "" || !strings.Contains(o, `"permissionDecision":"allow"`) {
 		t.Fatalf("嵌套仓库形态漂移后写主仓库应 allow JSON（三策免审批），code=%d out=%q err=%q", code, o, e)
 	}

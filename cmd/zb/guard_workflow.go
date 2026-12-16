@@ -117,32 +117,67 @@ func planCheckTemplatePath(projectRoot string) string {
 
 // planCheckShell 计划文件新建判定壳：Write + <root>/task/*.md + 盘上不
 // 存在（新建）时校验内容必备节；Edit 与已存在文件在调用方分流处天然不进
-// 本函数。模板骨架读盘失败 → 文案降级为要点+路径指引（fail-open 不阻断
-// 合规路径；「明确缺项」仍 fail-closed 拦截）。
-func planCheckShell(filePath, content, projectRoot string) (reason string, denied bool) {
+// 本函数。相对路径以钩子载荷 cwd 为基准解析成绝对路径（cwd 缺失/在项目
+// 外退回 projectRoot）；模板骨架读盘失败 → 内置骨架 + 「未初始化」指引，
+// 盘上旧版模板（缺真正的需求点/功能验收节）→ 内置骨架 + --force 更新提示
+// （fail-open 方向仅限 IO 异常；「明确缺项」仍 fail-closed 拦截）。
+func planCheckShell(filePath, content, projectRoot, cwd string) (reason string, denied bool) {
+	if !filepath.IsAbs(filePath) {
+		base := projectRoot
+		if planCwdInsideProject(cwd, projectRoot) {
+			base = cwd
+		}
+		filePath = filepath.Join(base, filePath)
+	}
 	if !guard.IsPlanFilePath(filePath, projectRoot) {
 		return "", false
 	}
 	if _, err := os.Stat(filePath); !os.IsNotExist(err) {
 		return "", false // 已存在=改写放行；stat 权限类错误 fail-open 放行
 	}
-	if strings.TrimSpace(content) == "" {
-		return "", false // 空 content（fixture/占位写入）：无从校验，fail-open 放行
-	}
 	missing := guard.CheckPlanFile(filePath, content)
 	if len(missing) == 0 {
 		return "", false
 	}
 	tpl := planCheckTemplatePath(projectRoot)
-	skeleton, err := os.ReadFile(tpl)
-	fromDisk := err == nil
-	if !fromDisk {
+	state := guard.PlanTemplateUninitialized
+	var skeleton []byte
+	if b, err := os.ReadFile(tpl); err == nil {
+		if guard.IsLegacyPlanTemplate(string(b)) {
+			state = guard.PlanTemplateLegacy
+			skeleton = []byte(templates.MustGet("plan"))
+		} else {
+			state = guard.PlanTemplateDisk
+			skeleton = b
+		}
+	} else {
 		// 项目模板未初始化（新项目/Mac 常见）：用 exe 内置模板兜底，deny 文案
 		// 不再只给要点指引，模型也不必为「模板在哪」空转一轮（2026-11-29
 		// 骨架单源化，internal/templates/assets/plan.md）。
-		skeleton = templates.MustGet("plan")
+		skeleton = []byte(templates.MustGet("plan"))
 	}
-	return guard.PlanDenyReason(filePath, content, missing, string(skeleton), tpl, fromDisk), true
+	return guard.PlanDenyReason(filePath, content, missing, string(skeleton), tpl, state), true
+}
+
+// planCwdInsideProject 报告钩子载荷 cwd 是否落在项目根内（等于项目根或
+// 子目录）；cwd 缺失/非绝对路径/在项目外返回 false，调用方退回项目根。
+func planCwdInsideProject(cwd, projectRoot string) bool {
+	if strings.TrimSpace(cwd) == "" || strings.TrimSpace(projectRoot) == "" || !filepath.IsAbs(cwd) {
+		return false
+	}
+	rootAbs, err := filepath.Abs(projectRoot)
+	if err != nil {
+		return false
+	}
+	cwdAbs, err := filepath.Abs(cwd)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(rootAbs, cwdAbs)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // latestPlanFile task 目录下 mtime 最新的计划文件（排除 _ 开头——模板/

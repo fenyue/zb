@@ -223,6 +223,12 @@ func main() {
 		// 0/2/1 由 cmd/zb/sensitive_cli.go 自理，单独 os.Exit 禁走
 		// main 的 err→exit 1 路径（有缺失必须是 exit 2）。
 		os.Exit(cmdSensitive(os.Args[2:]))
+	case "task":
+		// 计划文件任务工具（2026-12-16 验收放行试行）：zb task check 只读
+		// 对账任务文件（需求点覆盖/条目格式/悬空词与副作用）；退出码 0/2/1
+		// 由 cmd/zb/task_cli.go 自理，单独 os.Exit 禁走 main 的 err→exit 1
+		// 路径（有 FAIL 必须是 exit 2）。
+		os.Exit(cmdTask(os.Args[2:], os.Stdout, os.Stderr))
 	case "help", "-h", "--help":
 		usage()
 	default:
@@ -279,6 +285,10 @@ func usage() {
                                                    与 !*<后缀>）；不写留痕、不调用 git；
                                                    退出码 0=全通过 2=有 FAIL/WARN/清单缺失
                                                    1=内部错误
+  zb task check <任务文件> [--strict]                计划文件对账：需求点覆盖、条目格式、悬空词与副作用（只读）
+  zb task verify <任务文件> [--only A1,A3] [--dir D] [--timeout 120s] [--tail 15]
+                                                   逐条重跑功能验收的 auto 条目并比对期望；
+                                                   manual 条目列出待人工确认
   zb lint-assert <目录或 _test.go 文件...>          测试门禁：go/ast 扫测试代码恒真断言
                                                    （x==x/x!=x 恒等比较+if/for 条件恒
                                                    true/false）；0=无命中 1=有命中
@@ -1084,7 +1094,7 @@ func guardRun(args []string, stdin io.Reader, stdout, stderr io.Writer, analyzeF
 		// 天然不进（壳侧 stat 判定），deny 后不走下方规则面（缺项必拦，
 		// fail-closed）。builtin_overrides 门控同 R-dispatch。
 		if !rf.BuiltinDisabled("R-plan") {
-			if reason, denied := planCheckShell(filePath, payload.ToolInput.Content, projRoot); denied {
+			if reason, denied := planCheckShell(filePath, payload.ToolInput.Content, projRoot, payload.Cwd); denied {
 				fmt.Fprintln(stderr, reason)
 				guard.RecordHit(hitsPath, "R-plan", "deny", []string{filePath}, projRoot,
 					hitCmd, payload.Cwd, *session, dirRaw)

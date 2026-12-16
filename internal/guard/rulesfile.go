@@ -324,7 +324,7 @@ func BuiltinRules() []BuiltinRuleInfo {
 		{"R-del", RuleKindAsk, "项目外删除目标（rm/del/Remove-Item 等）需用户批准", nil},
 		{"R-write", RuleKindAsk, "项目外写目标（Write/Edit/重定向/cp 目标端）：主会话 ask 弹窗 30s、子代理直接拒（2026-11-15 三策；2026-10-21 曾 deny 化已回退）", nil},
 		{"R-dispatch", RuleKindDeny, "派发 prompt 引用不存在文件（未标『(新建)』）或 coder 系缺 Read 条款", nil},
-		{"R-plan", RuleKindDeny, "计划文件缺目标/验收标准/领域致命项等骨架节", nil},
+		{"R-plan", RuleKindDeny, "新建 task/ 计划文件缺需求点/问题重述/预期改动文件/验收标准/领域致命项等二三级骨架节（空内容同拒）", nil},
 		{"R-diff", RuleKindDeny, "git commit 暂存集超出计划文件清单", nil},
 		{"R-reviewer-mag", RuleKindDeny, "reviewer 派发未附相关教训句柄", nil},
 		{"R-shell-cmd-msys", RuleKindDeny, "cmd //c 载荷含无引号反斜杠 token（MSYS 转译吞字节），改 mcp__zb__run_exec 或正斜杠/引号包裹形态（2026-11-16）", nil},

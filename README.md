@@ -211,6 +211,18 @@ bash scripts/build.sh          # Windows: scripts\build.cmd
 命中留痕在数据根 `guard-hits.jsonl`。规则可用 `zb rule` 增删；白名单条目建议由
 用户本人添加（`zb rule allow add <path>`）。
 
+## 计划文件检查（task）
+
+`task/*.md` 计划文件可做机械对账，也可逐条重跑验收：
+
+- `zb task check <任务文件> [--strict]`：只读检查计划文件的需求点格式、条目覆盖与
+  常见副作用提示；退出码 0 无 FAIL，2 有 FAIL（加 `--strict` 时 WARN 也按 FAIL 计），
+  1 参数或读取错误。
+- `zb task verify <任务文件> [--only A1,A3] [--dir D] [--timeout 120s] [--tail 15]`：
+  逐条重跑计划中「功能验收」的 auto 条目并比对期望；manual 条目列出待人工确认。
+  退出码 0 无 FAIL/ERROR，2 有 FAIL/ERROR，1 用法错误、文件读不了、旧格式没有
+  「功能验收」节、没有可重跑的 auto 条目或 `--only` 编号不存在。
+
 ## 配置
 
 - 数据根与端口：CLI `--data` / `--port`；端口文件 `~/.zcode/zb.port`。

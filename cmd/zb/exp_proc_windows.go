@@ -2,13 +2,21 @@
 
 package main
 
-// 实验循环执行通道平台面（Windows）：cmd /c 不建进程组，超时用
-// taskkill /T /F 按 PID 杀整棵进程树（教训 #155/#175：按镜像名通杀会误杀
-// 同名进程，必须 //PID 定点）。
+// 实验循环执行通道平台面（Windows）：只负责 shell 命令构造。进程树生命周期
+// （Job Object）在 internal/proctree，超时由 proctree.Tree.Kill 整树击杀。
+//
+// 为什么必须用 Job Object 而不是 taskkill /T /F（2026-12-16 实测）：
+// Git Bash（MSYS）起的子进程，其 Windows 父进程指向一个已退出的中转进程；
+// taskkill /T 按父进程快照遍历，找不到这些子进程，只杀掉最外层 bash/cmd：
+//   - `sleep 59; echo done`                  → 残留 sleep.exe
+//   - `sleep 60 | cat; echo done`            → 残留 cat.exe + sleep.exe
+//   - `bash -c "sleep 53; echo x"; echo done` → 残留 bash.exe + sleep.exe
+// 三种都因孤儿进程握着输出管道，要等满 10 秒宽限才返回。Job Object 让后代
+// 由内核自动归属，TerminateJobObject 一次整树击杀，不依赖父链快照。
+// （教训 #155/#175：按镜像名通杀会误杀同名进程，必须按 PID 定点。）
 
 import (
 	"os/exec"
-	"strconv"
 	"syscall"
 )
 
@@ -22,21 +30,4 @@ func expShellCommand(cmdStr string) *exec.Cmd {
 	c := exec.Command("cmd.exe")
 	c.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd.exe /d /s /c "` + cmdStr + `"`}
 	return c
-}
-
-// expConfigureProc Windows 无需额外进程属性。
-func expConfigureProc(_ *exec.Cmd) {}
-
-// expKillTree 杀整棵进程树；taskkill 失败回落直接 Kill 父进程。
-func expKillTree(c *exec.Cmd) error {
-	if c.Process == nil {
-		return nil
-	}
-	if err := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(c.Process.Pid)).Run(); err == nil {
-		return nil
-	}
-	if err := c.Process.Kill(); err != nil {
-		return err
-	}
-	return nil
 }

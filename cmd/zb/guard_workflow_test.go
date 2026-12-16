@@ -15,6 +15,7 @@ import (
 
 	"zb/internal/guard"
 	"zb/internal/store"
+	"zb/internal/templates"
 )
 
 // workflowStdin 组装 Agent 派发 payload（proj 的 Windows 反斜杠按 JSON 转义）。
@@ -91,7 +92,7 @@ func TestGuardRunAgentDispatch(t *testing.T) {
 func TestGuardRunPlanCheck(t *testing.T) {
 	proj, data := guardTestEnv(t)
 	planPath := filepath.ToSlash(filepath.Join(proj, "task", "new-plan.md"))
-	planOK := "# 计划\n\n- 要什么：拦截器（验收线：测试全绿）\n- 不要什么：不动既有规则面\n\n## 预期改动文件\n\n- internal/guard/dispatch.go\n\n## 领域致命项\n\n1. 零 IO\n2. 不破坏既有规则\n3. deny 聚合\n\n## 验收标准\n\n1. `go test ./internal/guard/` → 全绿\n"
+	planOK := "# 计划\n\n- 要什么：拦截器（验收线：测试全绿）\n- 不要什么：不动既有规则面\n\n## 需求点\n\n- [ ] R1 拦截器\n\n## 预期改动文件\n\n- internal/guard/dispatch.go\n\n## 领域致命项\n\n1. 零 IO\n2. 不破坏既有规则\n3. deny 聚合\n\n## 验收标准\n\n1. `go test ./internal/guard/` → 全绿\n"
 	planBad := "# 计划\n\n随便写点什么，缺必备节。\n"
 	planStdin := func(fp, content string) string {
 		return fmt.Sprintf(`{"tool_name":"Write","tool_input":{"file_path":%q,"content":%q},"cwd":"%s"}`,
@@ -108,7 +109,7 @@ func TestGuardRunPlanCheck(t *testing.T) {
 			name:      "新建计划缺节 deny（含模板指引）",
 			stdin:     planStdin(planPath, planBad),
 			wantCode:  2,
-			stderrHas: []string{"plan-check", "预期改动文件", "_TEMPLATE.md", "zb template init plan"},
+			stderrHas: []string{"plan-check", "需求点", "预期改动文件", "_TEMPLATE.md", "zb template init plan"},
 		},
 		{
 			name:     "齐全计划放行",
@@ -119,6 +120,30 @@ func TestGuardRunPlanCheck(t *testing.T) {
 			name:     "非 task 路径不拦",
 			stdin:    planStdin(filepath.ToSlash(filepath.Join(proj, "docs", "note.md")), planBad),
 			wantCode: 0,
+		},
+		{
+			name:      "Task 大小写变体仍拦",
+			stdin:     planStdin(filepath.ToSlash(filepath.Join(proj, "Task", "x.md")), planBad),
+			wantCode:  2,
+			stderrHas: []string{"plan-check", "需求点"},
+		},
+		{
+			name:      "空内容按缺全部必备节拒绝",
+			stdin:     planStdin(planPath, ""),
+			wantCode:  2,
+			stderrHas: []string{"plan-check", "缺「要什么」", "缺「不要什么」", "缺「需求点」节", "缺「预期改动文件」节", "缺「验收标准」节", "缺「领域致命项」节", "zb template init plan"},
+		},
+		{
+			name:      "纯空白内容按缺全部必备节拒绝",
+			stdin:     planStdin(planPath, "  \n\t\n"),
+			wantCode:  2,
+			stderrHas: []string{"plan-check", "缺「需求点」节", "缺「验收标准」节"},
+		},
+		{
+			name:      "相对路径按 projectRoot 解析后仍拦",
+			stdin:     planStdin("task/rel-new.md", planBad),
+			wantCode:  2,
+			stderrHas: []string{"plan-check", "需求点"},
 		},
 	}
 	for _, c := range cases {
@@ -166,6 +191,133 @@ func TestGuardRunPlanCheck(t *testing.T) {
 	rec := hitLine(t, data, 1)
 	if rec["rule"] != "R-plan" || rec["action"] != "deny" {
 		t.Fatalf("留痕应为 R-plan deny：%v", rec)
+	}
+}
+
+// TestGuardRunPlanCheckTemplateStates 项目模板三态（未初始化/旧版/当前版）：
+// 旧版模板（缺需求点或功能验收标题）改用内置骨架并提示 --force；当前版照抄
+// 盘上骨架（按项目模板重写）。
+func TestGuardRunPlanCheckTemplateStates(t *testing.T) {
+	runPlan := func(t *testing.T, proj, data string) (int, string) {
+		t.Helper()
+		fp := filepath.ToSlash(filepath.Join(proj, "task", "x.md"))
+		stdin := fmt.Sprintf(`{"tool_name":"Write","tool_input":{"file_path":%q,"content":%q},"cwd":"%s"}`,
+			fp, "缺必备节的内容\n", proj)
+		var out, errBuf bytes.Buffer
+		code := guardRun([]string{"--data", data, "--dir", proj},
+			strings.NewReader(stdin), &out, &errBuf, guard.AnalyzeSession)
+		return code, errBuf.String()
+	}
+
+	t.Run("旧版模板改用内置骨架并提示force更新", func(t *testing.T) {
+		proj, data := guardTestEnv(t)
+		dir := filepath.Join(proj, "task")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		oldTpl := "# 旧版模板\n\n## 问题重述\n- 要什么：x\n- 不要什么：y\n\n## 验收标准\n- `go test`\n"
+		if err := os.WriteFile(filepath.Join(dir, "_TEMPLATE.md"), []byte(oldTpl), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		code, errS := runPlan(t, proj, data)
+		if code != 2 {
+			t.Fatalf("旧版模板缺节应拒，exit=%d（stderr=%q）", code, errS)
+		}
+		for _, sub := range []string{"项目模板是旧版", "zb template init plan --force", "## 需求点", "### 功能验收"} {
+			if !strings.Contains(errS, sub) {
+				t.Fatalf("旧版模板 deny 文案缺 %q：%q", sub, errS)
+			}
+		}
+		if strings.Contains(errS, "# 旧版模板") || strings.Contains(errS, "按项目模板重写") {
+			t.Fatalf("旧版模板不应照抄盘上骨架：%q", errS)
+		}
+	})
+
+	t.Run("当前版模板照抄盘上骨架", func(t *testing.T) {
+		proj, data := guardTestEnv(t)
+		dir := filepath.Join(proj, "task")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		tpl := string(templates.MustGet("plan")) + "\n<!-- disk-marker -->\n"
+		if err := os.WriteFile(filepath.Join(dir, "_TEMPLATE.md"), []byte(tpl), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		code, errS := runPlan(t, proj, data)
+		if code != 2 {
+			t.Fatalf("当前版模板缺节应拒，exit=%d（stderr=%q）", code, errS)
+		}
+		for _, sub := range []string{"按项目模板重写", "disk-marker", "## 需求点"} {
+			if !strings.Contains(errS, sub) {
+				t.Fatalf("当前版模板 deny 文案缺 %q：%q", sub, errS)
+			}
+		}
+		if strings.Contains(errS, "项目模板是旧版") || strings.Contains(errS, "zb template init plan --force") {
+			t.Fatalf("当前版模板不应提示旧版：%q", errS)
+		}
+	})
+}
+
+// TestGuardRunPlanCheckRelativeCwd 相对路径基准：钩子载荷 cwd 在项目子
+// 目录时以 cwd 为基准解析（..\task 仍命中项目 task/，子目录 task/ 不
+// 误判为计划）；cwd 缺失或在项目外退回项目根。
+func TestGuardRunPlanCheckRelativeCwd(t *testing.T) {
+	proj, data := guardTestEnv(t)
+	sub := filepath.Join(proj, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	planBad := "# 计划\n\n随便写点什么，缺必备节。\n"
+	cases := []struct {
+		name      string
+		rel       string
+		cwd       string
+		wantCode  int
+		stderrHas string
+	}{
+		{
+			name:      "cwd 子目录用 .. 回项目 task 仍拦",
+			rel:       filepath.Join("..", "task", "rel_sub.md"),
+			cwd:       sub,
+			wantCode:  2,
+			stderrHas: "plan-check",
+		},
+		{
+			name:     "cwd 子目录下相对 task/ 落子目录不按计划拦",
+			rel:      filepath.Join("task", "rel_sub.md"),
+			cwd:      sub,
+			wantCode: 0,
+		},
+		{
+			name:      "cwd 在项目外退回项目根",
+			rel:       filepath.Join("task", "rel_out.md"),
+			cwd:       outside,
+			wantCode:  2,
+			stderrHas: "plan-check",
+		},
+		{
+			name:      "cwd 缺失退回项目根",
+			rel:       filepath.Join("task", "rel_nocwd.md"),
+			cwd:       "",
+			wantCode:  2,
+			stderrHas: "plan-check",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			stdin := fmt.Sprintf(`{"tool_name":"Write","tool_input":{"file_path":%q,"content":%q},"cwd":%q}`,
+				c.rel, planBad, c.cwd)
+			var out, errBuf bytes.Buffer
+			code := guardRun([]string{"--data", data, "--dir", proj},
+				strings.NewReader(stdin), &out, &errBuf, guard.AnalyzeSession)
+			if code != c.wantCode {
+				t.Fatalf("exit=%d want %d（stderr=%q）", code, c.wantCode, errBuf.String())
+			}
+			if c.stderrHas != "" && !strings.Contains(errBuf.String(), c.stderrHas) {
+				t.Fatalf("stderr 缺 %q：%q", c.stderrHas, errBuf.String())
+			}
+		})
 	}
 }
 
