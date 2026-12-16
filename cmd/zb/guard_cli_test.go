@@ -229,6 +229,36 @@ func TestGuardRunWriteEdit(t *testing.T) {
 	}
 }
 
+// Edit 的 new_string 是落盘内容：密钥形态必须与 content 同样进 R-secret
+// （2026-12-17 tester 第九轮找到的既有缺口）。假 key 用拼接写法。
+func TestGuardRunEditNewStringSecret(t *testing.T) {
+	proj, data := guardTestEnv(t)
+	fake := "sk-" + "ab12cd34ef56gh78ij90kl12"
+	for _, field := range []string{"file_path", "path"} {
+		for _, contentField := range []string{"new_string", "newString", "new_text"} {
+			var out, errBuf bytes.Buffer
+			code := guardRun(
+				[]string{"--data", data, "--dir", proj},
+				strings.NewReader(`{"tool_name":"Edit","tool_input":{"`+field+`":"`+proj+`/a.go","old_string":"a","`+contentField+`":"key=`+fake+`"},"cwd":"`+proj+`"}`),
+				&out, &errBuf, guard.AnalyzeSession,
+			)
+			if code != 2 || !strings.Contains(errBuf.String()+out.String(), "secret/") {
+				t.Fatalf("Edit %s 含密钥形态应 R-secret 拒绝（%s）：code=%d out=%q", contentField, field, code, out.String())
+			}
+		}
+	}
+	// new_string 无密钥形态：项目内 Edit 照旧放行。
+	var out, errBuf bytes.Buffer
+	code := guardRun(
+		[]string{"--data", data, "--dir", proj},
+		strings.NewReader(`{"tool_name":"Edit","tool_input":{"file_path":"`+proj+`/a.go","old_string":"a","new_string":"b"},"cwd":"`+proj+`"}`),
+		&out, &errBuf, guard.AnalyzeSession,
+	)
+	if code != 0 || !strings.Contains(out.String(), `"permissionDecision":"allow"`) {
+		t.Fatalf("Edit 无密钥应 allow：code=%d out=%q", code, out.String())
+	}
+}
+
 // 保护名单命中：ask reason 含专门标注（原 deny 断言改 ask 后保留）。
 func TestGuardRunProtectAsk(t *testing.T) {
 	proj, data := guardTestEnv(t)

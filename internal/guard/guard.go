@@ -479,7 +479,9 @@ func evalRules(rs []rule, a *analysis, segs []segment, i int, toks []string, red
 // $ts）→ 常规 violations（正常 ask 文案）；锚定前缀命中保护名单 → 沿
 // 既有从严规则（ask+保护名单标注，含变量时同样保守从严）。
 // 威胁模型=防 agent 误写而非防注入：变量展开值含 ../ 逃逸的边缘显式接受
-// （2026-09-18 用户拍板；锚定归属判定不因变量展开内容改变）。
+// （2026-09-18 用户拍板；锚定归属判定不因变量展开内容改变）。例外：
+// 变量段之后的原文里还有字面「..」路径段的不放行（2026-12-16 用户拍板
+// 收紧，见 tailHasDotDot）。
 func (a *analysis) classifyPaths(paths []string) (violations, varHeads, opaque, ambig, juncEsc, allowHit []string, protectHit bool) {
 	for _, p := range paths {
 		// 档 0 不明确目标（2026-11-24 用户拍板）：空引号/纯空白引号字面量
@@ -503,8 +505,12 @@ func (a *analysis) classifyPaths(paths []string) (violations, varHeads, opaque, 
 			}
 			n := a.nrm.normalize(lit)
 			if a.allowed(n) || (a.allowListed(n) && !a.hostSubWhitelistRevoked(n)) {
-				allowHit = append(allowHit, p) // 锚定前缀已定归属，变量段展开值不影响
-				continue
+				if !tailHasDotDot(p[vs:]) {
+					allowHit = append(allowHit, p) // 锚定前缀已定归属，变量段展开值不影响
+					continue
+				}
+				// 变量段之后还有字面向上一级（2026-12-16 用户拍板收紧）：锚定
+				// 只保护「变量替换自己那一段」的写法，之后的 .. 会离开锚定目录。
 			}
 			violations = append(violations, p) // 锚定前缀=项目外普通区域：常规 ask
 			if a.inProtect(n) {
@@ -1787,6 +1793,33 @@ func unknownVarStart(t string) int {
 		i += n
 	}
 	return -1
+}
+
+// tailHasDotDot 报告首个未知变量之后的原文里是否还有字面「..」路径段
+// （按两种分隔符切分后整段相等才算；..hidden、a..b 不算）。变量名自身
+// 先剥掉再切段：`$X../y`、`${X}../y` 展开后紧贴变量名的就是向上一级。
+// 花括号体内变量名之后的部分（`${X/../..}`）与括号之后的余段分别判。
+func tailHasDotDot(tail string) bool {
+	segDotDot := func(s string) bool {
+		for _, seg := range strings.FieldsFunc(s, func(r rune) bool { return r == '/' || r == '\\' }) {
+			if seg == ".." {
+				return true
+			}
+		}
+		return false
+	}
+	if strings.HasPrefix(tail, "$") {
+		rest := tail[1:]
+		if strings.HasPrefix(rest, "{") {
+			end := strings.IndexByte(rest, '}')
+			if end < 0 {
+				return false // 不闭合的 ${：字面量
+			}
+			return segDotDot(rest[1+varNameLen(rest[1:]):end]) || segDotDot(rest[end+1:])
+		}
+		tail = rest[varNameLen(rest):]
+	}
+	return segDotDot(tail)
 }
 
 func isKnownVarForm(tok string) bool {

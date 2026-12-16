@@ -32,6 +32,12 @@ func TestSecretContent(t *testing.T) {
 		{"MSYS 形态 secret/ 豁免", realSK, "/f/proj/secret/key.txt", false},
 		{"段级精确：secret-utils 不豁免", realSK, "F:/proj/secret-utils/a.go", true},
 		{"空内容不查", "", "F:/proj/src/a.go", false},
+		// 2026-12-16 左边界修复：文件名里「…sk-」接长后缀不是密钥（拼接写法，
+		// 避免测试源码自身命中旧规则）；真形态在行首、等号后仍须命中。
+		{"文件名误报放行：ta 开头长名", "见 " + "ta" + "sk-accep" + "tance-notes-20261216.md", "F:/proj/docs/a.md", false},
+		{"文件名误报放行：dis 开头日志", "日志 " + "dis" + "k-cleanup-run-202612" + "16.log", "F:/proj/docs/a.md", false},
+		{"行首真形态仍命中", strings.Split(realSK, `"`)[1], "F:/proj/src/a.go", true},
+		{"等号后无引号真形态仍命中", "key=" + strings.Split(realSK, `"`)[1], "F:/proj/src/a.go", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

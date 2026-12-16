@@ -1134,6 +1134,42 @@ func TestAnalyzeRound7Findings(t *testing.T) {
 	}
 }
 
+// 2026-12-16 用户拍板收紧：锚定放行只保护「变量只替换自己那一段」的写法；
+// 首个未知变量之后还有字面向上一级的，不再沿用锚定归属，按项目外提示需批准。
+func TestAnalyzeVarTailDotDot(t *testing.T) {
+	root, cwd, temps, protects := guardEnv(t)
+	rf := RulesFile{}
+	cases := []struct {
+		name    string
+		command string
+		want    Decision
+	}{
+		{"临时目录加未知变量再向上两级 ask", `rm -rf $TMP/$X/../../y`, DecisionAsk},
+		{"临时目录花括号未知变量再向上 ask", `rm -rf $TMP/${X}/../y`, DecisionAsk},
+		{"临时目录加未知变量后只写向上一级 ask", `rm -rf $TMP/$X/..`, DecisionAsk},
+		{"临时目录加未知变量尾段不带向上一级仍 allow", `rm -rf $TMP/$X/y`, DecisionAllow},
+		{"临时目录内不带变量仍 allow", `rm -rf $TMP/x`, DecisionAllow},
+		{"临时目录向上一级不带未知变量仍 ask", `rm -rf $TMP/../x`, DecisionAsk},
+		{"变量值里的点号文件名不误伤 allow", `rm -rf $TMP/$X/..hidden`, DecisionAllow},
+		{"项目内加未知变量再向上逃出项目 ask", `rm -rf tmp/$X/../../y`, DecisionAsk},
+		{"项目内加未知变量不向上仍 allow", `rm -rf tmp/$X/y`, DecisionAllow},
+		{"变量名后紧贴向上一级 ask", `rm -rf $TMP/$X../y`, DecisionAsk},
+		{"花括号变量名后紧贴向上一级 ask", `rm -rf $TMP/${X}../y`, DecisionAsk},
+		{"复制目标变量名后紧贴向上一级 ask", `cp a.txt $TMP/$X..`, DecisionAsk},
+		{"变量名后两个点属文件名一部分仍 allow", `rm -rf $TMP/$X..y`, DecisionAllow},
+		{"花括号体内变量名后紧贴向上一级 ask", `rm -rf $TMP/${X/../..}/y`, DecisionAsk},
+		{"花括号体内不向上仍 allow", `rm -rf $TMP/${X}/y`, DecisionAllow},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v := Analyze("Bash", tc.command, "", cwd, root, temps, protects, rf)
+			if v.Decision != tc.want {
+				t.Fatalf("decision=%v want %v（rule=%s reason=%q）", v.Decision, tc.want, v.Rule, v.Reason)
+			}
+		})
+	}
+}
+
 func TestAnalyzeTempDirsEmptyFallback(t *testing.T) {
 	t.Setenv("TEMP", "")
 	t.Setenv("TMP", "")

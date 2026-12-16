@@ -550,10 +550,12 @@ func reasonInlineAsk(h *ruleHit) string {
 // （Bash 命令面不查——grep 密钥正则本身、日志检视等场景误报面大，只拦落盘
 // 动作）。长度档=真 key 的实际形态（sk- 20+、ghp_/gho_ 30+、github_pat_
 // 30+、AKIA 16、xox 10+），私钥块按 PEM 头整段命中。
+// 左边界（2026-12-16）：sk-/ghp_/gho_ 前须是行首或非字母数字——否则文件名
+// 里「…sk-」接长后缀（ta 开头、后面接长文件名和日期的写法）会被当成密钥。
 var secretContentRes = []*regexp.Regexp{
-	regexp.MustCompile(`sk-[A-Za-z0-9_-]{20,}`),
-	regexp.MustCompile(`ghp_[A-Za-z0-9]{30,}`),
-	regexp.MustCompile(`gho_[A-Za-z0-9]{30,}`),
+	regexp.MustCompile(`(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}`),
+	regexp.MustCompile(`(?:^|[^A-Za-z0-9])ghp_[A-Za-z0-9]{30,}`),
+	regexp.MustCompile(`(?:^|[^A-Za-z0-9])gho_[A-Za-z0-9]{30,}`),
 	regexp.MustCompile(`github_pat_[A-Za-z0-9_]{30,}`),
 	regexp.MustCompile(`AKIA[0-9A-Z]{16}`),
 	regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`),

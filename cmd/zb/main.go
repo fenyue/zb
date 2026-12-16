@@ -876,6 +876,12 @@ func guardRun(args []string, stdin io.Reader, stdout, stderr io.Writer, analyzeF
 			// Content Write/Edit 的写入内容（R-secret 密钥内容防护匹配面；
 			// Bash 面 command 有值 content 空，天然不参与）。
 			Content string `json:"content"`
+			// NewString Edit 的新内容：同样落盘，并入 R-secret 匹配面
+			// （2026-12-17 tester 第九轮找到的既有缺口）。
+			NewString string `json:"new_string"`
+			// NewStringCC / NewText 客户端候选表里的驼峰与下划线变体，同样并入。
+			NewStringCC string `json:"newString"`
+			NewText     string `json:"new_text"`
 			// Prompt/SubagentType Agent 派发的任务书与子代理类型（R-dispatch
 			// 锚点合规判定面，2026-11-03）；subagent_type 为规范 snake_case
 			// 名，camel 变体防御同 file_path 先例。其余工具无此字段恒空串。
@@ -1149,14 +1155,20 @@ func guardRun(args []string, stdin io.Reader, stdout, stderr io.Writer, analyzeF
 			})
 	}
 	var v guard.Verdict
+	secretText := payload.ToolInput.Content
+	for _, extra := range []string{payload.ToolInput.NewString, payload.ToolInput.NewStringCC, payload.ToolInput.NewText} {
+		if extra != "" {
+			secretText += "\n" + extra
+		}
+	}
 	if isMCP {
 		v = guard.AnalyzeMCP(payload.ToolName, rawToolInput, payload.Cwd, projRoot, *session,
 			guard.EnvTempDirs(), guard.ProtectDirs(*data), rf, offPeak)
 	} else if offPeak {
-		v = guard.AnalyzeSessionOffPeak(payload.ToolName, payload.ToolInput.Command, filePath, payload.ToolInput.Content,
+		v = guard.AnalyzeSessionOffPeak(payload.ToolName, payload.ToolInput.Command, filePath, secretText,
 			payload.Cwd, projRoot, *session, guard.EnvTempDirs(), guard.ProtectDirs(*data), rf)
 	} else {
-		v = analyzeFn(payload.ToolName, payload.ToolInput.Command, filePath, payload.ToolInput.Content,
+		v = analyzeFn(payload.ToolName, payload.ToolInput.Command, filePath, secretText,
 			payload.Cwd, projRoot, *session, guard.EnvTempDirs(), guard.ProtectDirs(*data), rf)
 	}
 	switch v.Decision {
