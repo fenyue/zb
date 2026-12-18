@@ -160,3 +160,11 @@ func RunShell(ctx context.Context, dir, cmdStr string, timeout time.Duration) Cm
 	c.Dir = dir
 	return RunCmd(ctx, c, timeout)
 }
+
+// RunGofmtL 在 dir 下运行 `gofmt -l .` 列出未格式化的 Go 源文件，受 timeout
+// 约束（超时/取消整树击杀）。
+func RunGofmtL(ctx context.Context, dir string, timeout time.Duration) CmdResult {
+	c := exec.Command("gofmt", "-l", ".")
+	c.Dir = dir
+	return RunCmd(ctx, c, timeout)
+}

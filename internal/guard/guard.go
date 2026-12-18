@@ -105,9 +105,12 @@ func analyzeSessionOffPeak(toolName, command, filePath, content, cwd, projectRoo
 	switch toolName {
 	case "Bash":
 		return analyze(command, cwd, projectRoot, session, tempDirs, protectDirs, 0, rf, false, offPeak)
-	case "Write", "Edit", "ApplyPatch":
+	case "Write", "Edit", "ApplyPatch", "MultiEdit", "NotebookEdit":
+		// 修 7 B3：MultiEdit/NotebookEdit 是 ZCode 真实写工具，此前不在
+		// 分流内 default 放行（项目外写+密钥双绕）。路径面走 analyzeFilePath
+		// 与 Write 同路；内容面 Edits/NewSource 由壳层拼进 content。
 		tool := strings.ToLower(toolName)
-		if tool == "applypatch" {
+		if tool == "applypatch" || tool == "multiedit" || tool == "notebookedit" {
 			tool = RuleToolWrite // 归一化按 Write 呈现（查证结论 1）
 		}
 		return analyzeFilePath(filePath, tool, command, content, cwd, projectRoot, session, tempDirs, protectDirs, rf, offPeak)
@@ -505,7 +508,7 @@ func (a *analysis) classifyPaths(paths []string) (violations, varHeads, opaque, 
 			}
 			n := a.nrm.normalize(lit)
 			if a.allowed(n) || (a.allowListed(n) && !a.hostSubWhitelistRevoked(n)) {
-				if !tailHasDotDot(p[vs:]) {
+				if !tailHasDotDot(lit, p[vs:]) {
 					allowHit = append(allowHit, p) // 锚定前缀已定归属，变量段展开值不影响
 					continue
 				}
@@ -934,6 +937,11 @@ func tokenizeMasked(s string) (toks []string, redirLive []bool) {
 						substLive = true
 					}
 				}
+				if c == '\'' && runes[k] == '$' && runes[k-1] != '\\' {
+					// 单引号内 $ 永不展开（M1 ⑥ 误报修复）：以 \$ 标记落 token，
+					// 与裸词 \$ 同通道按字面判；源串 '\$' 的前导 \ 不重复加。
+					q.WriteRune('\\')
+				}
 				q.WriteRune(runes[k])
 			}
 			b.WriteString(q.String()) // 单引号字面内容不置 live：字面参数
@@ -942,7 +950,19 @@ func tokenizeMasked(s string) (toks []string, redirLive []bool) {
 			// bash 裸词语义：仅元字符前的 \ 是转义；F:\proj 的 \p 保留
 			// 字面（MSYS 对无转义意义的反斜杠原样传递）。
 			if i+1 < len(runes) {
-				if isShellMeta(runes[i+1]) {
+				if runes[i+1] == '$' {
+					// \$ 字面 $（M1 ⑥ 误报修复）：保留 \$ 转义标记进 token，
+					// varhead/tailHasDotDot/normalize 按字面 $ 处理；不置
+					// live（转义后的 $ 也不是 $() 替换位，与 \> 同口径）。
+					b.WriteRune('\\')
+					b.WriteRune('$')
+				} else if runes[i+1] == '\\' && i+2 < len(runes) && runes[i+2] == '$' {
+					// \\$ 折叠歧义消解：bash 语义 = 字面 \ + 展开 $，写成 /$
+					// 防 \$ 转义标记被冒用（折叠后的 \ 紧贴 $ 会被下游误读
+					// 成转义字面 $ → 展开 var 逃出围栏）。
+					b.WriteRune('/')
+					i++
+				} else if isShellMeta(runes[i+1]) {
 					b.WriteRune(runes[i+1]) // \> 转义=字面，不置 live
 				} else {
 					b.WriteRune(c)
@@ -1382,6 +1402,13 @@ func (n *normalizer) normalize(token string) string {
 	if t == "" {
 		return ""
 	}
+	// \$ 转义字面 $（M1 ⑥）：仅 Bash 命令面剥标记按字面相对路径判。路径值
+	// 面（Write/Edit，nodePath=Node path.resolve 语义）不剥——值里前导 `\$`
+	// 无 bash 转义语义，恢复按盘根相对/变量头处理（修 3 RB1：Write
+	// file_path="\$Recycle.Bin\x" 字面化后曾误判项目内 allow）。
+	if !n.nodePath {
+		t = stripEscDollarMark(t)
+	}
 	// `\\?\` 长路径前缀剥离（批次 D 2026-11-26）：`\\?\C:\x` 剥后按普通盘符
 	// 形态走既有判定（原样落入下方相对分支被 cleanJoin 折进 cwd=项目内假象
 	// 放行，实测绕过）；`\\?\UNC\server\share` 还原 UNC。只处理绝对形态，
@@ -1776,6 +1803,9 @@ func unknownVarStart(t string) int {
 		if t[i] != '$' {
 			continue
 		}
+		if i > 0 && escDollarMark(t, i-1) {
+			continue // \$（转义/单引号字面 $，M1 ⑥）：非展开位，按字面处理
+		}
 		rest := t[i+1:]
 		if strings.HasPrefix(rest, "{") {
 			if end := strings.Index(rest, "}"); end > 1 {
@@ -1795,45 +1825,153 @@ func unknownVarStart(t string) int {
 	return -1
 }
 
-// tailHasDotDot 报告锚定前缀之后的原文里是否还有字面「..」路径段（按两种
-// 分隔符切分后整段相等才算；..hidden、a..b 不算）。连续的前导变量段（含
-// 段间分隔符）逐个剥掉再判：`$X../y`、`${X}../y`、`$X$Y../y`、`$X/$Y../y`、
-// `${X}${Y}../y` 展开后紧贴最后一个变量名的就是向上一级——只剥一个变量的
-// 旧口径对连写形态漏判（2026-12-17 评审缺陷 2）。花括号体内变量名之后的
-// 部分（`${X/../..}`）与不闭合的 `${` 按字面量分别判。
-func tailHasDotDot(tail string) bool {
-	segDotDot := func(s string) bool {
-		for _, seg := range strings.FieldsFunc(s, func(r rune) bool { return r == '/' || r == '\\' }) {
-			if seg == ".." {
-				return true
+// tailHasDotDot 报告锚定前缀之后的原文里是否还有「向上一级」风险段（按两
+// 种分隔符切段判，整段恰为 .. 或粘连成形才算；..hidden、a..b 不算）。
+// lit 为锚定前缀字面串，其尾点用于夹点判定（`$TMP/.$Y./z` 的前导点在锚定
+// 段内，tail 本身看不到）。三类风险面（2026-12-18 M1 ②③④⑥）：
+//   - 整段恰为 ..（既有口径）；
+//   - 段内 .. 与变量展开位粘连：..$Y（段首前缀）、$X../$X..$Y/${X}..（展开
+//     位后缀）、.$Y.（段首尾双夹点）——变量可空时与相邻点粘连恰成 ..，与
+//     $EMPTY../y 既有 ask 口径一致；展开位后接单个字面（$X..y）不成向上一
+//     级，不判；
+//   - ${X:-..} 类花括号默认值：剥操作符（:-/-/:+/:=/=/?) 后按同规则判余段。
+//
+// 切段由 splitVarSegs 完成：连续分隔符天然折叠（$X//$Y../y）、${...} 花括号
+// 体（默认值可含分隔符）不切断（${X:-../..}）；展开后紧贴最后变量名即向上
+// 一级的既有结论（$X../y、$X$Y../y 等，2026-12-17 评审缺陷 2）由逐段扫描
+// 等价覆盖。段内无反斜杠（splitVarSegs 以 `\` 为分隔符切段），`\$` 字面
+// 语义不在本函数判定，由 unknownVarStart 的 escDollarMark 承担。
+func tailHasDotDot(lit, tail string) bool {
+	leadDot := strings.HasSuffix(lit, ".")
+	for k, seg := range splitVarSegs(tail) {
+		if segHasDotDot(seg, k == 0 && leadDot) {
+			return true
+		}
+	}
+	return false
+}
+
+// splitVarSegs 按 / 与 \ 切段（连续分隔符折叠为一次切断）；${...} 花括号体
+// 并入当前段不切断，体内默认值由 segHasDotDot 递归判。不闭合的 ${ 按字面。
+func splitVarSegs(s string) []string {
+	var segs []string
+	var b strings.Builder
+	flush := func() {
+		if b.Len() > 0 {
+			segs = append(segs, b.String())
+			b.Reset()
+		}
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '$' && i+1 < len(s) && s[i+1] == '{' {
+			if end := strings.IndexByte(s[i+2:], '}'); end >= 0 {
+				b.WriteString(s[i : i+3+end])
+				i += 2 + end
+				continue
 			}
 		}
-		return false
-	}
-	for strings.HasPrefix(tail, "$") {
-		rest := tail[1:]
-		if strings.HasPrefix(rest, "{") {
-			end := strings.IndexByte(rest, '}')
-			if end < 0 {
-				break // 不闭合的 ${：字面量，连同余段按字面判
-			}
-			if segDotDot(rest[1+varNameLen(rest[1:]) : end]) {
-				return true // 花括号体内变量名之后已有字面向上一级
-			}
-			tail = rest[end+1:] // 跳过整个 ${...}，继续剥下一个变量段
+		if c == '/' || c == '\\' {
+			flush()
 			continue
 		}
-		n := varNameLen(rest)
-		if n == 0 {
-			break // `$` 后非变量名字符：字面量，余段按字面判
+		b.WriteByte(c)
+	}
+	flush()
+	return segs
+}
+
+// segHasDotDot 判单段是否「向上一级」风险；leadDot=段前紧贴字面 .（锚定段
+// 尾点，夹点形态 .$Y. 的前半）。
+func segHasDotDot(seg string, leadDot bool) bool {
+	if seg == ".." {
+		return true
+	}
+	for i := 0; i < len(seg); i++ {
+		if seg[i] != '$' {
+			continue
 		}
-		tail = rest[n:]
-		// 变量段之间的分隔符一并跳过：$X/$Y../y 的「紧贴」关系才可见。
-		for len(tail) > 0 && (tail[0] == '/' || tail[0] == '\\') && strings.HasPrefix(tail[1:], "$") {
-			tail = tail[1:]
+		next := 0 // 变量展开位结束后的下一字节下标
+		if rest := seg[i+1:]; strings.HasPrefix(rest, "{") {
+			end := strings.IndexByte(rest, '}')
+			if end < 0 {
+				continue // 不闭合的 ${：字面量
+			}
+			body := rest[1:end]
+			def := stripBraceOp(body[varNameLen(body):])
+			for _, dseg := range splitVarSegs(def) {
+				if segHasDotDot(dseg, false) {
+					return true // ${X:-..} 默认值即向上一级（M1 ②）
+				}
+			}
+			next = i + 1 + end + 1
+		} else {
+			n := varNameLen(rest)
+			if n == 0 {
+				continue // `$` 后非变量名字符：字面量
+			}
+			next = i + 1 + n
+		}
+		// 后缀粘连（M1 ④）：展开位后紧贴 ..，且 .. 收段或再接变量——变量为
+		// 空时恰成 ..（$X../y、$X..$Y、${X}..）；接字面（$X..y）不成向上一级。
+		if next+1 < len(seg) && seg[next] == '.' && seg[next+1] == '.' &&
+			(next+2 == len(seg) || seg[next+2] == '$') {
+			return true
+		}
+		// 段首前缀粘连（M1 ④）：段首 .. 紧贴变量（..$Y）——变量为空时恰成 ..。
+		if i == 2 && seg[0] == '.' && seg[1] == '.' {
+			return true
+		}
+		// 夹点（M1 ④）：段首点 + 变量 + 段尾点（.$Y.，含锚定尾点的
+		// $TMP/.$Y.）——变量为空时恰成 ..；段中夹点（a.$b.c）粘出的 a..c
+		// 非向上一级，不判。
+		if dotBefore := (i == 1 && seg[0] == '.') || (i == 0 && leadDot); dotBefore &&
+			next == len(seg)-1 && seg[next] == '.' {
+			return true
+		}
+		i = next - 1 // 循环自增后落在展开位末尾，继续扫后续变量
+	}
+	return false
+}
+
+// stripBraceOp 剥花括号参数展开操作符前缀（M1 ②）：默认值/替代值形态
+// ${X:-d} ${X-d} ${X:+a} ${X:=d} ${X=d} ${X?e}——变量未设/为空时 d/a 落盘，
+// 判定面按剥后余段判向上一级。
+func stripBraceOp(s string) string {
+	for _, op := range []string{":-", ":+", ":=", "-", "="} {
+		if strings.HasPrefix(s, op) {
+			return s[len(op):]
 		}
 	}
-	return segDotDot(tail)
+	if strings.HasPrefix(s, "?") {
+		return s[1:]
+	}
+	return s
+}
+
+// escDollarMark 报告 t[j]（必为 '\'）是否「紧贴字面 $」的转义标记（M1 ⑥，
+// 分词器对裸词 \$ 与单引号内 $ 的保留形态）：仅串首或 `/` 之后的 \ 计——
+// Windows 路径分隔语境的 \$（D:\web\${name}、cmd del C:\$x）不是转义，变量
+// 语义照旧，杜绝 PS/cmd 判定面被字面化放宽。
+func escDollarMark(t string, j int) bool {
+	return t[j] == '\\' && j+1 < len(t) && t[j+1] == '$' && (j == 0 || t[j-1] == '/')
+}
+
+// stripEscDollarMark 剥掉 escDollarMark 命中的转义反斜杠：归一化按字面 $
+// 相对路径处理（bash `\$X/y`、`rm '$X/y'` = 项目内字面 $ 目录，M1 ⑥）。
+func stripEscDollarMark(t string) string {
+	if !strings.Contains(t, "\\$") {
+		return t
+	}
+	var b strings.Builder
+	b.Grow(len(t))
+	for j := 0; j < len(t); j++ {
+		if escDollarMark(t, j) {
+			continue
+		}
+		b.WriteByte(t[j])
+	}
+	return b.String()
 }
 
 func isKnownVarForm(tok string) bool {

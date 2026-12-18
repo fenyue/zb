@@ -436,3 +436,36 @@ func TestAllowPathsRedirPrefixEntry(t *testing.T) {
 		t.Fatalf("空设备目标应放行：%v/%s", v.Decision, v.Rule)
 	}
 }
+
+// TestAllowPathsVarDotDot M1 ⑧：allow_paths 锚定×变量+字面 .. 形态（此前
+// 零覆盖）。白名单锚定只保护「变量替换自己那一段」，锚定段之后的字面向上
+// 一级（含 ${X:-..} 默认值与 ..$Y 粘连）不得经白名单放行（2026-12-16 拍板
+// 收紧 + 2026-12-18 M1 ②④扩展）；正常变量锚定放行回归。
+func TestAllowPathsVarDotDot(t *testing.T) {
+	root, cwd, temps, protects := guardEnv(t)
+	// 用非保护目录条目（E:\sandbox 不在 ProtectDirs）隔离 tail 判定面：
+	// 保护名单命中会先行折 deny，盖不住 tail 语义的可观测差异。
+	rf := RulesFile{AllowPaths: []string{`E:\sandbox\`}}
+	cases := []struct {
+		name    string
+		tool    string
+		command string
+		file    string
+		want    Decision
+	}{
+		{"白名单锚定+正常变量放行回归", "Bash", `touch E:\sandbox\$n\run.log`, "", DecisionAllow},
+		{"白名单锚定+变量后字面 .. 不放行", "Bash", `touch E:\sandbox\$n\..\x`, "", DecisionAsk},
+		{"白名单锚定+变量后 ..$Y 粘连不放行", "Bash", `touch E:\sandbox\$n\..\$Y`, "", DecisionAsk},
+		{"白名单锚定+${X:-..} 默认值不放行", "Bash", `touch E:\sandbox\${X:-..}`, "", DecisionAsk},
+		{"Write 面白名单锚定+字面 .. 不放行", "Write", "", `E:\sandbox\$d\..\x.txt`, DecisionAsk},
+		{"Write 面白名单锚定正常变量放行回归", "Write", "", `E:\sandbox\$d\out.txt`, DecisionAllow},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v := Analyze(tc.tool, tc.command, tc.file, cwd, root, temps, protects, rf)
+			if v.Decision != tc.want {
+				t.Fatalf("得 %v/%s/%q，want %v", v.Decision, v.Rule, v.Reason, tc.want)
+			}
+		})
+	}
+}

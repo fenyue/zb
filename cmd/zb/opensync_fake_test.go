@@ -228,8 +228,25 @@ func runFakeGit(args []string) int {
 			return 128
 		}
 	}
-	if sub == "push" && mode == "push-ok" {
-		return 0
+	if sub == "push" {
+		switch mode {
+		case "push-ok":
+			return 0
+		case "push-record-fail":
+			// 记录 push 参数后模拟失败：供测试断言 --no-verify 等推送参数。
+			if rc := recordFakeGitVerifyCall(args); rc != 0 {
+				return rc
+			}
+			fmt.Fprintln(os.Stderr, "fatal: simulated push failure")
+			return 1
+		case "push-hang":
+			// 记录参数后挂住直到调用方超时杀树：模拟推送超时。
+			if rc := recordFakeGitVerifyCall(args); rc != 0 {
+				return rc
+			}
+			time.Sleep(fakeSSHHangDuration)
+			return 0
+		}
 	}
 	realGit := os.Getenv(realGitEnv)
 	if realGit == "" {

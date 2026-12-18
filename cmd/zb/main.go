@@ -230,10 +230,16 @@ func main() {
 		// 路径（有 FAIL 必须是 exit 2）。
 		os.Exit(cmdTask(os.Args[2:], os.Stdout, os.Stderr))
 	case "opensync":
-		// 开源脱敏仓同步（2026-12-18）：check 只读扫描、push 前置→检查→测试→
-		// 提交→换路推送→核验；退出码 0 到 6 由 cmd/zb/opensync.go 自理，单独
+		// 开源脱敏仓同步（2026-12-18）：check 只读扫描、sync 等价搬运、push 前置→
+		// 检查→测试→提交→换路推送→核验；退出码由 cmd/zb/opensync.go 自理，单独
 		// os.Exit 禁走 main 的 err→exit 1 路径（有命中必须是 exit 2）。
 		os.Exit(cmdOpensync(os.Args[2:], os.Stdout, os.Stderr))
+	case "audit":
+		// 会话卡死只读探针（2026-12-18 固化 2026-12-06 python 探针判据）：
+		// audit stuck 判 C1 末轮 step-start 滞留 / C2 后台停滞 + 错误签名
+		// 死亡/恢复；退出码 0/2/1 由 cmd/zb/audit.go 自理，单独 os.Exit
+		// 禁走 main 的 err→exit 1 路径（有卡死必须是 exit 2）。
+		os.Exit(cmdAudit(os.Args[2:], os.Stdout, os.Stderr))
 	case "help", "-h", "--help":
 		usage()
 	default:
@@ -326,6 +332,15 @@ func usage() {
   zb audit-sessions [--days N] [--data D]          宿主会话核查：host-subsessions.jsonl 按 session
                                                    聚合，列出标题不含「子代理」的未按规范
                                                    命名会话（N 会话，M 未按规范命名；恒 exit 0）
+  zb audit stuck [--days N] [--stale-h H] [--db P] [--json]
+                                                   会话卡死只读探针：C1=末轮 step-start
+                                                   滞留超阈 / C2=末 4 条 part 存在后台标记
+                                                   （Bash run_in_background 或 TaskOutput）
+                                                   且最新 part 超阈；附近 --days（默认 7）
+                                                   天 model_usage 错误签名 top15（错误后
+                                                   30 分钟内同会话有 completed=恢复，否则
+                                                   =死亡）；退出码 0=无卡死 2=有卡死 1=运行
+                                                   错误
   zb rebuild --data <dir>                          从 changelog.jsonl 全量重建双库
   zb serve [--data D] [--port N] [--port-file P] [--schedule HH:MM]
                                                    MCP stdio 双工具 + HTTP UI/API（只读；
@@ -437,10 +452,11 @@ Z:\\）→ <盘>:\\.zcode_data\\db，全不存在则 ~/.zcode_data/db；macOS/Li
                                                    <data>/ledger/<project-id>.db；形态与退出码
                                                    0/2/3/4 见 zb ledger 无参帮助；migrate=
                                                    LEDGER.md 迁移，幂等+解析守卫）
-  zb opensync check|push [--config P] [--json]      开源脱敏仓检查与推送（check 只读扫描
-                                                   工作区+暂存区；push 前置→检查→测试→可选提交→
-                                                   换路推送→核验；无参打印用法并 exit 2，退出码
-                                                   0 到 6 见 zb opensync 帮助）
+  zb opensync check|sync|push|recon [--config P] [--json]   开源脱敏仓检查、等价同步、推送与只读对账（check 只读扫描
+                                                   工作区+暂存区；sync 按导出边界搬运内部仓
+                                                   提交范围并可落地；push 前置→检查→测试→
+                                                   可选提交→换路推送→核验；无参打印用法并 exit 2，
+                                                   退出码见 zb opensync 帮助）
   zb exp init|run|log|status|export|reset          实验循环 CLI（2026-11-28，autoresearch
                                                    替代：METRIC 机械指标+repeat 中位数+
                                                    keep/discard 状态机+keep 自动 commit+
@@ -845,6 +861,146 @@ func gitRootUpward(dir string) string {
 	return dir
 }
 
+// guardToolInput guard stdin 的 tool_input（M1 ①容错解码）。此前全 string
+// 字段结构体任一字段收到 number/bool/array/object 即整包 Unmarshal 失败 →
+// return 0 静默放行（实锤：new_string 真密钥+content:123 同包跳过 R-secret；
+// 项目外 file_path+content:123 连 R-write ask 都不发）。改为自定义解码逐键
+// 提取：string→用；number/bool/array/object/null→该键按缺失（空串，null 与
+// 改前 json null→string 零值语义一致）。tool_input 级非对象（number/string/
+// array/畸形）仍由外层 return 0 fail-open，与改前一致。新增字段须同步
+// UnmarshalJSON 的逐键提取（同文件相邻，勿只加字段）。
+type guardToolInput struct {
+	// Command Bash 命令面（R-del/R-write/R-secret 之外的各 Bash 判定面）。
+	Command string `json:"command"`
+	// 路径字段变体：file_path 是规范名，候选序与 app.asar 的
+	// 客户端候选表一致（查证结论 2）。Filename 第三方 MCP 写通道键
+	// （M1 ⑤，zb 自有工具不用，仅堵第三方面）；裸 file 键不收（评审
+	// 2026-12-18 warning）——裸 file 多为读取语义（zb mcp__zb__log 即用
+	// file 传项目外日志路径），收进来对只读工具弹 ask 误报，写面由
+	// Filename 承担。
+	FilePath     string `json:"file_path"`
+	FilePathCC   string `json:"filePath"`
+	Path         string `json:"path"`
+	TargetPath   string `json:"target_path"`
+	TargetCC     string `json:"targetPath"`
+	NotebookPath string `json:"notebook_path"`
+	Filename     string `json:"filename"`
+	// Edits/NewSource 派生拼接字段（修 7 B3，无 json 键，UnmarshalJSON 填充）：
+	// Edits=MultiEdit edits[] 逐项 new_string/newString/NewString/new_text/
+	// newText/NewText 变体合并；NewSource=NotebookEdit 的 new_source/newSource
+	// 单元格新内容（old_source 是被移除的旧内容，不拼——删密钥的合法编辑
+	// 不得误报）。两者只进 R-secret 匹配面。
+	Edits     string `json:"-"`
+	NewSource string `json:"-"`
+	File      string `json:"file"`
+	// Content Write/Edit 的写入内容（R-secret 密钥内容防护匹配面；
+	// Bash 面 command 有值 content 空，天然不参与）。
+	Content string `json:"content"`
+	// NewString Edit 的新内容：同样落盘，并入 R-secret 匹配面
+	// （2026-12-17 tester 第九轮找到的既有缺口）。
+	NewString string `json:"new_string"`
+	// NewStringCC / NewStringPC / NewTextCC / NewTextPC 候选表里的
+	// camel 与 Pascal 变体，同样并入——内容字段 snake/camel/Pascal
+	// 全档口径（2026-12-17 评审缺陷 1：漏 newText/NewText 时换字段名
+	// 的 Edit 密钥内容绕过 R-secret）。
+	NewStringCC string `json:"newString"`
+	NewStringPC string `json:"NewString"`
+	NewText     string `json:"new_text"`
+	NewTextCC   string `json:"newText"`
+	NewTextPC   string `json:"NewText"`
+	// Prompt/SubagentType Agent 派发的任务书与子代理类型（R-dispatch
+	// 锚点合规判定面，2026-11-03）；subagent_type 为规范 snake_case
+	// 名，camel 变体防御同 file_path 先例。其余工具无此字段恒空串。
+	Prompt       string `json:"prompt"`
+	SubagentType string `json:"subagent_type"`
+	SubagentCC   string `json:"subagentType"`
+}
+
+// UnmarshalJSON 容错解码（M1 ①）：先按 map 解析，字符串字段逐键提取，
+// 非字符串值按缺失处理。提取失败（非对象）原样上抛给外层 fail-open。
+func (t *guardToolInput) UnmarshalJSON(b []byte) error {
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		return err
+	}
+	*t = guardToolInput{
+		Command:      toolStr(m, "command"),
+		FilePath:     toolStr(m, "file_path"),
+		FilePathCC:   toolStr(m, "filePath"),
+		Path:         toolStr(m, "path"),
+		TargetPath:   toolStr(m, "target_path"),
+		TargetCC:     toolStr(m, "targetPath"),
+		NotebookPath: toolStr(m, "notebook_path"),
+		Filename:     toolStr(m, "filename"),
+		Content:      toolStr(m, "content"),
+		NewString:    toolStr(m, "new_string"),
+		NewStringCC:  toolStr(m, "newString"),
+		NewStringPC:  toolStr(m, "NewString"),
+		NewText:      toolStr(m, "new_text"),
+		NewTextCC:    toolStr(m, "newText"),
+		NewTextPC:    toolStr(m, "NewText"),
+		Prompt:       toolStr(m, "prompt"),
+		SubagentType: toolStr(m, "subagent_type"),
+		SubagentCC:   toolStr(m, "subagentType"),
+		NewSource:    joinedVarStr(m, "new_source", "newSource"),
+		Edits:        editsSecretText(m["edits"]),
+	}
+	return nil
+}
+
+// toolStr 单键字符串提取（M1 ①）：string→值；其余类型（含 null）→缺失空串。
+// 修 8：精确 miss 后做一次大小写不敏感回退——encoding/json 结构体解码对键
+// 大小写不敏感（FILE_PATH/Content 改前会被分析），自定义 map 解码丢了该
+// 语义会让清单外大写键静默按缺失（deny→allow 方向收窄）；tool_input 键数
+// 小，线性扫描可接受。
+func toolStr(m map[string]any, key string) string {
+	if s, ok := m[key].(string); ok {
+		return s
+	}
+	for k, v := range m {
+		if strings.EqualFold(k, key) {
+			if s, ok := v.(string); ok {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+// joinedVarStr 多候选键取首个非空字符串值（修 7 B3）。
+func joinedVarStr(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if s, ok := m[k].(string); ok && s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// editsSecretText MultiEdit 的 edits[] 逐项内容变体拼接（修 7 B3，R-secret
+// 匹配面）：每项取 new_string/newString/NewString/new_text/newText/NewText
+// 非空字符串值合并；非对象项跳过。
+func editsSecretText(v any) string {
+	arr, ok := v.([]any)
+	if !ok {
+		return ""
+	}
+	var b strings.Builder
+	for _, it := range arr {
+		obj, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, k := range []string{"new_string", "newString", "NewString", "new_text", "newText", "NewText"} {
+			if s, ok := obj[k].(string); ok && s != "" {
+				b.WriteString(s)
+				b.WriteString("\n")
+			}
+		}
+	}
+	return b.String()
+}
+
 // guardRun 与进程壳分离的 IO 核（测试注入 stdin/stdout/stderr/analyzeFn）。
 // deny=exit 2+stderr / ask=exit 0+stdout ask JSON / allow=exit 0 空 stdout，
 // 两通道不可混用（领域致命项 2）；defer recover 一律归 0：围栏自身故障
@@ -872,41 +1028,11 @@ func guardRun(args []string, stdin io.Reader, stdout, stderr io.Writer, analyzeF
 		return 0
 	}
 	var payload struct {
-		ToolName  string `json:"tool_name"`
-		ToolInput struct {
-			Command string `json:"command"`
-			// 路径字段变体：file_path 是规范名，候选序与 app.asar 的
-			// 客户端候选表一致（查证结论 2）。
-			FilePath   string `json:"file_path"`
-			FilePathCC string `json:"filePath"`
-			Path       string `json:"path"`
-			TargetPath string `json:"target_path"`
-			TargetCC   string `json:"targetPath"`
-			// Content Write/Edit 的写入内容（R-secret 密钥内容防护匹配面；
-			// Bash 面 command 有值 content 空，天然不参与）。
-			Content string `json:"content"`
-			// NewString Edit 的新内容：同样落盘，并入 R-secret 匹配面
-			// （2026-12-17 tester 第九轮找到的既有缺口）。
-			NewString string `json:"new_string"`
-			// NewStringCC / NewStringPC / NewTextCC / NewTextPC 候选表里的
-			// camel 与 Pascal 变体，同样并入——内容字段 snake/camel/Pascal
-			// 全档口径（2026-12-17 评审缺陷 1：漏 newText/NewText 时换字段名
-			// 的 Edit 密钥内容绕过 R-secret）。
-			NewStringCC string `json:"newString"`
-			NewStringPC string `json:"NewString"`
-			NewText     string `json:"new_text"`
-			NewTextCC   string `json:"newText"`
-			NewTextPC   string `json:"NewText"`
-			// Prompt/SubagentType Agent 派发的任务书与子代理类型（R-dispatch
-			// 锚点合规判定面，2026-11-03）；subagent_type 为规范 snake_case
-			// 名，camel 变体防御同 file_path 先例。其余工具无此字段恒空串。
-			Prompt       string `json:"prompt"`
-			SubagentType string `json:"subagent_type"`
-			SubagentCC   string `json:"subagentType"`
-		} `json:"tool_input"`
-		Cwd         string `json:"cwd"`
-		SessionID   string `json:"session_id"`
-		SessionIDCC string `json:"sessionId"`
+		ToolName    string         `json:"tool_name"`
+		ToolInput   guardToolInput `json:"tool_input"`
+		Cwd         string         `json:"cwd"`
+		SessionID   string         `json:"session_id"`
+		SessionIDCC string         `json:"sessionId"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return 0
@@ -948,7 +1074,8 @@ func guardRun(args []string, stdin io.Reader, stdout, stderr io.Writer, analyzeF
 		return 0
 	}
 	filePath := firstNonEmpty(payload.ToolInput.FilePath, payload.ToolInput.FilePathCC,
-		payload.ToolInput.Path, payload.ToolInput.TargetPath, payload.ToolInput.TargetCC)
+		payload.ToolInput.Path, payload.ToolInput.TargetPath, payload.ToolInput.TargetCC,
+		payload.ToolInput.NotebookPath, payload.ToolInput.Filename) // M1 ⑤+修 7：第三方 MCP filename 写通道键与 NotebookEdit notebook_path
 	// MCP 工具通道（2026-11-23）：tool_input 结构随服务而异，额外按
 	// map[string]any 解析一份供 guard.AnalyzeMCP（run_exec argv/run_script
 	// 载荷/net_fetch save_to/通用 output 类键）。
@@ -1011,7 +1138,7 @@ func guardRun(args []string, stdin io.Reader, stdout, stderr io.Writer, analyzeF
 	// 与其余免判定工具同走 default→allowOut。MCP 工具不再 default 放行：
 	// 执行面（run_exec/run_script/net_fetch）与写型键扫描进 AnalyzeMCP。
 	switch payload.ToolName {
-	case "Bash", "Write", "Edit", "ApplyPatch", "Agent":
+	case "Bash", "Write", "Edit", "ApplyPatch", "MultiEdit", "NotebookEdit", "Agent": // 修 7 B3：MultiEdit/NotebookEdit 补分流（default 放行曾双绕）
 	default:
 		if !isMCP {
 			return allowOut()
@@ -1173,7 +1300,7 @@ func guardRun(args []string, stdin io.Reader, stdout, stderr io.Writer, analyzeF
 	secretText := payload.ToolInput.Content
 	for _, extra := range []string{payload.ToolInput.NewString, payload.ToolInput.NewStringCC,
 		payload.ToolInput.NewStringPC, payload.ToolInput.NewText, payload.ToolInput.NewTextCC,
-		payload.ToolInput.NewTextPC} {
+		payload.ToolInput.NewTextPC, payload.ToolInput.Edits, payload.ToolInput.NewSource} {
 		if extra != "" {
 			secretText += "\n" + extra
 		}
@@ -2000,6 +2127,10 @@ func hintRun(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 		// 匹配（fail-safe 静默，禁造错误注入）。
 		ToolInput json.RawMessage `json:"tool_input"`
 		Cwd       string          `json:"cwd"`
+		// 会话标识（M3 hint 去重键）：snake/camel 双形态取数同 hookstop
+		// stopEvent 口径；缺省（直跑/部分 harness 形态）不去重，宁多勿漏。
+		SessionID      string `json:"session_id"`
+		SessionIDCamel string `json:"sessionId"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return 0
@@ -2051,6 +2182,15 @@ func hintRun(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	h, ok := guard.MatchHintOn(matchRF, text, toolCmd.Command)
 	if !ok {
 		return 0
+	}
+	// 按会话去重（M3）：每会话每条 hint 最多发射 2 次，之后静默——实测
+	// 周重复注入 ~1400 次（如 H-006）是会话级噪声。状态读写全 fail-open
+	//（hintdedup.go）：任何打开/解析/写错误按「未去重」照常发射，绝不
+	// 阻塞 hint 或 hook 主流程；抑制=不注入不留痕（静默语义）。
+	if sid := firstNonEmpty(payload.SessionID, payload.SessionIDCamel); sid != "" {
+		if !hintAllowEmit(hintSeenPath(dataRoot), sid, h.ID) {
+			return 0
+		}
 	}
 	js, merr := json.Marshal(struct {
 		AdditionalContext string `json:"additionalContext"`

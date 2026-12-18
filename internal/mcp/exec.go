@@ -58,6 +58,19 @@ type runScriptArgs struct {
 	TimeoutMS int      `json:"timeout_ms"`
 }
 
+// defaultScriptLang lang 入参可选化后的缺省语言（python 覆盖最高频用法，
+// schema required 同步只剩 code——M3）。
+const defaultScriptLang = "python"
+
+// normScriptLang 归一脚本语言：缺失/空串缺省 python；非空值原样返回——
+// 未知语言仍由 findInterpreter 拒绝，禁在此吞错。
+func normScriptLang(lang string) string {
+	if lang == "" {
+		return defaultScriptLang
+	}
+	return lang
+}
+
 type runExecArgs struct {
 	Exe       string   `json:"exe"`
 	Args      []string `json:"args"`
@@ -345,6 +358,9 @@ func verLess(a, b string) bool {
 // 归因/落盘 fail-open：纯函数限定 panic 面，recordExec 任何错误只写 stderr，
 // 绝不影响工具返回（领域致命项 3/5）。
 func (s *Server) handleRunScript(a runScriptArgs) execOutcome {
+	// lang 归一在统计/归因之前：classify/hintFor/recordExec 与执行体看到的
+	// 都是生效语言；lang 有值时零变化（M3 不变量）。
+	a.Lang = normScriptLang(a.Lang)
 	start := time.Now()
 	out := s.runScriptInner(a)
 	class := classifyOutcome(a.Lang, out)
@@ -368,7 +384,7 @@ func (s *Server) handleRunScript(a runScriptArgs) execOutcome {
 // 语言的物理地板，同代码复用即零编译）。
 func (s *Server) runScriptInner(a runScriptArgs) execOutcome {
 	if strings.TrimSpace(a.Code) == "" {
-		return execOutcome{ExitCode: -1, SpawnError: "code 必填（源代码 JSON 字符串直传，无需任何转义）"}
+		return execOutcome{ExitCode: -1, SpawnError: "缺少必填字段 code（源代码 JSON 字符串直传，无需任何转义）"}
 	}
 	if len(a.Code) > maxCodeBytes {
 		return execOutcome{ExitCode: -1, SpawnError: fmt.Sprintf("code 超 %d 字节上限", maxCodeBytes)}

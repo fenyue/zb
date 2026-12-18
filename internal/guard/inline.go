@@ -3,6 +3,7 @@ package guard
 import (
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 )
 
@@ -21,8 +22,15 @@ import (
 // POSIX 形态（`/x/...` 单字母盘符挂载与 `/` 开头普通绝对路径，2026-11-26
 // 批次 D 补面）原先不覆盖：与 URL、相对多段路径、日期串的混淆面由
 // absPathsIn 的路径起点边界过滤器兜住（写目标语境一律视为项目外绝对路径，
-// 探针 8 正例 2 反例程序化验证）。
+// 探针 8 正例 2 反例程序化验证）。M1 ⑨收紧在 absPathsIn 逐匹配后过滤：
+// 提取前剥 URL 字面量、Windows 下 POSIX 支只认 MSYS 盘符挂载形态、盘符/
+// MSYS 匹配的空格截断片段剔除。
 var absPathRe = regexp.MustCompile(`(?i)(?:[a-z]:[\\/][^\s'"` + "`" + `;|&<>(){}\[\]]*|\\\\[a-z0-9._$-]+\\[^\s'"` + "`" + `;|&<>(){}\[\]]*|/[^\s'"` + "`" + `;|&<>(){}\[\]]*)`)
+
+// reURLLiteral URL 字面量（scheme:// 起，M1 ⑨）：提取前整体剥除（空格占位
+// ，提取串偏移不外用），杜绝 URL 尾被 POSIX 支当裸词路径、被盘符支当盘符
+// 路径——12-06 两机审计 R-inline-write 误报源（裸词 33/URL 12/盘符 18）。
+var reURLLiteral = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s'"` + "`" + `]*`)
 
 // inlineWriteMarkers 写/删/执行标记（小写子串）。命中任一才认为载荷有
 // 落盘/删除/执行面——纯读脚本（print(open(…).read())）不触发 ask。
@@ -109,7 +117,26 @@ func inlineRiskTargets(lang, code string) []string {
 // ._-~: 时不是路径起点——相对多段路径（sub/dir/x）、URL scheme（http://）、
 // 日期串（2026/11/26）一律剔除；盘符与反斜杠 UNC 两类老形态不经过滤器，
 // 提取行为与补面前逐字节一致。
+// M1 ⑨收紧（12-06 审计建议）：
+//   - 提取前整体剥除 URL 字面量（scheme:// 起）；
+//   - Windows 下 POSIX 支只认 MSYS 盘符挂载形态（/c/…、/f/…），其余斜杠
+//     片段（/api/users、/home/x）不是本机绝对路径；darwin 维持原逻辑；
+//   - Windows 下空格截断剔除只对「非引号包裹」的裸词形态生效（评审
+//     2026-12-18 warning 收窄）：引号内带空格路径（open('C:\Program
+//     Files\x')）是明确路径字面量=真实写目标，照常命中按既有规则判；
+//     裸词截断（审计 65% 误报主体）继续剔除。判定归属不受截断影响，
+//     Verdict.Paths 展示引号形态的截断首段。
 func absPathsIn(code string) []string {
+	code = reURLLiteral.ReplaceAllStringFunc(code, func(u string) string {
+		// 修 6 B2：file:// 是本机拷贝原语（curl -T x file:///F:/out 真实
+		// 落盘），不剥除——其路径部分经 UNC/MSYS/盘根判定照常命中；其余
+		// scheme 剥除（防注释/文档 URL 误伤，tester 实证原剥法连带丢写原语）。
+		if strings.HasPrefix(strings.ToLower(u), "file://") {
+			return u
+		}
+		return " "
+	})
+	win := runtime.GOOS == "windows"
 	locs := absPathRe.FindAllStringIndex(code, -1)
 	out := make([]string, 0, len(locs))
 	for _, loc := range locs {
@@ -117,6 +144,24 @@ func absPathsIn(code string) []string {
 		legacy := absLitLegacyForm(raw)
 		if loc[0] > 0 && !legacy && isPathStartAdj(code[loc[0]-1]) {
 			continue
+		}
+		// M1 ⑨+修 5 B1：Windows 下非 MSYS 盘符形态的单斜杠 POSIX 片段不作
+		// 为风险目标（tester 本机落盘实证）；正斜杠 `//` 前缀（UNC
+		// //host/share、命名空间 //./ 与 //?/）视同绝对路径照常命中。
+		if win && !legacy && strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//") && msysDriveRoot(raw) == raw {
+			continue
+		}
+		// M1 ⑨：空格截断防误报（仅 windows；darwin 维持原提取行为）。
+		// 评审收窄：引号包裹的匹配（向前同行数引号奇数=引号内）不剔除——
+		// 引号内带空格是完整路径字面量，非截断噪声。
+		if win && loc[1] < len(code) && code[loc[1]] == ' ' {
+			k := loc[1]
+			for k < len(code) && code[k] == ' ' {
+				k++
+			}
+			if k < len(code) && isPathStartAdj(code[k]) && !inQuotedSpan(code, loc[0]) {
+				continue
+			}
 		}
 		// POSIX 新形态尾斜杠跳过（2026-11-26 追加微修，deny 通道假阳性收
 		// 窄，方向与「没写明白的全拒」拍板一致）：尾斜杠=URL 路径/正则模式/
@@ -136,6 +181,20 @@ func absPathsIn(code string) []string {
 		}
 	}
 	return dedupStrings(out)
+}
+
+// inQuotedSpan 报告 code[start] 是否处于引号跨度内（同行向前扫到行首/
+// 串首，统计单双引号出现次数，奇数=引号内）。启发式：不处理转义引号
+// （\'/\"）与跨行引号；混用引号种类按总数奇偶近似。误判方向为多命中
+// （保守），不放宽拦截面。
+func inQuotedSpan(code string, start int) bool {
+	count := 0
+	for i := start - 1; i >= 0 && code[i] != '\n'; i-- {
+		if code[i] == '\'' || code[i] == '"' {
+			count++
+		}
+	}
+	return count%2 == 1
 }
 
 // absLitLegacyForm 报告匹配串首是否补面前已有的老形态（盘符/反斜杠 UNC）。
@@ -206,6 +265,11 @@ func AnalyzeOpaqueScript(lang, code, cwd, projectRoot, session string, tempDirs,
 }
 
 // mcpWriteKeys 写型键名集合（normalize 后：小写去下划线/连字符）。
+// M1 ⑤补 filename/filepath：第三方 MCP 通道仅给这两键时写目标此前全漏
+// （对照 savepath=ask）。裸 file 键不收（评审 2026-12-18 warning）：裸
+// file 键多为读取语义——zb 自有 mcp__zb__log 即用 file 传项目外日志路径
+// （只读），收进来会对跨项目/数据根读日志弹 ask 误报；写面由
+// filename/filepath 承担。
 var mcpWriteKeys = map[string]bool{
 	"outputpath": true, "outputfile": true, "outputdir": true, "outputdirectory": true,
 	"outpath": true, "outfile": true, "outdir": true, "out": true, "output": true,
@@ -213,6 +277,7 @@ var mcpWriteKeys = map[string]bool{
 	"destpath": true, "destfile": true, "destdir": true, "destinationpath": true,
 	"destinationfile": true, "destination": true, "dest": true, "targetpath": true,
 	"targetfile": true, "target": true, "writepath": true, "writefile": true,
+	"filename": true, "filepath": true,
 }
 
 // mcpWritePaths 递归扫描 MCP tool_input，收集写型键名的字符串值。

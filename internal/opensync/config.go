@@ -64,6 +64,13 @@ type Credentials struct {
 	SSHProgram string `json:"ssh_program"`
 }
 
+// SyncConfig 等价同步（zb opensync sync）配置。Exclude 为生效的导出边界
+// 排除表：条目以 / 结尾=目录前缀（匹配该目录自身与其中文件），否则=整路径
+// 精确匹配；配置里给定 sync.exclude 时整体替换内置默认表（空数组=不排除）。
+type SyncConfig struct {
+	Exclude []string `json:"exclude,omitempty"`
+}
+
 // Config 是 opensync 的最终有效配置（底配置 ← opensync.local.json ← 环境
 // 变量覆盖后，按字段合并并完成路径解析与校验）。路径字段已解析为可用的
 // 绝对路径；skip_paths 归一化为仓库内斜杠相对路径。
@@ -82,6 +89,9 @@ type Config struct {
 	TestTimeoutSec int            `json:"test_timeout_sec"`
 	Proxy          string         `json:"proxy"`
 	Credentials    Credentials    `json:"credentials"`
+	PushNoVerify   bool           `json:"push_no_verify"`
+	Gofmt          bool           `json:"gofmt"`
+	Sync           SyncConfig     `json:"sync"`
 
 	// ConfigPath / ConfigDir 是实际生效的底配置文件路径与其所在目录
 	// （相对路径字段的解析基准），不参与 JSON 往返。
@@ -128,6 +138,14 @@ type configLayer struct {
 	TestTimeoutSec *int              `json:"test_timeout_sec"`
 	Proxy          *string           `json:"proxy"`
 	Credentials    *credentialsLayer `json:"credentials"`
+	PushNoVerify   *bool             `json:"push_no_verify"`
+	Gofmt          *bool             `json:"gofmt"`
+	Sync           *syncLayer        `json:"sync"`
+}
+
+// syncLayer 单层配置里的 sync 对象（Exclude 指针区分「未出现」与空数组）。
+type syncLayer struct {
+	Exclude *[]string `json:"exclude"`
 }
 
 // DiscoverConfigPath 按契约顺序确定底配置文件路径：explicit（--config）→
@@ -263,6 +281,23 @@ func (dst *configLayer) merge(src configLayer) {
 		if src.Credentials.SSHProgram != nil {
 			v := *src.Credentials.SSHProgram
 			dst.Credentials.SSHProgram = &v
+		}
+	}
+	if src.PushNoVerify != nil {
+		v := *src.PushNoVerify
+		dst.PushNoVerify = &v
+	}
+	if src.Gofmt != nil {
+		v := *src.Gofmt
+		dst.Gofmt = &v
+	}
+	if src.Sync != nil {
+		if dst.Sync == nil {
+			dst.Sync = &syncLayer{}
+		}
+		if src.Sync.Exclude != nil {
+			v := append([]string(nil), (*src.Sync.Exclude)...)
+			dst.Sync.Exclude = &v
 		}
 	}
 }
@@ -469,6 +504,28 @@ func buildConfig(merged configLayer, cfgPath, cfgDir string) (*Config, error) {
 		}
 	}
 
+	cfg.PushNoVerify = merged.PushNoVerify != nil && *merged.PushNoVerify
+	cfg.Gofmt = merged.Gofmt != nil && *merged.Gofmt
+	// 跳过钩子后本地至少要有测试关卡：未配置 test_cmd 又未开启 gofmt 时拒绝，
+	// 避免 push_no_verify 配合 --skip-tests 让一次推送不经任何本地检查。
+	if cfg.PushNoVerify && strings.TrimSpace(cfg.TestCmd) == "" && !cfg.Gofmt {
+		return nil, errors.New("配置 push_no_verify 为 true 但 test_cmd 为空且 gofmt 未开启：跳过钩子后本地没有任何测试关卡")
+	}
+
+	if merged.Sync != nil && merged.Sync.Exclude != nil {
+		rawExclude := *merged.Sync.Exclude
+		cfg.Sync.Exclude = make([]string, 0, len(rawExclude))
+		for i, raw := range rawExclude {
+			norm, err := normalizeSyncExclude(raw)
+			if err != nil {
+				return nil, fmt.Errorf("sync.exclude[%d]: %w", i, err)
+			}
+			cfg.Sync.Exclude = append(cfg.Sync.Exclude, norm)
+		}
+	} else {
+		cfg.Sync.Exclude = defaultSyncExclude()
+	}
+
 	if merged.Credentials != nil && merged.Credentials.SSHKey != nil && strings.TrimSpace(*merged.Credentials.SSHKey) != "" {
 		key, err := resolveConfigPath(cfgDir, *merged.Credentials.SSHKey, "credentials.ssh_key")
 		if err != nil {
@@ -607,6 +664,84 @@ func skippedByPath(rel string, skipPaths []string) bool {
 			continue
 		}
 		if rel == s || strings.HasPrefix(rel, s+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// defaultSyncExclude 内置导出边界排除表（docs/OPENSOURCE-SYNC.md 第一节的
+// 全部条目：个人配置/文档/脚本/工具/任务/数据/密钥/临时目录与仓库自身元数据）。
+// 条目以 / 结尾表示目录前缀，其余为整路径精确匹配；配置 sync.exclude 给定时
+// 整体替换本表。
+func defaultSyncExclude() []string {
+	return []string{
+		"task/",
+		"docs/",
+		"AGENTS.md",
+		"README.md",
+		"LEDGER.md",
+		"MEMORY.md",
+		"ops/",
+		"data/",
+		"secret/",
+		"tmp/",
+		".zcode/",
+		".agents/",
+		".github/",
+		".gitignore",
+		"scripts/portable_pack.py",
+		"scripts/portable-template/",
+		"tools/vmagent/",
+	}
+}
+
+// normalizeSyncExclude 校验并归一化 sync.exclude 条目：必须是仓库内相对路径，
+// 不得为绝对路径、盘符或含 ..；统一斜杠并保留条目末尾的 /（目录前缀语义）。
+func normalizeSyncExclude(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", errors.New("条目不能为空")
+	}
+	if isAbsOrDrivePath(s) {
+		return "", fmt.Errorf("必须是仓库内相对路径（不能绝对路径或盘符）: %s", raw)
+	}
+	slashed := strings.ReplaceAll(s, `\`, "/")
+	for _, seg := range strings.Split(slashed, "/") {
+		if seg == ".." {
+			return "", fmt.Errorf("不能包含 ..: %s", raw)
+		}
+	}
+	isDir := strings.HasSuffix(slashed, "/")
+	cleaned := path.Clean(slashed)
+	if cleaned == "." {
+		return "", fmt.Errorf("不能指向仓库根本身: %s", raw)
+	}
+	if cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		return "", fmt.Errorf("不能包含 ..: %s", raw)
+	}
+	if isDir {
+		cleaned += "/"
+	}
+	return cleaned, nil
+}
+
+// syncExcluded 报告仓库相对路径 rel 是否命中导出边界排除表：末尾带 / 的条目
+// 按目录前缀匹配（含目录自身，边界精确不误伤同前缀目录），其余条目整路径匹配。
+func syncExcluded(rel string, excludes []string) bool {
+	rel = strings.TrimPrefix(strings.ReplaceAll(rel, `\`, "/"), "./")
+	for _, e := range excludes {
+		if e == "" {
+			continue
+		}
+		if strings.HasSuffix(e, "/") {
+			dir := strings.TrimSuffix(e, "/")
+			if rel == dir || strings.HasPrefix(rel, dir+"/") {
+				return true
+			}
+			continue
+		}
+		if rel == e {
 			return true
 		}
 	}

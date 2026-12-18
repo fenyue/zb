@@ -14,6 +14,7 @@ func TestSecretContent(t *testing.T) {
 	placeholder := `api_key = "sk-EXAMPLE-your-key-here"`                // 纯字母+连字符：无数字 → 豁免
 	realGHPat := "git" + "hub_pat_" + "Ab12cd34Ef56Gh78Ij90Kl12Mn34Op56" // 形态逼真假值（拼接：避开 secret-scanning）
 	realGHP := `token: "ghp_ab12cd34ef56gh78ij90klmnopqr12"`             // ghp_ 30 位随机形态
+	realGHO := "gh" + "o_" + "ab12cd34ef56gh78ij90klmnopqr12"            // gho_ 30 位随机形态（拼接避开 secret-scanning）
 	realXox := "xox" + "b-1234567890-abcdefghijklmnop"                   // Slack 真形态（拼接：避免 GitHub secret-scanning 把测试假值当真实泄漏）
 	pemHead := "-----BEGIN RSA PRIVATE KEY-----"                         // 私钥块：头即高置信
 	cases := []struct {
@@ -45,6 +46,10 @@ func TestSecretContent(t *testing.T) {
 		{"github_pat_ 真形态命中", realGHPat, "F:/proj/src/e.go", true},
 		{"github_pat_ 紧贴字母放行", "见 my" + realGHPat, "F:/proj/docs/b.md", false},
 		{"github_pat_ 紧贴数字放行", "x1" + realGHPat, "F:/proj/docs/b.md", false},
+		// M1 ⑧：gho_ 左边界负例补档（紧贴字母/数字不命中，真形态仍命中）。
+		{"gho_ 真形态命中", realGHO, "F:/proj/src/f.go", true},
+		{"gho_ 紧贴字母放行", "见 my" + realGHO, "F:/proj/docs/c.md", false},
+		{"gho_ 紧贴数字放行", "x9" + realGHO, "F:/proj/docs/c.md", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

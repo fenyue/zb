@@ -270,7 +270,27 @@ func psTargets(code string, outerPiped bool, vars map[string]string, upstream fu
 		writes = append(writes, w...)
 		deletes = append(deletes, d...)
 	}
-	return dedupStrings(writes), dedupStrings(deletes)
+	return fencePSPaths(dedupStrings(writes)), fencePSPaths(dedupStrings(deletes))
+}
+
+// fencePSPaths PS 内层路径的 \$ 归一（修 4 RB2）：PS 语境里 `\` 是路径分隔
+// 符、`$` 是展开位（cmd 不展开变量，字面 `$x` 亦非转义），bash 的转义字面
+// 标记 `\$` 在这两面不成立——powershell -Command "...\$p/x"（bash 双引号已
+// 剥反斜杠，PS 实收裸 $p）与 'rm \$p/x'（PS 见分隔符+变量）字面化会把展开
+// 位当字面目录放行。串首 `\$` 剥反斜杠保留变量头（varhead 语义，与基线
+// deny 档位一致）；中途 `\$` 归一 `/$`（分隔符+展开位）。bash 裸词/单引号
+// 形态不经此函数，字面化语义零影响。
+func fencePSPaths(paths []string) []string {
+	for i, p := range paths {
+		if !strings.Contains(p, `\$`) {
+			continue
+		}
+		if strings.HasPrefix(p, `\$`) {
+			p = p[1:] // 串首：PS 根相对展开位，剥反斜杠保留变量头
+		}
+		paths[i] = strings.ReplaceAll(p, `\$`, `/$`)
+	}
+	return paths
 }
 
 // psVarsFrom 收集段列表 [:upto] 内的 PS 变量字面量赋值（顺序生效，后者覆盖）。

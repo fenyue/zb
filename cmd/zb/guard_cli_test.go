@@ -5,11 +5,15 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	_ "modernc.org/sqlite"
 
 	"zb/internal/guard"
 	"zb/internal/ops"
@@ -706,5 +710,202 @@ func TestGuardSessionRootAnchoring(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(data5), "guard-roots.jsonl")); !os.IsNotExist(err) {
 		t.Fatal("空 --dir 禁记锚")
+	}
+}
+
+// TestGuardCLINonStringFileNameKey M1 ①⑤：tool_input 单键类型违例不再整包
+// 静默放行，且 filename/file 键进入 filePath 候选。改前任一字段
+// number/bool/array/object → 整包 Unmarshal 失败 → return 0（new_string 真
+// 密钥+content:123 同包跳过 R-secret；项目外 file_path 连 R-write ask 都不
+// 发）。容错解码后：字符串键照常提取、非字符串键按缺失；tool_input 级非对
+// 象保持 return 0 fail-open（改前同语义）。命名对齐计划验收契约
+// （-run 'NonString' / 'FileNameKey' 须真实匹配到本测试）。
+func TestGuardCLINonStringFileNameKey(t *testing.T) {
+	proj, data := guardTestEnv(t)
+	fake := "sk-" + "ab12cd34ef56gh78ij90kl12"
+
+	// 断言 1：new_string 真密钥形态 + content:123 同包 → R-secret deny。
+	var out, errBuf bytes.Buffer
+	code := guardRun(
+		[]string{"--data", data, "--dir", proj},
+		strings.NewReader(`{"tool_name":"Edit","tool_input":{"file_path":"`+proj+`/a.go","new_string":"key=`+fake+`","content":123},"cwd":"`+proj+`"}`),
+		&out, &errBuf, guard.AnalyzeSession,
+	)
+	if code != 2 || !strings.Contains(errBuf.String()+out.String(), "secret/") {
+		t.Fatalf("content:123 不应整包放行（R-secret 应命中）：code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// 断言 2：项目外 file_path + content:123 → R-write ask（改前连 ask 都不发）。
+	out.Reset()
+	errBuf.Reset()
+	code = guardRun(
+		[]string{"--data", data, "--dir", proj},
+		strings.NewReader(`{"tool_name":"Write","tool_input":{"file_path":"/e/out/x.txt","content":123},"cwd":"`+proj+`"}`),
+		&out, &errBuf, guard.AnalyzeSession,
+	)
+	if code != 0 || !strings.Contains(out.String(), `"permissionDecision":"ask"`) {
+		t.Fatalf("content:123 项目外写应 R-write ask：code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// 断言 3：file_path:123 + content 正常 → 路径按缺失走现行语义（无判定面
+	// → allow JSON 放行）。
+	out.Reset()
+	errBuf.Reset()
+	code = guardRun(
+		[]string{"--data", data, "--dir", proj},
+		strings.NewReader(`{"tool_name":"Write","tool_input":{"file_path":123,"content":"hi"},"cwd":"`+proj+`"}`),
+		&out, &errBuf, guard.AnalyzeSession,
+	)
+	if code != 0 || !strings.Contains(out.String(), `"permissionDecision":"allow"`) {
+		t.Fatalf("file_path:123 应按缺失路径走 allowOut：code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// 断言 4：tool_input 级非对象（number）→ 保持 return 0 静默 fail-open。
+	out.Reset()
+	errBuf.Reset()
+	code = guardRun(
+		[]string{"--data", data, "--dir", proj},
+		strings.NewReader(`{"tool_name":"Write","tool_input":123,"cwd":"`+proj+`"}`),
+		&out, &errBuf, guard.AnalyzeSession,
+	)
+	if code != 0 || out.String() != "" {
+		t.Fatalf("tool_input 非对象应静默 fail-open：code=%d out=%q", code, out.String())
+	}
+
+	// 断言 5：filename 第三方 MCP 写通道键（M1 ⑤）经 mcp__ 工具面判外。
+	out.Reset()
+	errBuf.Reset()
+	code = guardRun(
+		[]string{"--data", data, "--dir", proj},
+		strings.NewReader(`{"tool_name":"mcp__third__save","tool_input":{"filename":"E:\\outside\\x.bin"},"cwd":"`+proj+`"}`),
+		&out, &errBuf, guard.AnalyzeSession,
+	)
+	if code != 0 || !strings.Contains(out.String(), `"permissionDecision":"ask"`) {
+		t.Fatalf("mcp filename 写通道键应判外 ask：code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// 断言 6（评审 2026-12-18 warning 回归锁）：裸 file 键不收——zb 自有
+	// mcp__zb__log 用 file 传项目外日志路径（只读），跨项目读日志不弹 ask。
+	out.Reset()
+	errBuf.Reset()
+	code = guardRun(
+		[]string{"--data", data, "--dir", proj},
+		strings.NewReader(`{"tool_name":"mcp__zb__log","tool_input":{"file":"E:\\outside\\app.log","tail":50},"cwd":"`+proj+`"}`),
+		&out, &errBuf, guard.AnalyzeSession,
+	)
+	if code != 0 || !strings.Contains(out.String(), `"permissionDecision":"allow"`) {
+		t.Fatalf("zb log 只读 file 键应放行（裸 file 键已摘除）：code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// 断言 7（修 8）：非规范大小写键恢复改前语义——encoding/json 结构体解码
+	// 对键大小写不敏感，FILE_PATH/CONTENT 此前会被分析；自定义 map 解码后
+	// 丢失该语义（deny→allow 方向收窄），toolStr 大小写回退补回。
+	out.Reset()
+	errBuf.Reset()
+	code = guardRun(
+		[]string{"--data", data, "--dir", proj},
+		strings.NewReader(`{"tool_name":"Write","tool_input":{"FILE_PATH":"E:/outside/x.txt","CONTENT":"x"},"cwd":"`+proj+`"}`),
+		&out, &errBuf, guard.AnalyzeSession,
+	)
+	if code != 0 || !strings.Contains(out.String(), `"permissionDecision":"ask"`) {
+		t.Fatalf("大写键 FILE_PATH 应恢复改前分析语义（项目外 ask）：code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+}
+
+// TestGuardRunOffPeakTicketWriteDeny M1 ⑧：offPeak 票注入+分流。tasks-index
+// running 票命中 → 「项目外∧白名单外写」ask 折 deny+闲时文案（exit 2）；
+// 无票会话同输入走正常 ask（exit 0+ask JSON）。查询失败 fail-open 与既有
+// TestGuardRunWriteEdit 常规态互为对照。
+func TestGuardRunOffPeakTicketWriteDeny(t *testing.T) {
+	proj, data := guardTestEnv(t)
+	// 假根票库：guardTestEnv 已把 USERPROFILE 指向临时目录，重建
+	// <home>/.zcode/v2/tasks-index.sqlite（off_peak_tasks 最小 DDL，列名与
+	// internal/stale/offpeak_test.go 同源：2026-10-17 真库 PRAGMA 核验）。
+	home := os.Getenv("USERPROFILE")
+	dbDir := filepath.Join(home, ".zcode", "v2")
+	if err := os.MkdirAll(dbDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dbDir, "tasks-index.sqlite")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE off_peak_tasks(
+		off_peak_task_id TEXT PRIMARY KEY, session_id TEXT, status TEXT,
+		started_at INTEGER, updated_at INTEGER, prompt TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO off_peak_tasks(off_peak_task_id, session_id, status, started_at, updated_at)
+		 VALUES('opt_ticket_1', 's-offpeak-m1', 'running', ?, ?)`,
+		time.Now().UnixMilli(), time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	payload := func(sid string) string {
+		return `{"tool_name":"Write","tool_input":{"file_path":"/e/out/x.txt","content":"hi"},"session_id":"` + sid + `","cwd":"` + proj + `"}`
+	}
+	// 票命中：ask 折 deny（exit 2 + 闲时文案）。
+	var out, errBuf bytes.Buffer
+	code := guardRun(
+		[]string{"--data", data, "--dir", proj},
+		strings.NewReader(payload("s-offpeak-m1")),
+		&out, &errBuf, guard.AnalyzeSession,
+	)
+	if code != 2 || !strings.Contains(errBuf.String(), "闲时任务禁止写入") {
+		t.Fatalf("offPeak 票命中应折 deny+闲时文案：code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	// 分流：无票会话同输入走正常 ask（exit 0+ask JSON）。
+	out.Reset()
+	errBuf.Reset()
+	code = guardRun(
+		[]string{"--data", data, "--dir", proj},
+		strings.NewReader(payload("s-normal-m1")),
+		&out, &errBuf, guard.AnalyzeSession,
+	)
+	if code != 0 || !strings.Contains(out.String(), `"permissionDecision":"ask"`) {
+		t.Fatalf("无票会话同输入应正常 ask：code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+}
+
+// TestGuardRunMultiEditNotebookEdit 修 7 B3：guardRun 工具名分流此前缺
+// MultiEdit/NotebookEdit（ZCode 真实工具），default→allowOut 双绕——项目外
+// 写与密钥内容全漏。补 MultiEdit（file_path+edits[]）与 NotebookEdit
+// （notebook_path+new_source）后：项目外 → ask（主会话三策）；真形态密钥
+// （项目内）→ R-secret deny（tester B3 实证面）。
+func TestGuardRunMultiEditNotebookEdit(t *testing.T) {
+	proj, data := guardTestEnv(t)
+	fake := "sk-" + "ab12cd34ef56gh78ij90kl12"
+
+	cases := []struct {
+		name  string
+		stdin string
+		want  int
+		dec   string
+	}{
+		{"MultiEdit 项目外 → ask", `{"tool_name":"MultiEdit","tool_input":{"file_path":"E:/outside/x.txt","edits":[{"old_string":"a","new_string":"b"}]},"cwd":"` + proj + `"}`, 0, "ask"},
+		{"MultiEdit edits 密钥项目内 → deny", `{"tool_name":"MultiEdit","tool_input":{"file_path":"` + proj + `/a.go","edits":[{"old_string":"a","new_string":"key=` + fake + `"}]},"cwd":"` + proj + `"}`, 2, ""},
+		{"NotebookEdit 项目外 → ask", `{"tool_name":"NotebookEdit","tool_input":{"notebook_path":"E:/outside/n.ipynb","new_source":"x"},"cwd":"` + proj + `"}`, 0, "ask"},
+		{"NotebookEdit new_source 密钥项目内 → deny", `{"tool_name":"NotebookEdit","tool_input":{"notebook_path":"` + proj + `/n.ipynb","new_source":"key=` + fake + `"},"cwd":"` + proj + `"}`, 2, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errBuf bytes.Buffer
+			code := guardRun([]string{"--data", data, "--dir", proj}, strings.NewReader(tc.stdin),
+				&out, &errBuf, guard.AnalyzeSession)
+			if code != tc.want {
+				t.Fatalf("exit=%d want=%d（out=%q err=%q）", code, tc.want, out.String(), errBuf.String())
+			}
+			if tc.dec != "" && !strings.Contains(out.String(), `"permissionDecision":"`+tc.dec+`"`) {
+				t.Fatalf("应 %s JSON：%q err=%q", tc.dec, out.String(), errBuf.String())
+			}
+			if tc.want == 2 && !strings.Contains(errBuf.String()+out.String(), "secret/") {
+				t.Fatalf("密钥面应 R-secret 拒绝：out=%q err=%q", out.String(), errBuf.String())
+			}
+		})
 	}
 }

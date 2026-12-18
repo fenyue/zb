@@ -139,7 +139,7 @@ func matchDel(a *analysis, segs []segment, i int, toks []string, redirLive []boo
 	case "del", "rd", "erase":
 		// Windows 原生命令在 bash 里出现于 cmd //c 内层串（递归路径），
 		// 也容忍直写形态；flag 是 /q /s 单斜杠形态。
-		paths = winPathArgs(stripRedirects(toks[1:]))
+		paths = fencePSPaths(winPathArgs(stripRedirects(toks[1:])))
 	}
 	// bash 其它删除语义（2026-11-23 三版补面）：mv 源端被移走=原位置删除；
 	// rsync --delete 在目的端删文件。
@@ -157,7 +157,7 @@ func matchDel(a *analysis, segs []segment, i int, toks []string, redirLive []boo
 			_, d := psTargets(code, segs[i].piped, vars, func() []string {
 				return upstreamPaths(segs, i)
 			})
-			paths = append(paths, d...)
+			paths = append(paths, d...) // \$ 归一在 psTargets 返回处（fencePSPaths）
 		}
 	}
 	if len(paths) == 0 {
@@ -187,7 +187,7 @@ func matchWrite(a *analysis, segs []segment, i int, toks []string, redirLive []b
 			w, _ := psTargets(code, segs[i].piped, vars, func() []string {
 				return upstreamPaths(segs, i)
 			})
-			paths = append(paths, w...)
+			paths = append(paths, w...) // \$ 归一在 psTargets 返回处（fencePSPaths）
 		}
 	}
 	h := a.pathHit(dedupStrings(paths))
@@ -558,12 +558,14 @@ type secretContentRule struct {
 }
 
 // secretContentRes 高置信密钥形态正则集：只对 Write/Edit 的 content 生效
-// （Bash 命令面不查——grep 密钥正则本身、日志检视等场景误报面大，只拦落盘
-// 动作）。长度档=真 key 的实际形态（sk- 20+、ghp_/gho_ 30+、github_pat_
+// （ApplyPatch 在壳层与 Write/Edit 同分流，content 同进本匹配面；Bash 命令
+// 面不查——grep 密钥正则本身、日志检视等场景误报面大，只拦落盘动作）。
+// 长度档=真 key 的实际形态（sk- 20+、ghp_/gho_ 30+、github_pat_
 // 30+、AKIA 16、xox 10+），私钥块按 PEM 头整段命中。
 // 左边界（2026-12-16）：sk-/ghp_/gho_ 前须是行首或非字母数字——否则文件名
 // 里「…sk-」接长后缀（ta 开头、后面接长文件名和日期的写法）会被当成密钥。
-// 2026-12-17 github_pat_ 同口径补齐（此前是唯一无左边界的密钥正则）。
+// 2026-12-17 github_pat_ 同口径补齐（最后补齐的一条；AKIA/private-key/
+// slack-token 三条同样无左边界——形态前缀全局唯一即边界，无需左界）。
 var secretContentRes = []secretContentRule{
 	{name: "sk-key", prefix: "sk-", re: regexp.MustCompile(`(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}`)},
 	{name: "ghp-token", prefix: "ghp_", re: regexp.MustCompile(`(?:^|[^A-Za-z0-9])ghp_[A-Za-z0-9]{30,}`)},

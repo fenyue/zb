@@ -48,7 +48,7 @@ const (
 
 	descEnv = "检索跨项目环境事实(只读):主机连接方式、编译套路、密钥位置、本地环境。用于回答「那台机器怎么连」「这个项目怎么编译」「密钥在哪」。典型请求:『连那台 Mac 怎么连』『MSVC 怎么编译』。"
 
-	descRunScript = "运行 python/go 脚本,代码经 JSON 直传零 shell 转义。用于多行脚本、含引号/反斜杠/中文的代码、需要 print 返回值的计算。典型请求:『跑一段多行 python 脚本』『用 python 算一下』。执行现成程序或带 /PID 等参数用 run_exec。返回 ok/exit_code/stdout/stderr/timed_out。"
+	descRunScript = "运行 python/go 脚本,lang 缺省 python,代码经 JSON 直传零 shell 转义。用于多行脚本、含引号/反斜杠/中文的代码、需要 print 返回值的计算。典型请求:『跑一段多行 python 脚本』『用 python 算一下』。执行现成程序或带 /PID 等参数用 run_exec。返回 ok/exit_code/stdout/stderr/timed_out。"
 
 	descRunExec = "按 argv 原样执行可执行文件(不经 shell/MSYS 改写)。用于参数含空格/引号/反斜杠、Windows 开关(/PID /T)、需要精确 argv 的场景。典型请求:『执行 C:/Program Files/foo bar/app.exe /PID 1234』。跑脚本用 run_script。返回 ok/exit_code/stdout/stderr/timed_out。"
 
@@ -558,13 +558,13 @@ func allToolDefs() []map[string]any {
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"lang":       map[string]any{"type": "string", "enum": []string{"python", "go"}, "description": "python=通用;go=计算(缓存)"},
+					"lang":       map[string]any{"type": "string", "enum": []string{"python", "go"}, "description": "缺省python;python=通用;go=计算(缓存)"},
 					"code":       map[string]any{"type": "string", "description": "源码(JSON 直传)"},
 					"args":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "argv 原样"},
 					"cwd":        map[string]any{"type": "string", "description": "绝对路径(拒相对)"},
 					"timeout_ms": map[string]any{"type": "integer", "description": "ms,60000/600000"},
 				},
-				"required": []string{"lang", "code"},
+				"required": []string{"code"},
 			},
 		},
 		{

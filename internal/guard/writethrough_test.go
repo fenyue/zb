@@ -68,7 +68,8 @@ func TestBatchDLongPrefixAndUNC(t *testing.T) {
 
 // TestBatchDInlineMSYSPOSIX 内联载荷 MSYS POSIX 路径提取（批次 C 遗留漏放
 // 修复）：`/x/...` 单字母盘符挂载与 `/` 开头 POSIX 绝对路径在写目标语境
-// 一律项目外；项目内 MSYS 形态与相对路径（含相对多段）行为与改动前一致。
+// 项目外（M1 ⑨后 windows 下 POSIX 普通绝对形态只认 MSYS 盘符挂载，darwin
+// 维持原逻辑）；项目内 MSYS 形态与相对路径（含相对多段）行为与改动前一致。
 func TestBatchDInlineMSYSPOSIX(t *testing.T) {
 	cwd, root := `F:\proj`, `F:\proj`
 	cases := []struct {
@@ -85,14 +86,24 @@ func TestBatchDInlineMSYSPOSIX(t *testing.T) {
 		{"日期串不误提", `python -c "d='2026/11/26'; open('a.txt','w').write('x')"`, DecisionAllow, ""},
 		{"正则字面量尾斜杠不误提（此前误 deny，尾斜杠=非文件路径）", `python -c "m=re.sub('/a/b/', '', s); open('x.log','w').write('x')"`, DecisionAllow, ""},
 		{"对照：MSYS 项目外无尾斜杠仍拦（尾斜杠跳过不弱化保护面）", `python -c "open('/e/outside/z.log','w').write('x')"`, DecisionDeny, "R-inline-write"},
-		{"URL+写标记维持既有判定（盘符老形态不受新过滤器影响）", `python -c "fetch('http://h/f'); open('a.txt','w').write('x')"`, DecisionDeny, "R-inline-write"},
+		// M1 ⑨（2026-12-18，12-06 审计误报清零）：URL 字面量提取前剥除——
+		// URL-only 载荷不再凭「盘符支误吃 scheme 尾 p://h/f」判外；URL+真实
+		// 盘符路径仍拦（盘符老形态不受新过滤器影响）。POSIX 普通绝对形态在
+		// windows 改认 MSYS 盘符挂载（裸词/斜杠片段误报类），darwin 维持
+		// 原逻辑 deny，见循环内平台分支。
+		{"URL-only+写标记不判外（⑨ URL 剥除）", `python -c "fetch('http://h/f'); open('a.txt','w').write('x')"`, DecisionAllow, ""},
+		{"URL+真实盘符路径仍拦（盘符老形态不受新过滤器影响）", `python -c "fetch('http://h/f'); open('C:/out/x.txt','w').write('x')"`, DecisionDeny, "R-inline-write"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			want, rule := tc.want, tc.rule
+			if runtime.GOOS == "windows" && strings.HasPrefix(tc.name, "POSIX 普通绝对") {
+				want, rule = DecisionAllow, "" // M1 ⑨：windows POSIX 支只认 MSYS 盘符挂载形态
+			}
 			v := Analyze("Bash", tc.cmd, "", cwd, root, nil, nil, RulesFile{})
-			if v.Decision != tc.want || (tc.rule != "" && v.Rule != tc.rule) {
+			if v.Decision != want || (rule != "" && v.Rule != rule) {
 				t.Fatalf("%q: decision=%v rule=%q want %v/%q（reason=%q）",
-					tc.cmd, v.Decision, v.Rule, tc.want, tc.rule, v.Reason)
+					tc.cmd, v.Decision, v.Rule, want, rule, v.Reason)
 			}
 		})
 	}

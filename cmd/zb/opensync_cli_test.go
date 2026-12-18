@@ -380,8 +380,8 @@ func TestOpensyncUsageRealBinary(t *testing.T) {
 	if code != 2 {
 		t.Fatalf("opensync 无参数应 exit 2，得 %d（stdout=%q stderr=%q）", code, stdout.String(), stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "check") || !strings.Contains(stdout.String(), "push") {
-		t.Fatalf("用法应含 check 与 push：%q", stdout.String())
+	if !strings.Contains(stdout.String(), "check") || !strings.Contains(stdout.String(), "sync") || !strings.Contains(stdout.String(), "push") {
+		t.Fatalf("用法应含 check、sync 与 push：%q", stdout.String())
 	}
 }
 
@@ -689,9 +689,10 @@ type opensyncPushReportJSON struct {
 	LocalHead   string `json:"local_head"`
 	RemoteHead  string `json:"remote_head"`
 	Strategies  []struct {
-		Name   string `json:"name"`
-		Status string `json:"status"`
-		Reason string `json:"reason"`
+		Name     string `json:"name"`
+		Status   string `json:"status"`
+		Reason   string `json:"reason"`
+		NoVerify bool   `json:"no_verify"`
 	} `json:"strategies"`
 	UntrackedFiles []string `json:"untracked_files"`
 	Tests          struct {
@@ -1039,4 +1040,275 @@ func TestOpensyncPushNoSecretInOutput(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("遍历临时根目录失败: %v", err)
 	}
+}
+
+func TestOpensyncPushNoVerifyAddsFlag(t *testing.T) {
+	runPush := func(t *testing.T, noVerify bool) []string {
+		t.Helper()
+		fx := opensyncNewPushFixture(t)
+		extra := map[string]any{"strategies": []string{"direct"}}
+		if noVerify {
+			extra["push_no_verify"] = true
+			// push_no_verify 与跳过测试互斥且配置要求有本地测试关卡，给个无害命令。
+			extra["test_cmd"] = "go version"
+		}
+		fx.writeConfig(t, extra)
+		record := filepath.Join(fx.root, "fake-git-record.json")
+		t.Setenv(fakeGitRecordEnv, record)
+		opensyncTestEnableFakeGit(t, "push-record-fail")
+		code, out, errOut := opensyncTestPush(t, "--config", fx.cfgPath, "--json")
+		if code != 5 {
+			t.Fatalf("模拟推送失败应 exit 5，得 %d（stdout=%q stderr=%q）", code, out, errOut)
+		}
+		rec := opensyncTestReadFakeGitRecord(t, record)
+		return rec.Args
+	}
+	hasFlag := func(args []string, flag string) bool {
+		for _, a := range args {
+			if a == flag {
+				return true
+			}
+		}
+		return false
+	}
+
+	t.Run("开启时带 flag", func(t *testing.T) {
+		argsOn := runPush(t, true)
+		if !hasFlag(argsOn, "--no-verify") {
+			t.Fatalf("push_no_verify=true 时 git push 参数应带 --no-verify：%v", argsOn)
+		}
+	})
+	t.Run("默认不带 flag", func(t *testing.T) {
+		argsOff := runPush(t, false)
+		if hasFlag(argsOff, "--no-verify") {
+			t.Fatalf("默认（push_no_verify 未开）git push 参数不应带 --no-verify：%v", argsOff)
+		}
+	})
+}
+
+// TestOpensyncPushRetrySkipsHook 锁定换路重试的钩子策略：钩子只在首条路线跑，
+// 重试路线（索引>0）一律 --no-verify（gofmt/test_cmd 门在循环外已单跑），
+// PushReport 各路线带 no_verify 标记。假 git push-record-fail 模式每次 push
+// 覆盖写记录文件：两条路线都失败（exit 5）后记录里留下的正是最后一次调用，
+// 即重试路线的 push 参数；首条路线带/不带 flag 的 args 断言由单路线用例
+// TestOpensyncPushNoVerifyAddsFlag 覆盖（其 strategies 恰为首条路线），不重复。
+func TestOpensyncPushRetrySkipsHook(t *testing.T) {
+	// runRetryPush 双路线（ssh、direct）推送：sshPushURL 非空时 ssh 可构建
+	// （两条路线都被假 git 拦截失败，exit 5）；传空串时 ssh 缺 ssh_push_url 被
+	// 跳过，只有 direct 实跑（也失败，exit 5）。返回报告与记录文件里的最后
+	// 一次 push 参数：双路线实跑时=重试路线；ssh 被跳过时=首条实跑路线。
+	runRetryPush := func(t *testing.T, noVerify bool, sshPushURL string) (opensyncPushReportJSON, []string) {
+		t.Helper()
+		fx := opensyncNewPushFixture(t)
+		helper := opensyncTestCopySelf(t, filepath.Join(fx.root, "bin"))
+		keyPath := filepath.Join(fx.root, "id_test_key")
+		if err := os.WriteFile(keyPath, []byte("placeholder key bytes\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		extra := map[string]any{
+			"strategies": []string{"ssh", "direct"},
+			"credentials": map[string]string{
+				"ssh_key":     "id_test_key",
+				"ssh_program": helper,
+			},
+		}
+		if sshPushURL != "" {
+			extra["ssh_push_url"] = sshPushURL
+		}
+		if noVerify {
+			extra["push_no_verify"] = true
+			// push_no_verify 要求本地有测试关卡，给个无害命令。
+			extra["test_cmd"] = "go version"
+		}
+		fx.writeConfig(t, extra)
+		record := filepath.Join(fx.root, "fake-git-record.json")
+		t.Setenv(fakeGitRecordEnv, record)
+		opensyncTestEnableFakeGit(t, "push-record-fail")
+		code, out, errOut := opensyncTestPush(t, "--config", fx.cfgPath, "--json")
+		if code != 5 {
+			t.Fatalf("推送路线均失败应 exit 5，得 %d（stdout=%q stderr=%q）", code, out, errOut)
+		}
+		rec := opensyncTestReadFakeGitRecord(t, record)
+		return opensyncParsePushJSON(t, out), rec.Args
+	}
+	hasFlag := func(args []string, flag string) bool {
+		for _, a := range args {
+			if a == flag {
+				return true
+			}
+		}
+		return false
+	}
+
+	t.Run("默认：重试路线带 flag 且标记 true、首条标记 false", func(t *testing.T) {
+		rep, retryArgs := runRetryPush(t, false, "ssh://git@example.invalid:22/x.git")
+		if !hasFlag(retryArgs, "--no-verify") {
+			t.Fatalf("重试路线 git push 参数应带 --no-verify（钩子只在首条实跑路线跑）：%v", retryArgs)
+		}
+		if len(rep.Strategies) != 2 ||
+			rep.Strategies[0].Name != "ssh" || rep.Strategies[0].Status != "failed" || rep.Strategies[0].NoVerify {
+			t.Fatalf("首条实跑路线（push_no_verify 未开）不应带 no_verify 标记：%+v", rep.Strategies)
+		}
+		if rep.Strategies[1].Name != "direct" || rep.Strategies[1].Status != "failed" || !rep.Strategies[1].NoVerify {
+			t.Fatalf("重试路线报告应带 no_verify=true：%+v", rep.Strategies[1])
+		}
+	})
+	t.Run("开启：全部路线标记 true 且重试路线带 flag", func(t *testing.T) {
+		rep, retryArgs := runRetryPush(t, true, "ssh://git@example.invalid:22/x.git")
+		if !hasFlag(retryArgs, "--no-verify") {
+			t.Fatalf("push_no_verify=true 时重试路线 git push 参数应带 --no-verify：%v", retryArgs)
+		}
+		for i, s := range rep.Strategies {
+			if !s.NoVerify {
+				t.Fatalf("push_no_verify=true 时路线 %d（%s）报告应带 no_verify=true：%+v", i, s.Name, rep.Strategies)
+			}
+		}
+		if len(rep.Strategies) != 2 {
+			t.Fatalf("双路线报告应恰 2 条：%+v", rep.Strategies)
+		}
+		// 首条路线 args 带 flag 由 TestOpensyncPushNoVerifyAddsFlag/开启时带_flag
+		// 覆盖（其 strategies 只有一条即首条路线），此处不重复断言。
+	})
+	t.Run("跳过的前导路线不占首跑名额", func(t *testing.T) {
+		// tester 实锤（W4）：ssh 缺 ssh_push_url 被跳过时，按下标判定会把
+		// 首条实跑的 direct 误当重试加 --no-verify，整场推送钩子零执行。
+		rep, firstRunArgs := runRetryPush(t, false, "")
+		if hasFlag(firstRunArgs, "--no-verify") {
+			t.Fatalf("首条实跑路线（ssh 被跳过、direct 实跑）git push 参数不应带 --no-verify：%v", firstRunArgs)
+		}
+		if len(rep.Strategies) != 2 ||
+			rep.Strategies[0].Name != "ssh" || rep.Strategies[0].Status != "skipped" || rep.Strategies[0].NoVerify {
+			t.Fatalf("被跳过的前导路线不应带 no_verify 标记：%+v", rep.Strategies)
+		}
+		if rep.Strategies[1].Name != "direct" || rep.Strategies[1].Status != "failed" || rep.Strategies[1].NoVerify {
+			t.Fatalf("首条实跑路线（push_no_verify 未开）报告不应带 no_verify=true：%+v", rep.Strategies[1])
+		}
+	})
+}
+
+func TestOpensyncPushNoVerifyRefusesSkipTests(t *testing.T) {
+	fx := opensyncNewPushFixture(t)
+	fx.writeConfig(t, map[string]any{
+		"push_no_verify": true,
+		"test_cmd":       "go version",
+		"strategies":     []string{"direct"},
+	})
+	headBefore := opensyncTestHead(t, fx.repo)
+	refsBefore := opensyncTestBareRef(t, fx.bare, "refs/heads/main")
+
+	code, out, errOut := opensyncTestPush(t, "--config", fx.cfgPath, "--skip-tests", "--json")
+	if code != 2 {
+		t.Fatalf("push_no_verify 与 --skip-tests 同时生效应 exit 2，得 %d（stdout=%q stderr=%q）", code, out, errOut)
+	}
+	if !strings.Contains(out+errOut, "跳过钩子又跳过测试，本地将没有任何测试关卡") {
+		t.Fatalf("拒绝原因应说明本地没有任何测试关卡：stdout=%q stderr=%q", out, errOut)
+	}
+	rep := opensyncParsePushJSON(t, out)
+	if rep.OK || rep.StepStopped != "usage" {
+		t.Fatalf("互斥拒绝报告字段不符：%+v", rep)
+	}
+	if refsAfter := opensyncTestBareRef(t, fx.bare, "refs/heads/main"); refsAfter != refsBefore {
+		t.Fatalf("互斥拒绝时远端不应变化：%q -> %q", refsBefore, refsAfter)
+	}
+	if headAfter := opensyncTestHead(t, fx.repo); headAfter != headBefore {
+		t.Fatalf("互斥拒绝时本地 HEAD 不应变化：%s -> %s", headBefore, headAfter)
+	}
+
+	// 对照：未开 push_no_verify 时 --skip-tests 只是跳过 test_cmd，不算互斥。
+	fx2 := opensyncNewPushFixture(t)
+	fx2.writeConfig(t, map[string]any{"test_cmd": "exit 1", "strategies": []string{"direct"}})
+	code2, out2, errOut2 := opensyncTestPush(t, "--config", fx2.cfgPath, "--skip-tests", "--json")
+	if code2 != 0 {
+		t.Fatalf("未开 push_no_verify 时 --skip-tests 应允许并成功 exit 0，得 %d（stdout=%q stderr=%q）", code2, out2, errOut2)
+	}
+}
+
+func TestOpensyncPushGofmtGate(t *testing.T) {
+	fx := opensyncNewPushFixture(t)
+	fx.writeConfig(t, map[string]any{"gofmt": true})
+	fx.commitFile(t, "bad.go", "package main\nfunc main(){\n}\n", "add unformatted go file")
+	refsBefore := opensyncTestBareRef(t, fx.bare, "refs/heads/main")
+
+	code, out, errOut := opensyncTestPush(t, "--config", fx.cfgPath, "--json")
+	if code != 4 {
+		t.Fatalf("gofmt 开启且有未格式化文件应停在测试步骤 exit 4，得 %d（stdout=%q stderr=%q）", code, out, errOut)
+	}
+	rep := opensyncParsePushJSON(t, out)
+	if rep.OK || rep.StepStopped != "tests" || rep.Tests.Skipped {
+		t.Fatalf("gofmt 失败报告字段不符：%+v", rep)
+	}
+	if !strings.Contains(rep.Error, "bad.go") || !strings.Contains(errOut, "bad.go") {
+		t.Fatalf("gofmt 失败说明应列出未格式化文件 bad.go：error=%q stderr=%q", rep.Error, errOut)
+	}
+	if refsAfter := opensyncTestBareRef(t, fx.bare, "refs/heads/main"); refsAfter != refsBefore {
+		t.Fatalf("gofmt 失败不应推送远端：%q -> %q", refsBefore, refsAfter)
+	}
+
+	// 格式化后再推同一配置应通过。
+	fx.commitFile(t, "bad.go", "package main\n\nfunc main() {\n}\n", "format go file")
+	code2, out2, errOut2 := opensyncTestPush(t, "--config", fx.cfgPath, "--json")
+	if code2 != 0 {
+		t.Fatalf("格式化后 gofmt 门应通过并推送成功 exit 0，得 %d（stdout=%q stderr=%q）", code2, out2, errOut2)
+	}
+}
+
+func TestOpensyncPushTimeoutHintsPrePushHook(t *testing.T) {
+	const hint = "仓库启用了 pre-push 钩子，它会在每次推送时运行；请调大 push_timeout_sec，或设 push_no_verify 为 true"
+	outHook, errHook := runTimeoutPushPair(t, true)
+	if !strings.Contains(outHook+errHook, hint) {
+		t.Fatalf("有 pre-push 钩子时超时失败文本应含提示句：stdout=%q stderr=%q", outHook, errHook)
+	}
+	outNoHook, errNoHook := runTimeoutPushPair(t, false)
+	if strings.Contains(outNoHook+errNoHook, "pre-push 钩子") {
+		t.Fatalf("无 pre-push 钩子时不应出现钩子提示：stdout=%q stderr=%q", outNoHook, errNoHook)
+	}
+}
+
+// runTimeoutPushPair 在独立子测试中跑一次推送超时（假 git 与 PATH 的 t.Setenv
+// 需在子测试结束时还原，避免同一测试里二次启用假 git 时 PATH 残留旧副本）。
+func runTimeoutPushPair(t *testing.T, withHook bool) (stdout, stderr string) {
+	t.Helper()
+	name := "无钩子"
+	if withHook {
+		name = "有钩子"
+	}
+	t.Run(name, func(t *testing.T) {
+		fx := opensyncNewPushFixture(t)
+		if withHook {
+			opensyncTestGit(t, fx.repo, "config", "core.hooksPath", ".githooks")
+			hookPath := filepath.Join(fx.repo, ".githooks", "pre-push")
+			if err := os.MkdirAll(filepath.Dir(hookPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(hookPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if runtime.GOOS != "windows" {
+				if err := os.Chmod(hookPath, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		fx.writeConfig(t, map[string]any{
+			"strategies":       []string{"direct"},
+			"push_timeout_sec": 1,
+		})
+		t.Setenv(fakeGitRecordEnv, "")
+		opensyncTestEnableFakeGit(t, "push-hang")
+		start := time.Now()
+		code, out, errOut := opensyncTestPush(t, "--config", fx.cfgPath, "--json")
+		elapsed := time.Since(start)
+		if code != 5 {
+			t.Fatalf("推送挂住超时应全部路线失败 exit 5，得 %d（stdout=%q stderr=%q）", code, out, errOut)
+		}
+		if elapsed > 20*time.Second {
+			t.Fatalf("推送超时应在合理时间内返回，实际耗时 %v", elapsed)
+		}
+		rep := opensyncParsePushJSON(t, out)
+		if rep.OK || rep.StepStopped != "push" || len(rep.Strategies) != 1 || rep.Strategies[0].Status != "failed" {
+			t.Fatalf("超时报告字段不符：%+v", rep)
+		}
+		stdout, stderr = out, errOut
+	})
+	return stdout, stderr
 }

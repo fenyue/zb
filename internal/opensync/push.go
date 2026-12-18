@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -48,17 +49,23 @@ const (
 	StepVerify   = "verify"
 )
 
-// State 是 opensync.state.json 的内容：上次成功推送所用路线与时间。
+// State 是 opensync.state.json 的内容：上次成功推送所用路线与时间，以及最近
+// 一次成功同步（zb opensync sync）记录的内部仓终点提交。
 type State struct {
 	LastOKStrategy string `json:"last_ok_strategy"`
+	LastSyncFrom   string `json:"last_sync_from,omitempty"`
 	At             string `json:"at"`
 }
 
-// StrategyReport 单条策略的执行/跳过情况（Reason 已脱敏）。
+// StrategyReport 单条策略的执行/跳过情况（Reason 已脱敏）。NoVerify 表示该
+// 路线的 git push 是否带 --no-verify：首条实跑路线按配置 push_no_verify，
+// 后续实跑路线恒为 true（钩子只在首条实跑路线跑；被跳过的前导路线不占
+// 首跑名额）；被跳过的路线从未推送，恒 false。
 type StrategyReport struct {
-	Name   string `json:"name"`
-	Status string `json:"status"`
-	Reason string `json:"reason"`
+	Name     string `json:"name"`
+	Status   string `json:"status"`
+	Reason   string `json:"reason"`
+	NoVerify bool   `json:"no_verify,omitempty"`
 }
 
 // TestsReport 测试命令结果（Skipped 表示未运行：未配置、--skip-tests 或提前停止）。
@@ -142,15 +149,34 @@ func statePath(cfg *Config) string {
 	return filepath.Join(cfg.ConfigDir, StateFileName)
 }
 
-// loadLastOKStrategy 读取上次成功路线；任何读取/解析失败都返回空串（忽略）。
-func loadLastOKStrategy(cfg *Config) string {
+// readStateFile 读取 state 文件；不存在、不可读或损坏返回 false（调用方按无
+// 历史处理，不影响本次结果）。
+func readStateFile(cfg *Config) (State, bool) {
 	data, err := os.ReadFile(statePath(cfg))
 	if err != nil {
-		return "" // state 不存在或不可读：按无历史处理
+		return State{}, false
 	}
 	var st State
 	if err := json.Unmarshal(data, &st); err != nil {
-		return "" // state 损坏：忽略，不影响本次结果
+		return State{}, false
+	}
+	return st, true
+}
+
+// writeStateFile 序列化并写回 state 文件（保留 Json 缩进与末尾换行）。
+func writeStateFile(cfg *Config, st State) error {
+	data, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(statePath(cfg), append(data, '\n'), 0o644)
+}
+
+// loadLastOKStrategy 读取上次成功路线；任何读取/解析失败都返回空串（忽略）。
+func loadLastOKStrategy(cfg *Config) string {
+	st, ok := readStateFile(cfg)
+	if !ok {
+		return "" // state 不存在或不可读：按无历史处理
 	}
 	for _, s := range cfg.Strategies {
 		if s == st.LastOKStrategy {
@@ -160,16 +186,23 @@ func loadLastOKStrategy(cfg *Config) string {
 	return ""
 }
 
-// writeState 记录成功路线；写不了不影响本次结果（契约要求）。
+// writeState 记录成功路线并保留 state 中的其他字段（如 last_sync_from）；
+// 写不了不影响本次结果（契约要求）。
 func writeState(cfg *Config, strategy string) {
-	st := State{LastOKStrategy: strategy, At: time.Now().UTC().Format(time.RFC3339)}
-	data, err := json.MarshalIndent(st, "", "  ")
-	if err != nil {
-		return // 仅两个字符串字段，正常不会失败；失败也不影响本次推送
-	}
-	if err := os.WriteFile(statePath(cfg), append(data, '\n'), 0o644); err != nil {
+	st, _ := readStateFile(cfg)
+	st.LastOKStrategy = strategy
+	st.At = time.Now().UTC().Format(time.RFC3339)
+	if err := writeStateFile(cfg, st); err != nil {
 		return // state 写不了不影响本次推送结果
 	}
+}
+
+// writeLastSyncFrom 记录最近一次成功同步的终点提交，保留既有 last_ok_strategy
+// 与 At。
+func writeLastSyncFrom(cfg *Config, commit string) error {
+	st, _ := readStateFile(cfg)
+	st.LastSyncFrom = commit
+	return writeStateFile(cfg, st)
 }
 
 // routeSpec 单条推送路线所需的远端、-c 配置与环境变量。
@@ -185,9 +218,15 @@ func (r routeSpec) gitOptions() GitOptions {
 	return GitOptions{Config: r.config, Env: r.env, UnsetEnv: r.unsetEnv}
 }
 
-func (r routeSpec) pushArgs(branch string) []string {
+func (r routeSpec) pushArgs(branch string, noVerify bool) []string {
+	args := []string{"push"}
+	// --no-verify 跳过仓库的 pre-push 与 commit 钩子；由配置 push_no_verify
+	// 打开，或重试路线（索引>0）恒打开（钩子只在首条路线跑，见 Push 路线循环）。
+	if noVerify {
+		args = append(args, "--no-verify")
+	}
 	// 引用规格只做快进：永不出现 --force 或带 + 的引用规格。
-	return []string{"push", r.remote, "refs/heads/" + branch + ":refs/heads/" + branch}
+	return append(args, r.remote, "refs/heads/"+branch+":refs/heads/"+branch)
 }
 
 // verifySpec 核验参数：target 传给 ls-remote（真实远端名或一次性远端名）；
@@ -484,7 +523,8 @@ func buildRoute(cfg *Config, name string) (routeSpec, string) {
 //	5 全部推送路线失败 / 6 远端与本地不一致 / 1 其他运行错误。
 //
 // 一步不过即停，报告停在哪一步；--dry-run 不测试、不提交、不联网，退出码
-// 与本地检查一致。
+// 与本地检查一致。pre-push 钩子仅在首条实跑路线执行（被跳过的前导路线不占
+// 名额），后续实跑路线一律 --no-verify（gofmt/test_cmd 门在循环外已单跑）。
 func Push(ctx context.Context, cfg *Config, opts PushOptions, hooks PushHooks) (*PushReport, int) {
 	rep := newPushReport()
 	if cfg == nil {
@@ -501,6 +541,11 @@ func Push(ctx context.Context, cfg *Config, opts PushOptions, hooks PushHooks) (
 	if !opts.Commit && opts.Message != "" {
 		rep.StepStopped = StepUsage
 		rep.Error = "只给了 --message 而未给 --commit"
+		return rep, 2
+	}
+	if cfg.PushNoVerify && opts.SkipTests {
+		rep.StepStopped = StepUsage
+		rep.Error = "push_no_verify 与 --skip-tests 不能同时生效：跳过钩子又跳过测试，本地将没有任何测试关卡"
 		return rep, 2
 	}
 	order := strategyOrder(cfg)
@@ -624,6 +669,52 @@ func Push(ctx context.Context, cfg *Config, opts PushOptions, hooks PushHooks) (
 
 	// 步骤 3：测试（非空 test_cmd 且未 --skip-tests）；输出原样转 stderr。
 	ranTests := false
+	// gofmt 是独立的一道门：配置开启后无论是否 --skip-tests 都先跑 gofmt -l .，
+	// 有任何输出即停在测试步骤（exit 4）。
+	if cfg.Gofmt {
+		hooks.progressf("运行 gofmt 格式检查: gofmt -l .")
+		timeout := time.Duration(cfg.TestTimeoutSec) * time.Second
+		res := RunGofmtL(ctx, cfg.OpenRepo, timeout)
+		switch {
+		case res.TimedOut || res.Canceled:
+			rep.Tests = TestsReport{Command: "gofmt -l .", ExitCode: res.ExitCode, TimedOut: res.TimedOut}
+			rep.StepStopped = StepTests
+			if res.TimedOut {
+				rep.Error = RedactSecrets(fmt.Sprintf("gofmt 格式检查超时（%d 秒）", cfg.TestTimeoutSec))
+			} else {
+				rep.Error = "gofmt 格式检查被取消"
+			}
+			return rep, 4
+		case !res.Started && res.StartErr != nil:
+			rep.Tests = TestsReport{Command: "gofmt -l .", Skipped: true}
+			rep.StepStopped = StepTests
+			rep.Error = RedactSecrets("gofmt 格式检查启动失败: " + res.StartErr.Error())
+			return rep, 1
+		case res.StartErr != nil || res.ExitCode != 0:
+			rep.Tests = TestsReport{Command: "gofmt -l .", ExitCode: res.ExitCode}
+			rep.StepStopped = StepTests
+			if res.ExitCode != 0 {
+				rep.Error = RedactSecrets(fmt.Sprintf("gofmt 格式检查失败（退出码 %d），拒绝推送: %s", res.ExitCode, strings.TrimSpace(res.Stderr)))
+			} else {
+				rep.Error = RedactSecrets("gofmt 格式检查执行异常: " + res.StartErr.Error())
+			}
+			return rep, 4
+		}
+		if unformatted := strings.TrimSpace(res.Stdout); unformatted != "" {
+			rep.Tests = TestsReport{Command: "gofmt -l .", ExitCode: res.ExitCode}
+			rep.StepStopped = StepTests
+			files := make([]string, 0)
+			for _, line := range strings.Split(unformatted, "\n") {
+				if s := strings.TrimSpace(line); s != "" {
+					files = append(files, s)
+				}
+			}
+			rep.Error = RedactSecrets("gofmt 格式检查发现未格式化文件，拒绝推送: " + strings.Join(files, ", "))
+			return rep, 4
+		}
+		ranTests = true
+		hooks.progressf("gofmt 格式检查通过")
+	}
 	if opts.SkipTests {
 		hooks.progressf("已跳过测试（--skip-tests）")
 	} else if strings.TrimSpace(cfg.TestCmd) == "" {
@@ -780,6 +871,11 @@ func Push(ctx context.Context, cfg *Config, opts PushOptions, hooks PushHooks) (
 	pushTimeout := time.Duration(cfg.PushTimeoutSec) * time.Second
 	winner := routeSpec{}
 	winnerIdx := -1
+	// 钩子首跑名额按「首条实跑路线」计，不按列表下标：被跳过（buildRoute
+	// 失败）的前导路线不占名额。tester 实锤：strategies=["ssh","direct"] 且
+	// ssh 缺 ssh_push_url 被跳过时，按下标判定会把首条实跑的 direct 误当重试
+	// 加 --no-verify，配置了 pre-push 钩子时整场推送钩子零执行还推送成功。
+	firstRouteAttempted := false
 	for i := range rep.Strategies {
 		name := rep.Strategies[i].Name
 		spec, why := buildRoute(cfg, name)
@@ -794,7 +890,20 @@ func Push(ctx context.Context, cfg *Config, opts PushOptions, hooks PushHooks) (
 		pushOpts := spec.gitOptions()
 		// 每次推送都显式关掉 followTags，防仓库或全局配置把本地标签一并推上去。
 		pushOpts.Config = append([]string{"push.followTags=false"}, pushOpts.Config...)
-		_, err := gpush.RunOpts(ctx, pushOpts, spec.pushArgs(cfg.OpenBranch)...)
+		// 钩子只在首条实跑路线跑：gofmt/test_cmd 门在循环外已单跑，后续实跑
+		// 路线一律 --no-verify，避免同一批钩子每条路线重复执行（拖慢换路重试
+		// 且可能因钩子超时被误判为路线失败）。首条实跑路线仍按配置 push_no_verify。
+		noVerify := cfg.PushNoVerify || firstRouteAttempted
+		rep.Strategies[i].NoVerify = noVerify
+		firstRouteAttempted = true
+		pushArgs := spec.pushArgs(cfg.OpenBranch, noVerify)
+		res := gpush.raw(ctx, pushOpts, pushTimeout, pushArgs...)
+		err := gitCmdError(pushArgs, res)
+		// 超时或取消时才探测 pre-push 钩子（成功与普通失败路径零额外开销）；
+		// 钩子若存在即在失败文本后追加提示，帮助判断是否需要调大超时或跳钩子。
+		if err != nil && (res.TimedOut || res.Canceled) && hasPrePushHook(ctx, cfg.OpenRepo) {
+			err = fmt.Errorf("%w；%s", err, prePushHookHint)
+		}
 		if err == nil {
 			rep.Strategies[i].Status = StrategyStatusOK
 			rep.Strategies[i].Reason = ""
@@ -966,6 +1075,66 @@ func parseLsRemoteHead(out, branch string) string {
 		}
 	}
 	return ""
+}
+
+// prePushHookHint 推送路线超时/取消且仓库存在可执行 pre-push 钩子时追加的
+// 提示（原文供测试与用法文档对齐）。
+const prePushHookHint = "仓库启用了 pre-push 钩子，它会在每次推送时运行；请调大 push_timeout_sec，或设 push_no_verify 为 true"
+
+// hasPrePushHook 检测仓库是否启用了可执行的 pre-push 钩子：先看
+// core.hooksPath（相对路径相对仓库根目录，支持 ~/），未配置时用 git 的默认
+// hooks 目录（git rev-parse --git-path hooks）。只在推送超时或取消后调用，
+// 成功路径零开销；任何探测失败按未启用处理（不掩盖原始超时错误）。
+func hasPrePushHook(ctx context.Context, repo string) bool {
+	g := NewGit(repo)
+	hookDir := ""
+	res := g.raw(ctx, readOnlyGitOpts(), g.effectiveTimeout(), "config", "--get", "core.hooksPath")
+	if res.Started && !res.TimedOut && !res.Canceled && res.StartErr == nil && res.ExitCode == 0 {
+		if v := strings.TrimSpace(res.Stdout); v != "" {
+			hookDir = resolveHooksPath(repo, v)
+		}
+	}
+	if hookDir == "" {
+		out, err := g.RunOpts(ctx, readOnlyGitOpts(), "rev-parse", "--git-path", "hooks")
+		if err != nil {
+			return false
+		}
+		p := strings.TrimSpace(out)
+		if p == "" {
+			return false
+		}
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(repo, p)
+		}
+		hookDir = p
+	}
+	info, err := os.Stat(filepath.Join(hookDir, "pre-push"))
+	if err != nil || info.IsDir() {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		// Git for Windows 不看 Unix 可执行位，存在常规文件即会执行钩子。
+		return true
+	}
+	return info.Mode().Perm()&0o111 != 0
+}
+
+// resolveHooksPath 解析 core.hooksPath 值：支持 ~/ 展开、绝对路径与相对仓库
+// 根目录的路径。
+func resolveHooksPath(repo, v string) string {
+	if v == "~" || strings.HasPrefix(v, "~/") || strings.HasPrefix(v, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil {
+			if v == "~" {
+				return home
+			}
+			rest := strings.ReplaceAll(v[2:], `\`, "/")
+			return filepath.Join(home, filepath.FromSlash(rest))
+		}
+	}
+	if filepath.IsAbs(v) || isAbsOrDrivePath(v) {
+		return v
+	}
+	return filepath.Join(repo, filepath.FromSlash(v))
 }
 
 // pushDryRun 打印 --dry-run 计划（开源仓、远端、分支、路线顺序、测试命令、

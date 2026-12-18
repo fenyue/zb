@@ -1597,3 +1597,32 @@ func TestHostSubWhitelistRevoked(t *testing.T) {
 		t.Fatalf("项目外非白名单写应 ask：%+v", v)
 	}
 }
+
+// TestWriteFaceVarDotDot M1 ⑧：Write 工具面×变量+字面 .. 组合（既有 Write
+// 测试只有 $TMP/x 常规态）。锚定前缀 allowed 才可达的漏判面：$TMP/ 锚定下
+// 的字面 ..、..$Y 前缀粘连、$d..$e 中缀粘连一律判外 ask；正常变量态放行
+// 回归（M1 ②④）。
+func TestWriteFaceVarDotDot(t *testing.T) {
+	root, cwd, temps, protects := guardEnv(t)
+	cases := []struct {
+		name     string
+		filePath string
+		want     Decision
+	}{
+		{"$TMP/x 常规放行回归", "$TMP/x.txt", DecisionAllow},
+		{"$TMP/$d/../x.txt 锚定+字面 .. 判外", "$TMP/$d/../x.txt", DecisionAsk},
+		{"$TMP/..$X 前缀粘连判外", "$TMP/..$X", DecisionAsk},
+		{"$TMP/$d..$e 中缀粘连判外", "$TMP/$d..$e", DecisionAsk},
+		{"$TMP/.$X./z 夹点判外", "$TMP/.$X./z", DecisionAsk},
+		{"${X:-../..} 默认值判外", "$TMP/${X:-../..}", DecisionAsk},
+		{"项目内锚定+中缀变量放行回归", `F:\proj\$d\out.txt`, DecisionAllow},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v := AnalyzeSession("Write", "", tc.filePath, "", cwd, root, "s-w1", temps, protects, RulesFile{})
+			if v.Decision != tc.want {
+				t.Fatalf("得 %v/%s/%q，want %v", v.Decision, v.Rule, v.Reason, tc.want)
+			}
+		})
+	}
+}
