@@ -11,7 +11,9 @@ import (
 	"encoding/json"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 // rule 单条围栏规则：match 命中返回违规信息（nil=未命中）；action=命中
@@ -546,43 +548,94 @@ func reasonInlineAsk(h *ruleHit) string {
 // ---- deny 面（Write/Edit）：R-secret 密钥内容写入防护（2026-10-21，
 // task/2026-10-21-zb-会话临时白名单与程序化审计.md） ----
 
+// secretContentRule 单条密钥形态规则：name=对外规则名（opensync 输出用），
+// prefix=左边界规则的密钥前缀（命中区间剥掉被正则吃进的前置边界字符），
+// re=形态正则。
+type secretContentRule struct {
+	name   string
+	prefix string
+	re     *regexp.Regexp
+}
+
 // secretContentRes 高置信密钥形态正则集：只对 Write/Edit 的 content 生效
 // （Bash 命令面不查——grep 密钥正则本身、日志检视等场景误报面大，只拦落盘
 // 动作）。长度档=真 key 的实际形态（sk- 20+、ghp_/gho_ 30+、github_pat_
 // 30+、AKIA 16、xox 10+），私钥块按 PEM 头整段命中。
 // 左边界（2026-12-16）：sk-/ghp_/gho_ 前须是行首或非字母数字——否则文件名
 // 里「…sk-」接长后缀（ta 开头、后面接长文件名和日期的写法）会被当成密钥。
-var secretContentRes = []*regexp.Regexp{
-	regexp.MustCompile(`(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}`),
-	regexp.MustCompile(`(?:^|[^A-Za-z0-9])ghp_[A-Za-z0-9]{30,}`),
-	regexp.MustCompile(`(?:^|[^A-Za-z0-9])gho_[A-Za-z0-9]{30,}`),
-	regexp.MustCompile(`github_pat_[A-Za-z0-9_]{30,}`),
-	regexp.MustCompile(`AKIA[0-9A-Z]{16}`),
-	regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`),
-	regexp.MustCompile(`xox[baprs]-[A-Za-z0-9-]{10,}`),
+// 2026-12-17 github_pat_ 同口径补齐（此前是唯一无左边界的密钥正则）。
+var secretContentRes = []secretContentRule{
+	{name: "sk-key", prefix: "sk-", re: regexp.MustCompile(`(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}`)},
+	{name: "ghp-token", prefix: "ghp_", re: regexp.MustCompile(`(?:^|[^A-Za-z0-9])ghp_[A-Za-z0-9]{30,}`)},
+	{name: "gho-token", prefix: "gho_", re: regexp.MustCompile(`(?:^|[^A-Za-z0-9])gho_[A-Za-z0-9]{30,}`)},
+	{name: "github-pat", prefix: "github_pat_", re: regexp.MustCompile(`(?:^|[^A-Za-z0-9])github_pat_[A-Za-z0-9_]{30,}`)},
+	{name: "aws-access-key", re: regexp.MustCompile(`AKIA[0-9A-Z]{16}`)},
+	{name: "private-key", re: regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`)},
+	{name: "slack-token", re: regexp.MustCompile(`xox[baprs]-[A-Za-z0-9-]{10,}`)},
 }
 
-// matchSecretContent 判定 Write/Edit 内容是否命中密钥形态且目标不在
-// secret/ 约定目录下。随机性甄别：除私钥块（PEM 头本身即高置信信号）外，
+// SecretHit 单条密钥形态命中：Start/End 为输入文本的字节区间（左闭右开，
+// 已剥掉左边界规则吃进的前置边界字符），Rule 为命中的规则名。
+type SecretHit struct {
+	Start int
+	End   int
+	Rule  string
+}
+
+// FindSecretHits 返回 text 中全部通过随机性甄别的密钥形态命中（按 Start
+// 升序；只读导出，围栏与 opensync 共用同一核心逻辑）。随机性甄别口径与
+// 历史 matchSecretContent 一致：除私钥块（PEM 头本身即高置信信号）外，
 // 命中 token 必须含数字——文档占位符（sk-EXAMPLE-your-key-here 等纯字母/
 // 连字符形态）天然不含数字而放行；真 key 是高熵随机串，零数字概率
 // ≈(52/62)^21≈2%（漏拦方向，宁少误报）。Go regexp（RE2）无负向前瞻，
-// 甄别落在命中后过滤。
+// 甄别落在命中后过滤。逐匹配过滤（FindAllStringIndex，2026-12-17 评审
+// 缺陷 3）：首匹配是无数字占位符时不再整条规则跳过——同内容后位的真密钥
+// 曾被首匹配遮蔽漏拦；任一匹配过甄别即命中。
+func FindSecretHits(text string) []SecretHit {
+	if text == "" {
+		return nil
+	}
+	var hits []SecretHit
+	for _, r := range secretContentRes {
+		for _, loc := range r.re.FindAllStringIndex(text, -1) {
+			start, end := loc[0], loc[1]
+			if r.prefix != "" && !strings.HasPrefix(text[start:end], r.prefix) {
+				// 左边界 (?:^|[^A-Za-z0-9]) 吃进了一个前置字符：按该字符的
+				// UTF-8 字节宽度剥离，区间只留密钥本身。紧贴中文时只加 1 字节
+				// 会切在多字节字符中间（区间非法且破坏 UTF-8）。
+				_, size := utf8.DecodeRuneInString(text[start:end])
+				start += size
+			}
+			if start >= end {
+				continue
+			}
+			m := text[start:end]
+			if !strings.Contains(m, "PRIVATE KEY") && !strings.ContainsAny(m, "0123456789") {
+				continue // 该匹配为占位符形态（无数字）：看同规则后续匹配
+			}
+			hits = append(hits, SecretHit{Start: start, End: end, Rule: r.name})
+		}
+	}
+	sort.Slice(hits, func(i, j int) bool {
+		if hits[i].Start != hits[j].Start {
+			return hits[i].Start < hits[j].Start
+		}
+		return hits[i].End < hits[j].End
+	})
+	return hits
+}
+
+// matchSecretContent 判定 Write/Edit 内容是否命中密钥形态且目标不在
+// secret/ 约定目录下。判定核心复用 FindSecretHits（与 opensync 同一份
+// 规则与甄别逻辑），本函数只负责 secret/ 豁免与空内容短路。
 func matchSecretContent(content, filePath string) *ruleHit {
 	if strings.TrimSpace(content) == "" || pathInSecretDir(filePath) {
 		return nil
 	}
-	for _, re := range secretContentRes {
-		m := re.FindString(content)
-		if m == "" {
-			continue
-		}
-		if !strings.Contains(m, "PRIVATE KEY") && !strings.ContainsAny(m, "0123456789") {
-			continue // 占位符形态（无数字）：放行
-		}
-		return &ruleHit{paths: []string{filePath}}
+	if len(FindSecretHits(content)) == 0 {
+		return nil
 	}
-	return nil
+	return &ruleHit{paths: []string{filePath}}
 }
 
 // pathInSecretDir 报告归一化目标是否位于 secret/ 段下（项目密钥约定目录）。

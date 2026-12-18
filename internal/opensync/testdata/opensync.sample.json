@@ -1,0 +1,34 @@
+{
+  "open_repo": "../open-repo",
+  "open_remote": "origin",
+  "open_branch": "main",
+  "ssh_push_url": "git@github.com:example/open-repo.git",
+  "test_cmd": "go test ./...",
+  "words_files": ["../words.txt"],
+  "extra_patterns": [
+    {
+      "pattern": "[A-Za-z]:[\\\\/]Users[\\\\/][A-Za-z0-9_]+",
+      "why": "个人主目录路径"
+    },
+    {
+      "pattern": "\\b(?:10|192\\.168)\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}\\b",
+      "why": "内网地址"
+    }
+  ],
+  "accepted_hits": [
+    {
+      "path": "docs/example.md",
+      "pattern": "keep-existing-marker",
+      "why": "已确认可公开的既有文本"
+    }
+  ],
+  "skip_paths": ["tmp", "dist"],
+  "strategies": ["direct", "proxy", "ssh"],
+  "push_timeout_sec": 60,
+  "test_timeout_sec": 900,
+  "proxy": "",
+  "credentials": {
+    "ssh_key": "../id_ed25519",
+    "ssh_program": "ssh"
+  }
+}

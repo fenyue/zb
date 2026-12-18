@@ -259,6 +259,25 @@ func TestGuardRunEditNewStringSecret(t *testing.T) {
 	}
 }
 
+// Edit 内容字段 camel/Pascal 补档回归（2026-12-17 评审缺陷 1）：newText/
+// NewText/NewString 此前漏并入 R-secret 匹配面，换字段名的密钥写入绕过
+// 拦截。假 key 用 github_pat_ 拼接写法（形态逼真非真实凭据）。
+func TestGuardRunEditNewTextSecret(t *testing.T) {
+	proj, data := guardTestEnv(t)
+	fake := "github_pat_" + "Ab12cd34Ef56Gh78Ij90Kl12Mn34Op56"
+	for _, contentField := range []string{"newText", "NewText", "NewString"} {
+		var out, errBuf bytes.Buffer
+		code := guardRun(
+			[]string{"--data", data, "--dir", proj},
+			strings.NewReader(`{"tool_name":"Edit","tool_input":{"file_path":"`+proj+`/a.go","old_string":"a","`+contentField+`":"key=`+fake+`"},"cwd":"`+proj+`"}`),
+			&out, &errBuf, guard.AnalyzeSession,
+		)
+		if code != 2 || !strings.Contains(errBuf.String()+out.String(), "secret/") {
+			t.Fatalf("Edit %s 含密钥形态应 R-secret 拒绝：code=%d out=%q stderr=%q", contentField, code, out.String(), errBuf.String())
+		}
+	}
+}
+
 // 保护名单命中：ask reason 含专门标注（原 deny 断言改 ask 后保留）。
 func TestGuardRunProtectAsk(t *testing.T) {
 	proj, data := guardTestEnv(t)

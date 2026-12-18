@@ -130,6 +130,7 @@ bash scripts/build.sh          # Windows: scripts\build.cmd
 | `zb hint` | PostToolUse 报错时恰时注入教训 |
 | `zb posttool` / `zb steer` / `zb hook-stop` | 其余 hook 入口（见 `zb help`） |
 | `zb rule` | 围栏规则与路径白名单管理 |
+| `zb opensync check` / `zb opensync push` | 把一个对外发布的仓库推到远端前做脱敏检查（密钥形态、词表、自定义模式；扫工作区与暂存区），再跑测试、提交已跟踪改动、按直连 / 代理 / ssh 换路推送并核对远端提交号；永不 force。配置见 `zb opensync` 用法说明，凭据只由程序加载 |
 | `zb install` / `zb uninstall` / `zb doctor` | 注册 / 注销（指向本 exe 的桥接条目先还原） / 体检 |
 
 ### 服务 / UI

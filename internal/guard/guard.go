@@ -1795,10 +1795,12 @@ func unknownVarStart(t string) int {
 	return -1
 }
 
-// tailHasDotDot 报告首个未知变量之后的原文里是否还有字面「..」路径段
-// （按两种分隔符切分后整段相等才算；..hidden、a..b 不算）。变量名自身
-// 先剥掉再切段：`$X../y`、`${X}../y` 展开后紧贴变量名的就是向上一级。
-// 花括号体内变量名之后的部分（`${X/../..}`）与括号之后的余段分别判。
+// tailHasDotDot 报告锚定前缀之后的原文里是否还有字面「..」路径段（按两种
+// 分隔符切分后整段相等才算；..hidden、a..b 不算）。连续的前导变量段（含
+// 段间分隔符）逐个剥掉再判：`$X../y`、`${X}../y`、`$X$Y../y`、`$X/$Y../y`、
+// `${X}${Y}../y` 展开后紧贴最后一个变量名的就是向上一级——只剥一个变量的
+// 旧口径对连写形态漏判（2026-12-17 评审缺陷 2）。花括号体内变量名之后的
+// 部分（`${X/../..}`）与不闭合的 `${` 按字面量分别判。
 func tailHasDotDot(tail string) bool {
 	segDotDot := func(s string) bool {
 		for _, seg := range strings.FieldsFunc(s, func(r rune) bool { return r == '/' || r == '\\' }) {
@@ -1808,16 +1810,28 @@ func tailHasDotDot(tail string) bool {
 		}
 		return false
 	}
-	if strings.HasPrefix(tail, "$") {
+	for strings.HasPrefix(tail, "$") {
 		rest := tail[1:]
 		if strings.HasPrefix(rest, "{") {
 			end := strings.IndexByte(rest, '}')
 			if end < 0 {
-				return false // 不闭合的 ${：字面量
+				break // 不闭合的 ${：字面量，连同余段按字面判
 			}
-			return segDotDot(rest[1+varNameLen(rest[1:]):end]) || segDotDot(rest[end+1:])
+			if segDotDot(rest[1+varNameLen(rest[1:]) : end]) {
+				return true // 花括号体内变量名之后已有字面向上一级
+			}
+			tail = rest[end+1:] // 跳过整个 ${...}，继续剥下一个变量段
+			continue
 		}
-		tail = rest[varNameLen(rest):]
+		n := varNameLen(rest)
+		if n == 0 {
+			break // `$` 后非变量名字符：字面量，余段按字面判
+		}
+		tail = rest[n:]
+		// 变量段之间的分隔符一并跳过：$X/$Y../y 的「紧贴」关系才可见。
+		for len(tail) > 0 && (tail[0] == '/' || tail[0] == '\\') && strings.HasPrefix(tail[1:], "$") {
+			tail = tail[1:]
+		}
 	}
 	return segDotDot(tail)
 }

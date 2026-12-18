@@ -12,7 +12,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -20,8 +22,32 @@ import (
 const treeHelperEnv = "ZB_TREE_HELPER"
 
 func TestMain(m *testing.M) {
+	// 假 git 与假 ssh 按可执行文件名分派（测试二进制的副本被改名成 git(.exe)
+	// 或 ssh(.exe) 放进 PATH / GIT_SSH_COMMAND），不再依赖环境变量的先后；
+	// 可执行文件名是假程序但标记缺失（重入）时直接失败退出，不回到测试主流程。
+	base := strings.ToLower(filepath.Base(os.Args[0]))
+	base = strings.TrimSuffix(base, ".exe")
+	switch base {
+	case "git":
+		os.Exit(runFakeGit(os.Args))
+	case "ssh":
+		// 同一个测试二进制副本也作假凭据助手：git 调凭据助手时命令行自带
+		// get/store/erase 操作名，据此与假 ssh 区分（不依赖环境变量先后）。
+		if os.Getenv(fakeCredEnv) != "" && isFakeCredOperation(os.Args) {
+			os.Exit(runFakeCred(os.Args))
+		}
+		if os.Getenv(fakeSSHEnv) != "" {
+			os.Exit(runFakeSSH(os.Args))
+		}
+		fmt.Fprintln(os.Stderr, "测试程序副本以 ssh 名称启动但未设置 ZB_TEST_FAKE_SSH/ZB_TEST_FAKE_CRED（疑似重入）")
+		os.Exit(2)
+	}
 	if os.Getenv(treeHelperEnv) != "" {
 		os.Exit(runTreeHelper(os.Args))
+	}
+	if os.Getenv(fakeGitEnv) != "" || os.Getenv(fakeSSHEnv) != "" || os.Getenv(fakeCredEnv) != "" {
+		fmt.Fprintf(os.Stderr, "检测到假程序环境标记但可执行文件名不是 git/ssh（疑似重入）：%s\n", os.Args[0])
+		os.Exit(2)
 	}
 	os.Exit(m.Run())
 }

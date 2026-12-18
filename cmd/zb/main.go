@@ -229,6 +229,11 @@ func main() {
 		// 由 cmd/zb/task_cli.go 自理，单独 os.Exit 禁走 main 的 err→exit 1
 		// 路径（有 FAIL 必须是 exit 2）。
 		os.Exit(cmdTask(os.Args[2:], os.Stdout, os.Stderr))
+	case "opensync":
+		// 开源脱敏仓同步（2026-12-18）：check 只读扫描、push 前置→检查→测试→
+		// 提交→换路推送→核验；退出码 0 到 6 由 cmd/zb/opensync.go 自理，单独
+		// os.Exit 禁走 main 的 err→exit 1 路径（有命中必须是 exit 2）。
+		os.Exit(cmdOpensync(os.Args[2:], os.Stdout, os.Stderr))
 	case "help", "-h", "--help":
 		usage()
 	default:
@@ -432,6 +437,10 @@ Z:\\）→ <盘>:\\.zcode_data\\db，全不存在则 ~/.zcode_data/db；macOS/Li
                                                    <data>/ledger/<project-id>.db；形态与退出码
                                                    0/2/3/4 见 zb ledger 无参帮助；migrate=
                                                    LEDGER.md 迁移，幂等+解析守卫）
+  zb opensync check|push [--config P] [--json]      开源脱敏仓检查与推送（check 只读扫描
+                                                   工作区+暂存区；push 前置→检查→测试→可选提交→
+                                                   换路推送→核验；无参打印用法并 exit 2，退出码
+                                                   0 到 6 见 zb opensync 帮助）
   zb exp init|run|log|status|export|reset          实验循环 CLI（2026-11-28，autoresearch
                                                    替代：METRIC 机械指标+repeat 中位数+
                                                    keep/discard 状态机+keep 自动 commit+
@@ -879,9 +888,15 @@ func guardRun(args []string, stdin io.Reader, stdout, stderr io.Writer, analyzeF
 			// NewString Edit 的新内容：同样落盘，并入 R-secret 匹配面
 			// （2026-12-17 tester 第九轮找到的既有缺口）。
 			NewString string `json:"new_string"`
-			// NewStringCC / NewText 客户端候选表里的驼峰与下划线变体，同样并入。
+			// NewStringCC / NewStringPC / NewTextCC / NewTextPC 候选表里的
+			// camel 与 Pascal 变体，同样并入——内容字段 snake/camel/Pascal
+			// 全档口径（2026-12-17 评审缺陷 1：漏 newText/NewText 时换字段名
+			// 的 Edit 密钥内容绕过 R-secret）。
 			NewStringCC string `json:"newString"`
+			NewStringPC string `json:"NewString"`
 			NewText     string `json:"new_text"`
+			NewTextCC   string `json:"newText"`
+			NewTextPC   string `json:"NewText"`
 			// Prompt/SubagentType Agent 派发的任务书与子代理类型（R-dispatch
 			// 锚点合规判定面，2026-11-03）；subagent_type 为规范 snake_case
 			// 名，camel 变体防御同 file_path 先例。其余工具无此字段恒空串。
@@ -1156,7 +1171,9 @@ func guardRun(args []string, stdin io.Reader, stdout, stderr io.Writer, analyzeF
 	}
 	var v guard.Verdict
 	secretText := payload.ToolInput.Content
-	for _, extra := range []string{payload.ToolInput.NewString, payload.ToolInput.NewStringCC, payload.ToolInput.NewText} {
+	for _, extra := range []string{payload.ToolInput.NewString, payload.ToolInput.NewStringCC,
+		payload.ToolInput.NewStringPC, payload.ToolInput.NewText, payload.ToolInput.NewTextCC,
+		payload.ToolInput.NewTextPC} {
 		if extra != "" {
 			secretText += "\n" + extra
 		}

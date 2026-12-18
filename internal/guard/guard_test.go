@@ -1170,6 +1170,35 @@ func TestAnalyzeVarTailDotDot(t *testing.T) {
 	}
 }
 
+// 2026-12-17 评审缺陷 2 补档：连续未知变量段（连写/分隔符分隔/花括号连写）
+// 紧贴字面向上一级，此前只剥一个变量漏判；单变量既有口径与普通文件名不回退。
+func TestAnalyzeVarTailDotDotMultiVar(t *testing.T) {
+	root, cwd, temps, protects := guardEnv(t)
+	rf := RulesFile{}
+	cases := []struct {
+		name    string
+		command string
+		want    Decision
+	}{
+		{"连续未知变量连写紧贴向上一级 ask", `rm -rf $TMP/$X$Y../y`, DecisionAsk},
+		{"分隔符分隔连续未知变量紧贴向上一级 ask", `rm -rf $TMP/$X/$Y../y`, DecisionAsk},
+		{"花括号连续未知变量紧贴向上一级 ask", `rm -rf $TMP/${X}${Y}../y`, DecisionAsk},
+		{"同形单变量紧贴向上一级不回退 ask", `rm -rf $TMP/$X../y`, DecisionAsk},
+		{"花括号单变量紧贴向上一级不回退 ask", `rm -rf $TMP/${X}../y`, DecisionAsk},
+		{"连续未知变量普通文件名仍 allow", `rm -rf $TMP/$X/$Y/z`, DecisionAllow},
+		{"连续未知变量连写普通文件名仍 allow", `rm -rf $TMP/$X$Y/z`, DecisionAllow},
+		{"单变量两个点属文件名一部分仍 allow", `rm -rf $TMP/$X..y`, DecisionAllow},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v := Analyze("Bash", tc.command, "", cwd, root, temps, protects, rf)
+			if v.Decision != tc.want {
+				t.Fatalf("decision=%v want %v（rule=%s reason=%q）", v.Decision, tc.want, v.Rule, v.Reason)
+			}
+		})
+	}
+}
+
 func TestAnalyzeTempDirsEmptyFallback(t *testing.T) {
 	t.Setenv("TEMP", "")
 	t.Setenv("TMP", "")
