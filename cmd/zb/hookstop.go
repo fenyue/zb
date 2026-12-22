@@ -5,6 +5,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -19,6 +20,7 @@ import (
 	"zb/internal/deliveryguard"
 	"zb/internal/ledger"
 	"zb/internal/paths"
+	"zb/internal/subagentguard"
 )
 
 // stopEvent 是 Stop hook stdin 的判定相关子集。真实样本
@@ -52,6 +54,10 @@ func (ev stopEvent) finalText() string {
 	return ev.ResponseText
 }
 
+// subagentGuardRun 子代理守卫调用间接层（生产恒指向 RunContext；测试注入
+// 耗时/上下文观察，验证守卫耗时计入 Stop 链总预算）。
+var subagentGuardRun = subagentguard.RunContext
+
 // cmdHookStop 是 main 的 Stop hook 入口（恒 exit 0）。
 func cmdHookStop(args []string) int {
 	return hookStopRun(args, os.Stdin, os.Stdout, nil)
@@ -59,10 +65,10 @@ func cmdHookStop(args []string) int {
 
 // hookStopRun 与进程壳分离的 IO 核（测试注入 stdin/stdout 与机械态采集
 // 依赖）。返回码恒 0：flag 错误、stdin 读失败、JSON 破损、判定异常全部
-// 静默放行。判定顺序（领域致命项 2）：熔断 → 双门 → 机械态落库——熔断
-// =true 时全部跳过（拦停续跑后的第二次 Stop 直接放行，客户端 3 次上限外
-// 的硬保险）。commit 覆盖检查分支已退役（2026-11-16 M2，b6f7648 误拦源）：
-// 进度留痕改由链末自动机械态承接，模型零负担。
+// 静默放行。判定顺序（领域致命项 2）：熔断 → 子代理守卫 → 缺口提醒/双门 →
+// 机械态落库——熔断 =true 时全部跳过（拦停续跑后的第二次 Stop 直接放行，
+// 客户端 3 次上限外的硬保险）。commit 覆盖检查分支已退役（2026-11-16 M2，
+// b6f7648 误拦源）：进度留痕改由链末自动机械态承接，模型零负担。
 func hookStopRun(args []string, stdin io.Reader, stdout io.Writer, deps *cpDeps) (code int) {
 	defer func() {
 		if recover() != nil {
@@ -78,6 +84,9 @@ func hookStopRun(args []string, stdin io.Reader, stdout io.Writer, deps *cpDeps)
 	// --data 台账库数据目录（2026-11-16 缺口提醒用；缺省 paths.DBDir()，
 	// 同样零 install 条目改动）。
 	ledgerData := flagSet.String("data", "", "数据目录（台账库所在；缺省运行时解析）")
+	// --tasks-index 仅供测试注入 tasks-index.sqlite；缺省由 --db 路径按
+	// 标准布局派生（不直接读真实 HOME；子代理守卫闲时窗口）。
+	tasksIndexFlag := flagSet.String("tasks-index", "", "tasks-index.sqlite 路径（测试注入；缺省由 --db 派生）")
 	if err := flagSet.Parse(args); err != nil {
 		return 0
 	}
@@ -93,6 +102,36 @@ func hookStopRun(args []string, stdin io.Reader, stdout io.Writer, deps *cpDeps)
 	if fused {
 		return 0
 	}
+	// Stop 探测总预算起表（t0=链入口）：单一时钟贯穿 子代理守卫→GapNote→
+	// 双门→机械态；守卫耗时计入 stopProbeBudget（由注册超时推导），其单步
+	// 时限取 min(包内默认 1s, bud.left())，bud 耗尽则跳过守卫 fail-open。
+	bud := newCPBudget()
+	// 子代理未决后台 Bash 守卫（2026-12-22）：已终止子代理仍有未收到完成
+	// 通知的后台 Bash → block 一次，要求主模型先等待/读取结果再收尾。置于
+	// GapNote/deliveryguard 之前早返回（不落 checkpoint）；RunContext 内任何
+	// 异常/缺库/超时/坏 part JSON 一律 fail-open 放行。
+	if left := bud.left(); left > 0 && ev.sessionID() != "" {
+		sguardDB := *dbFlag
+		if sguardDB == "" {
+			sguardDB = deliveryguard.DefaultDBPath()
+		}
+		sguardTasks := *tasksIndexFlag
+		if sguardTasks == "" {
+			sguardTasks = subagentguard.DeriveTasksIndexPath(sguardDB)
+		}
+		if sguardDB != "" {
+			timeout := subagentguard.DefaultTimeout
+			if left < timeout {
+				timeout = left
+			}
+			gctx, gcancel := context.WithTimeout(context.Background(), timeout)
+			blocked, sreason := subagentGuardRun(gctx, sguardDB, sguardTasks, ev.sessionID(), os.Stderr)
+			gcancel()
+			if blocked {
+				return writeBlock(stdout, sreason)
+			}
+		}
+	}
 	// 台账缺口提醒（2026-11-16 裁决 8，B 缺口计算+C block 出口）：会话有
 	// git 提交未入台账 events 时节流后单独 block——单 JSON 出口不叠第二个。
 	// 库不存在/无缺口/任何异常静默（GapNote 自带 recover；本壳的 defer
@@ -101,10 +140,7 @@ func hookStopRun(args []string, stdin io.Reader, stdout io.Writer, deps *cpDeps)
 	if ledgerDir == "" {
 		ledgerDir = paths.DBDir()
 	}
-	// 探测总预算起表（t0=链入口，GapNote 为第一探测）：单一时钟贯穿
-	// GapNote→双门→机械态三段，总预算 stopProbeBudget 由注册超时推导。
 	// GapNote 源内 git 硬限在本包调不了，等待上限 min(stopGapNoteCap, 剩余)。
-	bud := newCPBudget()
 	gap := ""
 	if ev.Cwd != "" && ev.sessionID() != "" {
 		if l := bud.left(); l > 0 {
@@ -150,13 +186,15 @@ const cpHookPlanTimeout = 900 * time.Millisecond
 // 此前开销 ZCode 同样计入超时）。
 const stopOutputReserve = 800 * time.Millisecond
 
-// stopProbeBudget Stop 链内部总预算（GapNote/双门/机械态三段共用单一
-// 时钟，t0=链入口），由注册超时推导：cliops.HookTimeout()（install 写入
+// stopProbeBudget Stop 链内部总预算（守卫/GapNote/双门/机械态四段共用
+// 单一 t0=链入口时钟），由注册超时推导：cliops.HookTimeout()（install 写入
 // 条目的 timeoutMs；zcode.cjs resolveHookTimeoutMs 实证条目值优先于
 // hooks.timeoutMs）减 stopOutputReserve。2026-11-26 之前硬编码 6s，大于
 // 注册超时 5s——内部预算大于外部超时，最坏 ZCode 先超时杀进程丢弃
 // stdout，双门的 block 输出随之失效（TestStopBudgetBelowRegisteredTimeout
 // 守卫）。各段上限全部落在本预算内：
+//   - 子代理守卫 ≤ min(subagentguard.DefaultTimeout, bud.left())，耗时计入
+//     同一时钟（block 命中早返回，省下后续预算）；
 //   - GapNote ≤ stopGapNoteCap（源内 git 硬限在 internal/ledger 调不了，
 //     gapNoteCapped 封顶等待）；
 //   - 双门 deliveryguard.Run 不可封顶（它决定 stdout，必须等到结论；
@@ -180,11 +218,13 @@ var stopProbeBudget = cliops.HookTimeout() - stopOutputReserve
 // 病态 repo 下宁可静默，不挤占双门与机械态预算）。
 const stopGapNoteCap = time.Second
 
-// cpBudget Stop 链预算单一时钟（hookStopRun 链入口 newCPBudget 起表，各段
-// 调用点查 left()；nil/零值=满额放行——直调/既有测试零行为差异）。
+// cpBudget Stop 链预算单一时钟（hookStopRun 在 fused 熔断检查后、守卫
+// 之前 newCPBudget 起表，各段调用点查 left()；nil/零值=满额放行——直调/
+// 既有测试零行为差异）。
 type cpBudget struct{ t0 time.Time }
 
-// newCPBudget 链入口起表。
+// newCPBudget 链入口起表（t0=子代理守卫之前，守卫/GapNote/双门/机械态
+// 共用）。
 func newCPBudget() *cpBudget { return &cpBudget{t0: time.Now()} }
 
 // left 剩余预算，耗尽钳到 0；nil/未起表=满额。
