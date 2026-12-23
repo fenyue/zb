@@ -428,7 +428,7 @@ func TestRedirectSrcVarAnchorIsomorphism(t *testing.T) {
 	if v := Analyze("Bash", `echo x > internal/x_$f.go`, "", cwd, root, temps, protects, RulesFile{}); v.Decision != DecisionDeny || v.Rule != "R-redirect-src" {
 		t.Fatalf("锚定项目内相对路径应 deny：得 %v/%s", v.Decision, v.Rule)
 	}
-	// 项目外锚定：2026-11-15 三策后常规违规走 ask（弹窗 30 秒），非首段
+	// 项目外锚定：2026-11-15 三策后常规违规走 ask（弹窗；引擎补丁默认 1 分钟超时自动拒绝），非首段
 	// 变量全路径展开文案。
 	v := Analyze("Bash", `echo x > /e/other/x-$n.go`, "", cwd, root, temps, protects, RulesFile{})
 	if v.Decision != DecisionAsk || v.Rule != "R-write" {
@@ -695,7 +695,7 @@ func TestQuotedRedirectAndDeviceFamilyMatrix(t *testing.T) {
 		{"双引号 > 非解释器头是字面参数", `grep ">" README.md`, DecisionAllow, ""},
 
 		// —— 红线反例：设备白名单不外扩，未知 /dev 目标升格 deny（2026-11-24
-		// 用户拍板「没写明白的全拒，写明白的才弹提示」——不再弹 30 秒批准窗）
+		// 用户拍板「没写明白的全拒，写明白的才弹提示」——不再弹批准窗）
 		{"/dev/ 前缀整体不放开", `echo x > /dev/newfile`, DecisionDeny, "R-write"},
 		{"/dev/fd/ 穿越形态不放行", `echo x > /dev/fd/../newfile`, DecisionDeny, "R-write"},
 		{"/dev/fd/ 空尾巴不放行", `echo x > /dev/fd/`, DecisionDeny, "R-write"},

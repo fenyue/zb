@@ -1750,7 +1750,7 @@ func reasonWriteDeny(h *ruleHit) string {
 		return b.String()
 	}
 	var b strings.Builder
-	b.WriteString("【zb 围栏】需批准：写入目标在项目外（仅允许本项目、allow_paths 白名单、系统临时区），30 秒内不放行将拒绝执行：")
+	b.WriteString("【zb 围栏】需批准：写入目标在项目外（仅允许本项目、allow_paths 白名单、系统临时区），1 分钟内不放行将自动按拒绝处理并继续当前回合：")
 	writePaths(&b, h.paths, h.cwd)
 	b.WriteString("\n建议：改用项目内 tmp/ 或系统 TEMP 落产物后继续任务，不要因此停止——除非用户明确要求写该外部路径，此时提醒用户执行 zb rule allow add <路径> 后重试。")
 	if h.protect {
@@ -1760,14 +1760,14 @@ func reasonWriteDeny(h *ruleHit) string {
 }
 
 // reasonOffPeakWriteDeny 闲时项目外写 deny 文案（2026-11-24 写入三档档 1）：
-// 无人值守会话 ask 弹窗必 30s 超时，直接拒绝并指路两条合法出口——项目内
+// 闲时无人在场，不等待批准弹窗，直接拒绝并指路两条合法出口——项目内
 // 路径或白名单（zb rule allow add，用户在场时预授权）。档 0（varhead/
 // opaque/空引号）与保护名单不进本分支（各自文案不变）。
 func reasonOffPeakWriteDeny(h *ruleHit) string {
 	var b strings.Builder
 	b.WriteString("【zb 围栏】闲时任务禁止写入项目和白名单外——改用项目内路径或加入白名单（zb rule allow add）后重试：")
 	writePaths(&b, h.paths, h.cwd)
-	b.WriteString("\n闲时会话无人在场批准弹窗（30 秒必超时），项目外写入一律拒绝；项目内 tmp/ 与系统 TEMP 可直接落产物，任务不要因此停止。")
+	b.WriteString("\n闲时会话无人在场，不等待批准弹窗，项目外写入一律拒绝；项目内 tmp/ 与系统 TEMP 可直接落产物，任务不要因此停止。")
 	return b.String()
 }
 

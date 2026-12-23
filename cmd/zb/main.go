@@ -1268,7 +1268,7 @@ func guardRun(args []string, stdin io.Reader, stdout, stderr io.Writer, analyzeF
 	}
 	// 闲时票只读查询（2026-11-24 围栏写入三档）：session_id 已在上方解析，
 	// 查 tasks-index running 票注入 guard——「项目外∧白名单外写」闲时折 deny
-	//（无人值守 ask 弹窗必超时，直接拒绝安全收敛）。查询失败/库缺失一律按
+	//（闲时无批准面，直接拒绝安全收敛）。查询失败/库缺失一律按
 	// false（fail-open 走正常 ask；禁 fail-closed 全局 deny）。
 	offPeak := false
 	if payload.SessionID != "" {
@@ -1321,7 +1321,7 @@ func guardRun(args []string, stdin io.Reader, stdout, stderr io.Writer, analyzeF
 		if v.Rule == "R-write" {
 			// 宿主子会话白名单撤销后落入保护名单（~/.zcode 等从严项）也走
 			// 本分支（2026-11-16 e2e 实证）：换宿主专用文案+deny-hostsub
-			// 标签与 ask 出口同口径；「30 秒批准」通用文案对无人值守子会话
+			// 标签与 ask 出口同口径；「等待批准」通用文案对无人值守子会话
 			// 是假希望。
 			if !guard.IsSubagent(payload.SessionID) &&
 				guard.IsHostSubsession(dataRoot, payload.SessionID) {
@@ -1343,8 +1343,8 @@ func guardRun(args []string, stdin io.Reader, stdout, stderr io.Writer, analyzeF
 		return 2
 	case guard.DecisionAsk:
 		// 通道差异化（2026-11-15 用户三策拍板）：宿主子会话
-		// 无批准面（弹窗无人值守必超时）→ ask 折 deny 直接拒绝；手动主会话
-		// → ask 弹窗（30 秒内不放行即拒绝=ZCode 弹窗自然超时行为）。子会话
+		// 无批准面（无人值守不等待批准弹窗）→ ask 折 deny 直接拒绝；手动主会话
+		// → ask 弹窗（引擎补丁默认 1 分钟超时自动拒绝并继续）。子会话
 		// 判定=stdin session_id 查 ZCode db parent_id（IsSubagent，fail-open
 		// 按主会话）。
 		nativeSub := guard.IsSubagent(payload.SessionID)
@@ -2699,7 +2699,7 @@ func cmdInstall(args []string) error {
 		"disabled": "已按 --no-hook-stop 移除 ✓",
 	}
 	fmt.Printf("hook 注册: %s（SessionStart → %s inject）\n", stateMark[rep.HookState], exeAbs)
-	fmt.Printf("hook 注册: %s（PreToolUse → %s guard 围栏：deny 危险命令；项目内/白名单免审批（allow 决策）；项目外主会话 ask 弹窗 30s/子会话直接拒绝（2026-11-15 三策））\n", stateMark[rep.PreToolUseState], exeAbs)
+	fmt.Printf("hook 注册: %s（PreToolUse → %s guard 围栏：deny 危险命令；项目内/白名单免审批（allow 决策）；项目外主会话 ask 弹窗（引擎补丁默认 1 分钟超时自动拒绝）/子会话直接拒绝（2026-11-15 三策））\n", stateMark[rep.PreToolUseState], exeAbs)
 	fmt.Printf("hook 注册: %s（PostToolUse → %s posttool 五合一：hint 恰时注入+steer 运行中插话+stale 漂移警示+双派提醒+敏感面提醒，单进程 1×孵化）\n", stateMark[rep.PostToolUseState], exeAbs)
 	fmt.Printf("hook 注册: %s（PostToolUseFailure → %s posttool：工具失败时 ZCode 只发本事件不发 PostToolUse；posttool 按事件名分流，hint 把错误文本落成提示）\n", stateMark[rep.PostToolUseFailureState], exeAbs)
 	fmt.Printf("hook 注册: %s（UserPromptSubmit → %s steer 防重拦截：已注入留言的重复派发直接拦下）\n", stateMark[rep.UserPromptSubmitSteerState], exeAbs)

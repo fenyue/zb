@@ -322,7 +322,7 @@ func BuiltinRules() []BuiltinRuleInfo {
 		{"R-sleep", RuleKindDeny, "sleep N 轮询空转（7 天 84 次 4.8h），改 TaskOutput 阻塞/run_script/单进程循环（2026-11-15）", nil},
 		{"R-secret", RuleKindDeny, "Write/Edit 内容含高置信 API key/私钥形态且目标不在 secret/ 下，密钥一律放项目 secret/（2026-10-21）", nil},
 		{"R-del", RuleKindAsk, "项目外删除目标（rm/del/Remove-Item 等）需用户批准", nil},
-		{"R-write", RuleKindAsk, "项目外写目标（Write/Edit/重定向/cp 目标端）：主会话 ask 弹窗 30s、子代理直接拒（2026-11-15 三策；2026-10-21 曾 deny 化已回退）", nil},
+		{"R-write", RuleKindAsk, "项目外写目标（Write/Edit/重定向/cp 目标端）：主会话 ask 弹窗（引擎补丁默认 1 分钟超时自动拒绝）、子代理直接拒（2026-11-15 三策；2026-10-21 曾 deny 化已回退）", nil},
 		{"R-dispatch", RuleKindDeny, "派发 prompt 引用不存在文件（未标『(新建)』）或 coder 系缺 Read 条款", nil},
 		{"R-plan", RuleKindDeny, "新建 task/ 计划文件缺需求点/问题重述/预期改动文件/验收标准/领域致命项等二三级骨架节（空内容同拒）", nil},
 		{"R-diff", RuleKindDeny, "git commit 暂存集超出计划文件清单", nil},

@@ -123,7 +123,7 @@ func TestCmdAuditSessionsSmoke(t *testing.T) {
 
 // TestGuardRunHostSubProtectDeny 宿主子会话写 ~/.zcode 记忆区全链（2026-11-16
 // e2e 实证路径）：白名单撤销后落入保护名单→DecisionDeny 出口须换宿主专用
-// 文案+deny-hostsub 标签（「30 秒批准」通用文案对无人值守子会话是假希望）；
+// 文案+deny-hostsub 标签（「等待批准」通用文案对无人值守子会话是假希望）；
 // 主会话同路径白名单豁免 allow 回归。
 func TestGuardRunHostSubProtectDeny(t *testing.T) {
 	home := t.TempDir()

@@ -92,7 +92,7 @@ func AnalyzeSession(toolName, command, filePath, content, cwd, projectRoot, sess
 
 // AnalyzeSessionOffPeak 闲时会话判定入口（2026-11-24 围栏写入三档）：语义
 // 同 AnalyzeSession，R-write「项目外∧白名单外写」的 ask 决策点折 deny
-// （无人值守弹窗必超时，直接拒绝安全收敛）；档 0（varhead/opaque/空引号
+// （闲时无人在场不经批准面，直接拒绝安全收敛）；档 0（varhead/opaque/空引号
 // 目标）deny 与白名单全量豁免短路不受影响。guardRun 查到 running 闲时票后
 // 经本入口分流。
 func AnalyzeSessionOffPeak(toolName, command, filePath, content, cwd, projectRoot, session string, tempDirs, protectDirs []string, rf RulesFile) Verdict {
@@ -422,9 +422,10 @@ func (a *analysis) segVerdict(segs []segment, i, depth int, want Decision) Verdi
 // 2026-09-18）与不可解析设备/空引号目标（noteOpaquePath/noteAmbigTarget，
 // 2026-11-24 档 0「目标不明确恒 deny」）时档位折 deny。noteWriteDeny 不再
 // 折 deny（2026-11-15 用户三策拍板：项目外写删统一 ask 面，通道差异化在
-// guardRun 出口——子会话 ask 折 deny、主会话留 ask 弹窗 30 秒）——规则 id
+// guardRun 出口——子会话 ask 折 deny、主会话留 ask 弹窗（引擎补丁默认 1 分钟
+// 超时自动拒绝并继续；未打补丁则一直等待））——规则 id
 // 不变，出口与留痕由 Verdict.Decision 驱动。闲时折档（2026-11-24 写入三档）：
-// a.offPeak 时 R-write 常规 ask 面折 deny+闲时文案（无人值守弹窗必超时），
+// a.offPeak 时 R-write 常规 ask 面折 deny+闲时文案（闲时无批准面直接拒绝），
 // 排在档 0/保护名单升格之后（后者文案不变），白名单全量豁免短路不受波及。
 func evalRules(rs []rule, a *analysis, segs []segment, i int, toks []string, redirLive []bool) Verdict {
 	for _, r := range rs {
@@ -1601,7 +1602,7 @@ func isNetDevice(t string) bool {
 // （2026-11-24 用户拍板「没写明白的全拒，写明白的才弹提示」）：已知无副作用
 // 族（null/stdout/stderr/tty/fd/N）与网络族（tcp/udp）已在前面放行，剩下的
 // /dev/ 目标既可能是设备节点也可能是拼写错误的伪设备，静态无法核验 →
-// 走 noteOpaquePath 直接拒绝，不弹 30 秒批准窗。n 须为归一化形态。
+// 走 noteOpaquePath 直接拒绝，不弹批准窗。n 须为归一化形态。
 func isUnknownDevTarget(n string) bool {
 	if !strings.HasPrefix(n, "/dev/") && !strings.HasPrefix(n, "dev/") {
 		return false

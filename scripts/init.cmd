@@ -60,6 +60,24 @@ echo WARN: to apply, run in an elevated terminal:
 echo WARN:   python "%~dp0zcode-keepwarm-patch.py" --apply
 :kw_done
 
+rem permission-timeout engine patch check (2026-12-23): default permissionTimeoutMs
+rem 60000ms (1min) in zcode.cjs; detect-only, never fails the deploy.
+where python >nul 2>nul
+if errorlevel 1 (
+  echo WARN: python not found - permission-timeout patch check skipped.
+  goto :pt_done
+)
+call python "%~dp0zcode-permission-timeout-patch.py" --check
+if not errorlevel 1 goto :pt_done
+if errorlevel 2 (
+  echo WARN: permission-timeout check could not recognize zcode.cjs - ZCode version changed?
+  goto :pt_done
+)
+echo WARN: permission-timeout patch not active - permission approvals have NO timeout.
+echo WARN: run to apply (UAC prompt expected on Windows):
+echo WARN:   python "%~dp0zcode-permission-timeout-patch.py" --apply
+:pt_done
+
 echo.
 echo === First-run guide ===
 echo 1. Restart ZCode so hook/MCP registration takes effect.

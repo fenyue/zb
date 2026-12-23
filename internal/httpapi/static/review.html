@@ -50,7 +50,7 @@ if (location.search.indexOf('mock=1') >= 0) document.write('<script src="/static
       </div>
     </div>
     <div class="trend-sub">拦截与注入留痕聚合 · ask=需确认 琥珀 · deny=已拦截 红 · hint=恰时注入 青 · allow=白名单放行 绿</div>
-    <div class="trend-sub">ask 弹窗无超时，无人值守场景请对确定禁改路径配置 deny 规则（deny 不经弹窗直接拦截）</div>
+    <div class="trend-sub">ask 弹窗默认 1 分钟未处理自动拒绝并继续（需 zcode-permission-timeout-patch 生效；未打补丁则无超时）；无人值守场景请对确定禁改路径配置 deny 规则（deny 不经弹窗直接拦截）</div>
     <div id="guard-content">
       <div class="skeleton" style="height:120px"></div>
     </div>
