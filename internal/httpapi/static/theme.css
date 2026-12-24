@@ -1891,6 +1891,8 @@ b.hl { color: var(--cyan-b); font-weight: 600; }
 
 /* usage 统计卡 6 张同行等宽（v3 删缓存写/推理后收窄列宽） */
 .grid.statgrid { grid-template-columns: repeat(auto-fit, minmax(11.25rem, 1fr)); }
+/* 台账页 6 枚汇总卡：列宽略收，桌面宽度一行排满（避免「最近活动」单独换行） */
+#lg-stats.grid.statgrid { grid-template-columns: repeat(auto-fit, minmax(8.75rem, 1fr)); }
 
 /* ===================== 性能面板卡（v4.5，usage 页：异常趋势卡下方） =====================
    同 trend-card 先例置 #content 外静态存在（pages.usage 的 render() 重建

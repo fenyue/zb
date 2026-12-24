@@ -4779,6 +4779,7 @@ pages.projects = function () {
     return parts[parts.length - 1] || root || '';
   }
   function fmtTs(ts) { return String(ts || '').replace('T', ' ').slice(0, 16); }
+  function fmtShortTs(ts) { return String(ts || '').replace('T', ' ').slice(5, 16); }
 
   // —— 最新续接点信息卡（M4）：时间+HEAD 短码+计划文件名+叙事首两非空行；
   //     无则「从未」。纯静态文本终值直落（无图表无动画，IAB rAF 节流态恒
@@ -4792,6 +4793,9 @@ pages.projects = function () {
     let narr = '';
     if (cp.parsed && cp.narrative) {
       narr = String(cp.narrative).split(/\r?\n/).map(s => s.trim()).filter(Boolean).slice(0, 2).join(' / ');
+    } else if (cp.parsed) {
+      // 自动续接点（stop/compact 等无叙事）：显示中文类型，不把原始 JSON 糊给用户
+      narr = '自动续接点（' + (cp.kind || 'auto') + '）';
     } else if (cp.raw) {
       narr = String(cp.raw).slice(0, 120);
     }
@@ -4858,7 +4862,7 @@ pages.projects = function () {
       statCard({ label: '未决缺陷', value: bugOpen, extra: ZB.esc('P0→P3 见右栏聚合') }) +
       statCard({ label: '用例失败', value: testFail, extra: ZB.esc('共 ' + testTotal + ' 条用例') }) +
       statCard({ label: '待处理用户点', value: intakeOpen, extra: ZB.esc('会话结束会提醒落实') }) +
-      statCard({ label: '最近活动', html: ZB.esc(last ? fmtTs(last) : '—') });
+      statCard({ label: '最近活动', html: ZB.esc(last ? fmtShortTs(last) : '—') });
     ZB.anim.countAll(statsEl); // 与 usage 页 render() 同款入口（同步直写终值）
   }
 

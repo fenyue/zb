@@ -446,7 +446,7 @@ func traceIntakeBlockReason(it *ledger.TraceIntake) string {
 	if r := []rune(prompt); len(r) > 80 {
 		prompt = string(r[:80]) + "…"
 	}
-	return fmt.Sprintf("【需求-用例追踪】用户新点 #%d 尚未落实：「%s」。请用 `zb trace add-req --from-intake %d` 登记为需求并 `zb trace add-test` 建用例；纯咨询请 `zb trace intake dismiss %d`。",
+	return fmt.Sprintf("【需求-用例追踪】用户新点 #%d 尚未落实：「%s」。请用 `zb trace add-req --from-intake %d` 登记为需求并 `zb trace add-test` 建用例；纯咨询请 `zb trace intake dismiss %d`。收尾动作之后，必须在最后一条消息重新给出面向用户的结论（写在工具调用之前的结论会被界面折叠，用户看不到）。",
 		it.ID, prompt, it.ID, it.ID)
 }
 

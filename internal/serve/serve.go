@@ -272,9 +272,20 @@ func Run(s *store.Store, port int, portFile string, sched *Scheduler, enabledToo
 		// portOccupiedWarning）；后台重试恢复行为不变。
 		fmt.Fprint(os.Stderr, portOccupiedWarning(runtime.GOOS, bindCause(err)))
 		retryDone = make(chan struct{})
+		reapTries := 0
 		loop := leadRetryLoop{
 			tryListen: func() (net.Listener, error) {
-				return bindHTTP("127.0.0.1", httpapi.DefaultPort, portFile)
+				ln, err := bindHTTP("127.0.0.1", httpapi.DefaultPort, portFile)
+				// 僵尸 leader 清理（REQ-017）：旧 ZCode 窗口遗留的 serve 占着
+				// 默认口会让新部署的页面一直是旧版；占口者父进程已死才清理。
+				if err != nil && reapTries < 3 && addrInUseErr(err) {
+					reapTries++
+					if reapStaleLeader(httpapi.DefaultPort) {
+						fmt.Fprintf(os.Stderr, "zb serve: 发现占口僵尸 serve 并已清理，重试绑定 %d\n", httpapi.DefaultPort)
+						ln, err = bindHTTP("127.0.0.1", httpapi.DefaultPort, portFile)
+					}
+				}
+				return ln, err
 			},
 			sleepFn:  retrySleep,
 			interval: leaderRetryInterval,
