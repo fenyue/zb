@@ -51,6 +51,19 @@ func seedLedgerAPI(t *testing.T) (*httptest.Server, string) {
 	if err := lst.Note("REQ-001", "备注一", ""); err != nil {
 		t.Fatal(err)
 	}
+	// 追踪数据（REQ-016 展示面）：用例/用户点/提交快照/回归门
+	if _, err := lst.AddTest("REQ-001", "用例甲", "auto", "true", "rc=0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := lst.RecordIntake("sess-web", "后台能看追踪数据吗"); err != nil {
+		t.Fatal(err)
+	}
+	if err := lst.SetTraceGate("fp", "pass", "abc123", 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lst.SnapshotState("abc123"); err != nil {
+		t.Fatal(err)
+	}
 	validID := ledger.ProjectID(root)
 	if err := lst.Close(); err != nil {
 		t.Fatal(err)
@@ -84,14 +97,17 @@ func TestLedgerProjectsEndpoint(t *testing.T) {
 	}
 	var d struct {
 		Projects []struct {
-			ID        string `json:"id"`
-			Root      string `json:"root"`
-			Orphan    bool   `json:"orphan"`
-			ReqsOpen  int    `json:"reqs_open"`
-			BugsOpen  int    `json:"bugs_open"`
-			ReqsTotal int    `json:"reqs_total"`
-			BugsTotal int    `json:"bugs_total"`
-			Error     string `json:"error"`
+			ID          string `json:"id"`
+			Root        string `json:"root"`
+			Orphan      bool   `json:"orphan"`
+			ReqsOpen    int    `json:"reqs_open"`
+			BugsOpen    int    `json:"bugs_open"`
+			ReqsTotal   int    `json:"reqs_total"`
+			BugsTotal   int    `json:"bugs_total"`
+			TestsTotal  int    `json:"tests_total"`
+			IntakesOpen int    `json:"intakes_open"`
+			GateStatus  string `json:"gate_status"`
+			Error       string `json:"error"`
 		} `json:"projects"`
 	}
 	if err := jsonDecode(resp.Body, &d); err != nil {
@@ -105,8 +121,11 @@ func TestLedgerProjectsEndpoint(t *testing.T) {
 		switch p.ID {
 		case validID:
 			valid = true
-			if p.ReqsOpen != 1 || p.BugsOpen != 2 || p.ReqsTotal != 2 || p.BugsTotal != 2 {
+			if p.ReqsTotal != 2 || p.BugsTotal != 2 || p.ReqsOpen != 1 || p.BugsOpen != 2 {
 				t.Fatalf("valid 计数失真: %+v", p)
+			}
+			if p.TestsTotal != 1 || p.IntakesOpen != 1 || p.GateStatus != "pass" {
+				t.Fatalf("valid 追踪计数失真: %+v", p)
 			}
 			if p.Error != "" || p.Orphan {
 				t.Fatalf("valid 不应有错/孤儿: %+v", p)
@@ -170,7 +189,23 @@ func TestLedgerProjectDetailAndEvents(t *testing.T) {
 		Reqs   []struct{ ID, Status string }   `json:"reqs"`
 		Bugs   []struct{ ID, Severity string } `json:"bugs"`
 		Events []struct{ Kind string }         `json:"events"`
-		Error  string                          `json:"error"`
+		Tests  []struct {
+			ID     string `json:"id"`
+			ReqID  string `json:"req_id"`
+			Status string `json:"status"`
+		} `json:"tests"`
+		Intakes   []struct{ Prompt, Status string } `json:"intakes"`
+		Snapshots []struct {
+			CommitSHA string                    `json:"commit_sha"`
+			Counts    struct{ Reqs, Tests int } `json:"counts"`
+		} `json:"snapshots"`
+		Gate *struct {
+			Status string `json:"status"`
+			Commit string `json:"commit"`
+			Pass   int    `json:"pass"`
+		} `json:"gate"`
+		TraceError string `json:"trace_error"`
+		Error      string `json:"error"`
 	}
 	if err := jsonDecode(resp.Body, &d); err != nil {
 		t.Fatal(err)
@@ -178,8 +213,16 @@ func TestLedgerProjectDetailAndEvents(t *testing.T) {
 	if d.Error != "" || d.Root == "" {
 		t.Fatalf("详情失真: %+v", d)
 	}
-	if len(d.Reqs) != 2 || len(d.Bugs) != 2 || len(d.Events) != 5 {
+	// 事件=4 开项 + 1 备注 + 1 建用例 + 1 用户点 = 7
+	if len(d.Reqs) != 2 || len(d.Bugs) != 2 || len(d.Events) != 7 {
 		t.Fatalf("计数失真: reqs=%d bugs=%d events=%d", len(d.Reqs), len(d.Bugs), len(d.Events))
+	}
+	// 追踪数据展示面（REQ-016）：用例/用户点/快照/回归门均随详情返回
+	if d.TraceError != "" || len(d.Tests) != 1 || d.Tests[0].ReqID != "REQ-001" ||
+		len(d.Intakes) != 1 || d.Intakes[0].Status != "open" ||
+		len(d.Snapshots) != 1 || d.Snapshots[0].CommitSHA != "abc123" || d.Snapshots[0].Counts.Tests != 1 ||
+		d.Gate == nil || d.Gate.Status != "pass" || d.Gate.Pass != 1 {
+		t.Fatalf("追踪数据失真: tests=%+v intakes=%+v snaps=%+v gate=%+v err=%s", d.Tests, d.Intakes, d.Snapshots, d.Gate, d.TraceError)
 	}
 	// {id} 形态守卫：非 12 hex 拒 404（路径穿越防线）
 	if resp2, err := http.Get(ts.URL + "/api/ledger/projects/..%2F..%2Fetc"); err != nil || resp2.StatusCode != 404 {
@@ -384,7 +427,8 @@ func TestLedgerCheckpointEndpoint(t *testing.T) {
 		t.Fatalf("读 mock.js: %v", err)
 	}
 	mockSrc := string(mb)
-	for _, want := range []string{"/checkpoint$", "plan_path", "git_head", "narrative", "dirty", "parsed", "checkpoint"} {
+	for _, want := range []string{"/checkpoint$", "plan_path", "git_head", "narrative", "dirty", "parsed", "checkpoint",
+		"tests_total", "intakes_open", "gate_status", "snapshots", "last_commit", "reminded"} {
 		if !strings.Contains(mockSrc, want) {
 			t.Fatalf("mock.js 缺契约片段 %q", want)
 		}

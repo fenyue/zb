@@ -2444,6 +2444,12 @@ tr.lat-turn.open td { box-shadow: inset 3px 0 0 var(--ink-hi); }
 .lgtable .w-ts { width: 9.5rem; }
 .lgtable .w-kind { width: 4rem; }
 .lgtable .w-item { width: 6rem; }
+.lgtable .w-tid { width: 4.5rem; }
+.lgtable .w-req { width: 4.8rem; }
+.lgtable .w-kind2 { width: 3.6rem; }
+.lgtable .w-run { width: 9rem; }
+.lgtable .w-commit { width: 5.4rem; }
+.lgtable .w-sess { width: 5.5rem; }
 .lgpend .wp-sev { width: 5rem; }
 .lgpend .wp-id { width: 5.5rem; }
 /* 标题/说明类长文本列：span 层 ellipsis（全名走 title 悬停，禁 JS 截断） */

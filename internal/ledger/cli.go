@@ -10,6 +10,7 @@ package ledger
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -574,17 +575,22 @@ func ExportSnapshot(st *Store) (string, error) {
 
 // projectSummary projects 列表行（CLI 文本与 API 同源口径）。
 type projectSummary struct {
-	ID        string
-	DBPath    string
-	Root      string
-	Orphan    bool
-	ReqOpen   int
-	BugOpen   int
-	ReqTotal  int
-	BugTotal  int
-	LastAct   string
-	SchemaBad bool
-	ErrText   string // fail-soft：单库打不开时的占位错误
+	ID       string
+	DBPath   string
+	Root     string
+	Orphan   bool
+	ReqOpen  int
+	BugOpen  int
+	ReqTotal int
+	BugTotal int
+	// 追踪数据计数（schema v4/v5；旧库缺表时保持零值）
+	TestTotal  int
+	TestFail   int
+	IntakeOpen int
+	GateStatus string
+	LastAct    string
+	SchemaBad  bool
+	ErrText    string // fail-soft：单库打不开时的占位错误
 }
 
 // ScanProjects 扫数据根台账目录（裁决 11：惰性 ro 短开+fail-soft 单库
@@ -638,6 +644,20 @@ func ScanProjects(dataDir string) ([]projectSummary, error) {
 				sum.ErrText = "bugs 计数失败: " + err.Error()
 				sum.SchemaBad = true
 				return
+			}
+			// 追踪数据计数（旧库缺表静默跳过，不影响项目行）
+			if err := db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN status='fail' THEN 1 ELSE 0 END),0) FROM testcases`).Scan(&sum.TestTotal, &sum.TestFail); err != nil {
+				sum.TestTotal, sum.TestFail = 0, 0
+			}
+			if err := db.QueryRow(`SELECT COUNT(*) FROM trace_intakes WHERE status='open'`).Scan(&sum.IntakeOpen); err != nil {
+				sum.IntakeOpen = 0
+			}
+			var gateRaw sql.NullString
+			if err := db.QueryRow(`SELECT value FROM meta WHERE key='trace_gate'`).Scan(&gateRaw); err == nil && gateRaw.Valid && gateRaw.String != "" {
+				var g TraceGateState
+				if json.Unmarshal([]byte(gateRaw.String), &g) == nil {
+					sum.GateStatus = g.Status
+				}
 			}
 			var last sql.NullString
 			if err := db.QueryRow(`SELECT MAX(ts) FROM events`).Scan(&last); err == nil {

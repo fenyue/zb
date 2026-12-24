@@ -279,3 +279,60 @@ func TestTraceDataPath(t *testing.T) {
 		t.Fatalf("库文件不存在: %v", err)
 	}
 }
+
+// TestReadTraceDataWeb：Web 只读聚合（用例/用户点/快照/门）与旧库缺表容错。
+func TestReadTraceDataWeb(t *testing.T) {
+	st, dataDir, root := newTestStore(t)
+	rid, _ := st.AddReq("展示", "", "", "", "")
+	tid, err := st.AddTest(rid, "用例一", "auto", "true", "rc=0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.RecordIntake("sess-web", "后台能看吗"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetTraceGate("fp", "pass", "abc123", 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SnapshotState("abc123"); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := DBPath(dataDir, root)
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	td, err := ReadTraceData(dbPath)
+	if err != nil {
+		t.Fatalf("ReadTraceData: %v", err)
+	}
+	if len(td.Tests) != 1 || td.Tests[0].ID != tid || td.Tests[0].ReqID != rid {
+		t.Fatalf("tests 失真: %+v", td.Tests)
+	}
+	if len(td.Intakes) != 1 || td.Intakes[0].Status != "open" {
+		t.Fatalf("intakes 失真: %+v", td.Intakes)
+	}
+	if len(td.Snapshots) != 1 || td.Snapshots[0].CommitSHA != "abc123" || td.Snapshots[0].Counts.Tests != 1 {
+		t.Fatalf("snapshots 失真: %+v", td.Snapshots)
+	}
+	if td.Gate == nil || td.Gate.Status != "pass" || td.Gate.Pass != 1 {
+		t.Fatalf("gate 失真: %+v", td.Gate)
+	}
+	// 旧库容错：缺三张追踪表时按空返回不报错
+	st2, err := Open(dataDir, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tbl := range []string{"testcases", "trace_intakes", "snapshots"} {
+		if _, err := st2.db.Exec(`DROP TABLE ` + tbl); err != nil {
+			t.Fatalf("drop %s: %v", tbl, err)
+		}
+	}
+	st2.Close()
+	td2, err := ReadTraceData(dbPath)
+	if err != nil {
+		t.Fatalf("旧库缺表不应报错: %v", err)
+	}
+	if len(td2.Tests) != 0 || len(td2.Intakes) != 0 || len(td2.Snapshots) != 0 {
+		t.Fatalf("旧库应空: %+v", td2)
+	}
+}

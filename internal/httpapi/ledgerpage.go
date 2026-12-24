@@ -27,6 +27,10 @@ type ledgerProjectJSON struct {
 	BugsOpen     int    `json:"bugs_open"`
 	ReqsTotal    int    `json:"reqs_total"`
 	BugsTotal    int    `json:"bugs_total"`
+	TestsTotal   int    `json:"tests_total"`
+	TestsFail    int    `json:"tests_fail"`
+	IntakesOpen  int    `json:"intakes_open"`
+	GateStatus   string `json:"gate_status"`
 	LastActivity string `json:"last_activity"`
 	Error        string `json:"error,omitempty"`
 }
@@ -56,6 +60,8 @@ func (a *API) handleLedgerProjects(w http.ResponseWriter, r *http.Request) {
 			ID: s.ID, Root: s.Root, Orphan: s.Orphan,
 			ReqsOpen: s.ReqOpen, BugsOpen: s.BugOpen,
 			ReqsTotal: s.ReqTotal, BugsTotal: s.BugTotal,
+			TestsTotal: s.TestTotal, TestsFail: s.TestFail,
+			IntakesOpen: s.IntakeOpen, GateStatus: s.GateStatus,
 			LastActivity: s.LastAct, Error: s.ErrText,
 		})
 	}
@@ -74,7 +80,7 @@ func (a *API) handleLedgerProject(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"id": r.PathValue("id"), "error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"id":              r.PathValue("id"),
 		"root":            snap.Root,
 		"created_at":      snap.CreatedAt,
@@ -84,7 +90,21 @@ func (a *API) handleLedgerProject(w http.ResponseWriter, r *http.Request) {
 		"reqs":            snap.Reqs,
 		"bugs":            snap.Bugs,
 		"events":          snap.Events,
-	})
+		"tests":           []ledger.TestCase{},
+		"intakes":         []ledger.TraceIntake{},
+		"snapshots":       []ledger.TraceWebSnapshot{},
+		"gate":            nil,
+	}
+	// 追踪数据（schema v4/v5）；读失败 fail-soft：主表照出，错误透给页面
+	if td, terr := ledger.ReadTraceData(dbPath); terr == nil {
+		resp["tests"] = td.Tests
+		resp["intakes"] = td.Intakes
+		resp["snapshots"] = td.Snapshots
+		resp["gate"] = td.Gate
+	} else {
+		resp["trace_error"] = terr.Error()
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // handleLedgerEvents GET /api/ledger/projects/{id}/events?limit=&item=。

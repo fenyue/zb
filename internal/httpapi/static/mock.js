@@ -954,9 +954,11 @@ var LEDGER_MOCK = {
   projects: [
     { id: 'a1b2c3d4e5f6', root: 'F:/code/proj', orphan: false,
       reqs_open: 2, bugs_open: 1, reqs_total: 5, bugs_total: 8,
+      tests_total: 4, tests_fail: 1, intakes_open: 1, gate_status: 'pass',
       last_activity: '2026-11-16T21:04:15.123456789Z' },
     { id: 'f6e5d4c3b2a1', root: 'E:/work/demo-app', orphan: true,
       reqs_open: 1, bugs_open: 0, reqs_total: 3, bugs_total: 2,
+      tests_total: 0, tests_fail: 0, intakes_open: 0, gate_status: '',
       last_activity: '2026-11-15T10:22:03.000000000Z' }
   ],
   detail: {
@@ -975,6 +977,22 @@ var LEDGER_MOCK = {
         { id: 'BUG-002', title: 'create sessionId 正则兜底可被回显伪造', severity: 'P1', found: '2026-11-16 复验审计', status: 'fixing', detail: 'ledger/BUG-002-sessionId伪造面.md', created_at: '2026-11-16T11:05:00.000000000Z', updated_at: '2026-11-16T13:00:00.000000000Z' },
         { id: 'BUG-008', title: '（观察位）rename 留痕 sid 回退语义混淆', severity: 'P3', found: '2026-11-16 复验审计', status: 'shelved', detail: '见台账行（触发即升级）', created_at: '2026-11-16T11:40:00.000000000Z', updated_at: '2026-11-16T11:40:00.000000000Z' }
       ],
+      tests: [
+        { id: 'TC-001', req_id: 'REQ-001', title: '台账库 schema 迁移与幂等读改写', kind: 'auto', cmd: 'go test ./internal/ledger/ -run TestSchema', expect: 'rc=0', status: 'pass', last_run: '2026-11-16T21:03:00.000000000Z', last_commit: 'd054bb3abc123', created_at: '2026-11-16T09:30:00.000000000Z', updated_at: '2026-11-16T21:03:00.000000000Z' },
+        { id: 'TC-002', req_id: 'REQ-002', title: '用量页速度折线图逐请求取点', kind: 'auto', cmd: 'go test ./internal/httpapi/ -run TestUsageSpeed', expect: 'rc=0', status: 'fail', last_run: '2026-11-16T21:03:00.000000000Z', last_commit: 'd054bb3abc123', created_at: '2026-11-16T09:40:00.000000000Z', updated_at: '2026-11-16T21:03:00.000000000Z' },
+        { id: 'TC-003', req_id: 'REQ-003', title: '命令行报错频率统计口径核对', kind: 'manual', cmd: '', expect: '报告数字与库一致', status: 'pending', last_run: '', last_commit: '', created_at: '2026-11-16T09:50:00.000000000Z', updated_at: '2026-11-16T09:50:00.000000000Z' },
+        { id: 'TC-004', req_id: 'REQ-004', title: '执行纪律 deny 文案与误报回测', kind: 'auto', cmd: 'go test ./internal/guard/ -run TestDeny', expect: 'rc=0', status: 'pass', last_run: '2026-11-16T21:03:00.000000000Z', last_commit: 'd054bb3abc123', created_at: '2026-11-16T10:00:00.000000000Z', updated_at: '2026-11-16T21:03:00.000000000Z' }
+      ],
+      intakes: [
+        { id: 3, ts: '2026-11-16T21:05:00.000000000Z', session_id: 'sess-demo', prompt: '展示层做好一些，时间、状态、分项目都清晰明了', status: 'open', req_id: '', reminded: false, updated_at: '2026-11-16T21:05:00.000000000Z' },
+        { id: 2, ts: '2026-11-16T20:40:00.000000000Z', session_id: 'sess-demo', prompt: '用量页加一个速度折线图，逐请求一个点', status: 'processed', req_id: 'REQ-002', reminded: true, updated_at: '2026-11-16T20:45:00.000000000Z' },
+        { id: 1, ts: '2026-11-16T20:10:00.000000000Z', session_id: 'sess-demo', prompt: '好的', status: 'dismissed', req_id: '', reminded: false, updated_at: '2026-11-16T20:10:30.000000000Z' }
+      ],
+      snapshots: [
+        { commit_sha: 'd054bb3abc123def456', ts: '2026-11-16T21:04:15.000000000Z', counts: { reqs: 5, tests: 4, pass: 3, fail: 1, pending: 1, covered: 4 } },
+        { commit_sha: '9e8d7c6b5a4321', ts: '2026-11-16T18:30:00.000000000Z', counts: { reqs: 4, tests: 3, pass: 3, fail: 0, pending: 1, covered: 3 } }
+      ],
+      gate: { fingerprint: 'abc123', status: 'fail', ts: '2026-11-16T21:03:00.000000000Z', commit: 'd054bb3abc123def456', pass: 3, fail: 1 },
       events: [
         { seq: 24, ts: '2026-11-16T21:04:15.123456789Z', kind: 'commit', item_id: '', session_id: 'sess-demo', source: 'hook', ref: 'd054bb3abc123', payload: '{"subject":"末段交付守卫·双门"}' },
         { seq: 23, ts: '2026-11-16T20:58:00.000000000Z', kind: 'status', item_id: 'REQ-001', session_id: 'sess-demo', source: 'cli', ref: 'REQ-001', payload: '{"from":"todo","to":"doing"}' },
@@ -997,6 +1015,10 @@ var LEDGER_MOCK = {
         { id: 'REQ-001', title: '示例项目未决需求（孤儿库演示）', source: 'demo', status: 'todo', deliverable: '—', detail: '', created_at: '2026-11-15T10:10:00.000000000Z', updated_at: '2026-11-15T10:10:00.000000000Z' }
       ],
       bugs: [],
+      tests: [],
+      intakes: [],
+      snapshots: [],
+      gate: null,
       events: []
     }
   }

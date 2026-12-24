@@ -4752,6 +4752,7 @@ pages.projects = function () {
   const tableEl = document.getElementById('lg-table');
   const pendingEl = document.getElementById('lg-pending');
   const cpEl = document.getElementById('lg-cp');
+  const gateEl = document.getElementById('lg-gate');
   let projects = [];
   let currentId = null;
   let currentData = null;
@@ -4761,9 +4762,13 @@ pages.projects = function () {
   const ST = {
     todo: ['待办', 'orange'], doing: ['进行', 'orange'], fixing: ['修复中', 'orange'],
     delivered: ['已交付', 'green'], accepted: ['已验收', 'green'],
-    shelved: ['搁置', 'gray'], void: ['作废', 'gray']
+    shelved: ['搁置', 'gray'], void: ['作废', 'gray'],
+    pending: ['待验证', 'gray'], pass: ['通过', 'green'], fail: ['失败', 'red'], blocked: ['阻塞', 'orange'],
+    open: ['待处理', 'orange'], processed: ['已落实', 'green'], dismissed: ['已忽略', 'gray']
   };
-  const KIND_LABEL = { item: '开项', commit: '提交', deploy: '部署', status: '状态', note: '备注', migrate: '迁移', checkpoint: '续接点' };
+  const KIND_LABEL = { item: '开项', commit: '提交', deploy: '部署', status: '状态', note: '备注', migrate: '迁移', checkpoint: '续接点',
+    test: '建用例', test_update: '改用例', test_run: '跑用例', intake: '用户点' };
+  const TEST_KIND = { auto: '自动', manual: '人工' };
 
   function pill(status) {
     const [label, cls] = ST[status] || [status, 'gray'];
@@ -4801,6 +4806,28 @@ pages.projects = function () {
       (narr ? '<div class="lgcp-narr" title="' + ZB.esc(narr) + '"><span class="lg-ell">' + ZB.esc(narr) + '</span></div>' : '');
   }
 
+  // —— 回归门状态条（REQ-016）：最近一次全量回归的结果+时间+提交+通过/失败数；
+  //     无记录=从未运行。门状态取 meta trace_gate（指纹绑定当时工作树）。
+  function renderGate(data) {
+    if (!data || data.error) { gateEl.innerHTML = ''; return; }
+    const g = data.gate;
+    if (!g) {
+      gateEl.innerHTML = '<div class="lgcp-head"><span class="lbl">回归门</span>' +
+        '<span class="pill gray">从未运行</span></div>';
+      return;
+    }
+    const ok = g.status === 'pass';
+    const head = g.commit ? String(g.commit).slice(0, 8) : '';
+    gateEl.innerHTML =
+      '<div class="lgcp-head"><span class="lbl">回归门</span>' +
+      '<span class="pill ' + (ok ? 'green' : 'red') + '">' + (ok ? '通过' : '未通过') + '</span>' +
+      '<span class="pill orange">' + ZB.esc(fmtTs(g.ts) || '—') + '</span>' +
+      '<span class="pill green">通过 ' + (Number(g.pass) || 0) + '</span>' +
+      '<span class="pill ' + ((Number(g.fail) || 0) > 0 ? 'red' : 'gray') + '">失败 ' + (Number(g.fail) || 0) + '</span>' +
+      (head ? '<span class="mono lgcp-code" title="' + ZB.esc(g.commit) + '">' + ZB.esc(head) + '</span>' : '') +
+      '</div>';
+  }
+
   async function loadCheckpoint(id) {
     const r = await ZB.api.get('/api/ledger/projects/' + encodeURIComponent(id) + '/checkpoint');
     const cp = (r.ok && r.data && r.data.checkpoint) || null;
@@ -4817,6 +4844,9 @@ pages.projects = function () {
     const okList = list.filter(p => !p.error);
     const reqOpen = okList.reduce((a, p) => a + (Number(p.reqs_open) || 0), 0);
     const bugOpen = okList.reduce((a, p) => a + (Number(p.bugs_open) || 0), 0);
+    const testFail = okList.reduce((a, p) => a + (Number(p.tests_fail) || 0), 0);
+    const testTotal = okList.reduce((a, p) => a + (Number(p.tests_total) || 0), 0);
+    const intakeOpen = okList.reduce((a, p) => a + (Number(p.intakes_open) || 0), 0);
     let last = '';
     for (const p of okList) {
       if (p.last_activity && p.last_activity > last) last = p.last_activity;
@@ -4826,6 +4856,8 @@ pages.projects = function () {
         extra: ZB.esc(okList.some(p => p.orphan) ? '含孤儿库（路径不存在）' : '') }) +
       statCard({ label: '未决需求', value: reqOpen, extra: ZB.esc('todo/doing/fixing') }) +
       statCard({ label: '未决缺陷', value: bugOpen, extra: ZB.esc('P0→P3 见右栏聚合') }) +
+      statCard({ label: '用例失败', value: testFail, extra: ZB.esc('共 ' + testTotal + ' 条用例') }) +
+      statCard({ label: '待处理用户点', value: intakeOpen, extra: ZB.esc('会话结束会提醒落实') }) +
       statCard({ label: '最近活动', html: ZB.esc(last ? fmtTs(last) : '—') });
     ZB.anim.countAll(statsEl); // 与 usage 页 render() 同款入口（同步直写终值）
   }
@@ -4839,7 +4871,9 @@ pages.projects = function () {
     chipsEl.innerHTML = projects.map(p => {
       const cls = 'lg-chip' + (p.id === currentId ? ' active' : '');
       const badge = p.error ? '<span class="pill gray">错误</span>'
-        : '<span class="pill orange">' + (Number(p.reqs_open) || 0) + '/' + (Number(p.bugs_open) || 0) + '</span>';
+        : '<span class="pill orange" title="未决需求/未决缺陷">' + (Number(p.reqs_open) || 0) + '/' + (Number(p.bugs_open) || 0) + '</span>' +
+          ((Number(p.tests_fail) || 0) > 0 ? '<span class="pill red" title="失败用例数">✗' + (Number(p.tests_fail) || 0) + '</span>' : '') +
+          ((Number(p.intakes_open) || 0) > 0 ? '<span class="pill orange" title="待处理用户点">点' + (Number(p.intakes_open) || 0) + '</span>' : '');
       return '<button type="button" class="' + cls + '" data-id="' + ZB.esc(p.id) + '" title="' + ZB.esc(p.root || p.id) + '">' +
         ZB.esc(shortRoot(p.root)) + (p.orphan ? ' ⚠' : '') + ' ' + badge + '</button>';
     }).join('');
@@ -4873,6 +4907,50 @@ pages.projects = function () {
           '<td>' + pill(b.status) + '</td></tr>').join('') +
         '</tbody></table></div>';
     }
+    if (tab === 'tests') {
+      const tests = data.tests || [];
+      if (!tests.length) return '<div class="empty">' + emptySVG('doc') +
+        '<p>暂无用例<br>zb trace add-test 建用例后此表自动填充</p></div>';
+      return '<div class="tablewrap"><table class="lgtable"><thead><tr><th class="w-tid">ID</th><th class="w-req">需求</th><th>用例</th><th class="w-kind2">方式</th><th class="w-status">状态</th><th class="w-run">最近运行</th><th class="w-commit">最近提交</th></tr></thead><tbody>' +
+        tests.map(t => {
+          const tip = [t.cmd ? '命令：' + t.cmd : '', t.expect ? '期望：' + t.expect : ''].filter(Boolean).join('\n');
+          return '<tr><td class="mono">' + ZB.esc(t.id) + '</td>' +
+            '<td class="mono">' + ZB.esc(t.req_id || '—') + '</td>' +
+            '<td title="' + ZB.esc(t.title + (tip ? '\n' + tip : '')) + '"><span class="lg-ell">' + ZB.esc(t.title) + '</span></td>' +
+            '<td>' + ZB.esc(TEST_KIND[t.kind] || t.kind || '—') + '</td>' +
+            '<td>' + pill(t.status) + '</td>' +
+            '<td class="mono">' + ZB.esc(fmtTs(t.last_run) || '—') + '</td>' +
+            '<td class="mono" title="' + ZB.esc(t.last_commit || '') + '">' + ZB.esc(t.last_commit ? String(t.last_commit).slice(0, 8) : '—') + '</td></tr>';
+        }).join('') +
+        '</tbody></table></div>';
+    }
+    if (tab === 'intakes') {
+      const intakes = data.intakes || [];
+      if (!intakes.length) return '<div class="empty">' + emptySVG('doc') +
+        '<p>暂无用户点<br>你在会话里提出的点会自动登记在此</p></div>';
+      return '<div class="tablewrap"><table class="lgtable"><thead><tr><th class="w-ts">时间</th><th class="w-status">状态</th><th class="w-req">关联需求</th><th>用户原话</th><th class="w-sess">会话</th></tr></thead><tbody>' +
+        intakes.map(it => '<tr><td class="mono">' + ZB.esc(fmtTs(it.ts)) + '</td>' +
+          '<td>' + pill(it.status) + '</td>' +
+          '<td class="mono">' + ZB.esc(it.req_id || '—') + '</td>' +
+          '<td title="' + ZB.esc(it.prompt) + '"><span class="lg-ell">' + ZB.esc(it.prompt) + '</span></td>' +
+          '<td class="mono" title="' + ZB.esc(it.session_id) + '"><span class="lg-ell">' + ZB.esc(it.session_id ? String(it.session_id).slice(0, 8) : '—') + '</span></td></tr>').join('') +
+        '</tbody></table></div>';
+    }
+    if (tab === 'snapshots') {
+      const snaps = data.snapshots || [];
+      if (!snaps.length) return '<div class="empty">' + emptySVG('doc') +
+        '<p>暂无提交快照<br>每次 git commit 自动记录需求/用例状态</p></div>';
+      return '<div class="tablewrap"><table class="lgtable"><thead><tr><th class="w-ts">时间</th><th class="w-commit">提交</th><th class="w-item">需求</th><th class="w-item">用例</th><th>覆盖</th></tr></thead><tbody>' +
+        snaps.map(sn => {
+          const c = sn.counts || {};
+          return '<tr><td class="mono">' + ZB.esc(fmtTs(sn.ts)) + '</td>' +
+            '<td class="mono" title="' + ZB.esc(sn.commit_sha) + '">' + ZB.esc(String(sn.commit_sha || '').slice(0, 8)) + '</td>' +
+            '<td class="mono">' + (Number(c.reqs) || 0) + ' 项</td>' +
+            '<td class="mono">' + (Number(c.pass) || 0) + ' 过 / ' + (Number(c.fail) || 0) + ' 败 / ' + (Number(c.tests) || 0) + ' 总</td>' +
+            '<td class="mono">' + (Number(c.covered) || 0) + ' / ' + (Number(c.reqs) || 0) + '</td></tr>';
+        }).join('') +
+        '</tbody></table></div>';
+    }
     const evs = data.events || [];
     if (!evs.length) return '<div class="empty">' + emptySVG('doc') +
       '<p>暂无事件<br>项目动态（开项/提交/部署/状态流转）在此汇总</p></div>';
@@ -4892,6 +4970,7 @@ pages.projects = function () {
     if (!currentId) {
       projEl.textContent = '项目';
       projSubEl.textContent = '';
+      gateEl.innerHTML = '';
       cpEl.innerHTML = '';
       tableEl.innerHTML = '<div class="empty">' + emptySVG('search') +
         '<p>选择上方项目查看台账详情</p></div>';
@@ -4900,6 +4979,7 @@ pages.projects = function () {
     const p = projects.find(x => x.id === currentId) || {};
     projEl.textContent = shortRoot(p.root) || currentId;
     projSubEl.textContent = p.root || '';
+    renderGate(currentData);
     tableEl.innerHTML = tableHTML(currentData);
   }
 
