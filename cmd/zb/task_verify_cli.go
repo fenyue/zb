@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"zb/internal/paths"
 	"zb/internal/taskfile"
 )
 
@@ -28,6 +29,8 @@ func cmdTaskVerify(args []string, stdout, stderr io.Writer) int {
 	dirFlag := fs.String("dir", "", "命令工作目录（缺省=任务文件所在 git 根）")
 	timeout := fs.Duration("timeout", 120*time.Second, "每条命令超时")
 	tail := fs.Int("tail", 15, "FAIL/ERROR 时打印输出末尾行数（0=不打印）")
+	noTrace := fs.Bool("no-trace", false, "跳过自动附带的 trace 回归门（应急逃生）")
+	dataFlag := fs.String("data", paths.DBDir(), "台账库数据目录（trace 回归门用）")
 	if err := fs.Parse(progressReorderArgs(fs, args)); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			taskUsage(stdout)
@@ -126,10 +129,19 @@ func cmdTaskVerify(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	return runTaskVerify(doc, taskVerifyOpts{
+	rc := runTaskVerify(doc, taskVerifyOpts{
 		Only:    only,
 		Dir:     absDir,
 		Timeout: *timeout,
 		Tail:    *tail,
 	}, stdout, stderr)
+	if *noTrace {
+		return rc
+	}
+	// 验收自动附带 trace 回归门（2026-12-24）：有台账库且有 auto 用例才执行；
+	// 失败 exit 2（验收不通过）；无库/无用例零副作用。
+	if trc := runTraceGateForVerify(*dataFlag, absDir, *timeout, stdout, stderr); trc != 0 && rc == 0 {
+		return trc
+	}
+	return rc
 }

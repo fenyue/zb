@@ -163,6 +163,16 @@ finish_full() {
   echo 0 > "$COUNT_FILE"
 }
 
+# trace 回归门（2026-12-24）：测试通过后自动跑项目台账库的 auto 用例；
+# 无 zb/无台账库/无 auto 用例时 --if-exists 静默 exit 0，有失败则中止（rc 2）。
+run_trace_gate() {
+  if ! command -v zb >/dev/null 2>&1; then
+    return 0
+  fi
+  echo "[test.sh] trace 回归门: zb trace run --if-exists"
+  zb trace run --dir "$PWD" --if-exists --timeout 180s
+}
+
 # 包清单闸门（须在 all_pkgs 定义之后）：取不到即中止（rc=3），杜绝空清单流到下游
 # 变成「静默跳过 / 空跑」。
 all_pkgs >/dev/null || { echo "[test.sh] ABORT: 无法列出 Go 包（常见原因：tmp/ 根下有不同包的 .go，见上方 go list 报错）" >&2; exit 3; }
@@ -171,6 +181,7 @@ case "$MODE" in
   -a|--all)
     run_full
     finish_full
+    run_trace_gate
     echo "[test.sh] 全量通过，基线推进至 $(git rev-parse --short HEAD)，计数清零"
     ;;
   -l|--list)
@@ -193,6 +204,7 @@ case "$MODE" in
       echo "[test.sh] 增量累计 $count 次 ≥ 阈值 $THRESHOLD，自动升级全量"
       run_full
       finish_full
+      run_trace_gate
       echo "[test.sh] 全量通过，基线推进至 $(git rev-parse --short HEAD)，计数清零"
     else
       targets=$(affected_pkgs "$changed")
@@ -201,6 +213,7 @@ case "$MODE" in
       # word splitting 按行展开包列表是有意的
       run_staticcheck $targets
       run_pkgs $targets
+      run_trace_gate
       echo "[test.sh] 增量通过（计数 $count/$THRESHOLD，全量基线未推进）"
     fi
     ;;

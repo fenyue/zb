@@ -17,8 +17,8 @@ import (
 
 func TestCheckpointRoundtrip(t *testing.T) {
 	st, _, _ := newTestStore(t)
-	if v, _ := st.MetaValue("schema_version"); v != "3" {
-		t.Fatalf("新库 schema_version 应为 3，实得 %q", v)
+	if v, _ := st.MetaValue("schema_version"); v != schemaVersion {
+		t.Fatalf("新库 schema_version 应为 %s，实得 %q", schemaVersion, v)
 	}
 	ts := time.Now().UTC().Truncate(time.Second)
 	p := Checkpoint{Kind: "manual", Narrative: "测试叙事：M1 落库", PlanPath: "task/plan.md",
@@ -250,8 +250,8 @@ func TestSchemaMigrationChain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("v1 库应迁移后可开: %v", err)
 	}
-	if v, _ := st.MetaValue("schema_version"); v != "3" {
-		t.Fatalf("迁移后 schema_version 应为 3，实得 %q", v)
+	if v, _ := st.MetaValue("schema_version"); v != schemaVersion {
+		t.Fatalf("迁移后 schema_version 应为 %s，实得 %q", schemaVersion, v)
 	}
 	if r, _ := st.GetReq("REQ-001"); r == nil || r.Title != "旧需求" {
 		t.Fatalf("迁移零丢失失守: %+v", r)
@@ -267,13 +267,13 @@ func TestSchemaMigrationChain(t *testing.T) {
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// 已是 3 重复 Open 幂等
+	// 已是当前版重复 Open 幂等
 	st2, err := Open(dataDir, root)
 	if err != nil {
 		t.Fatalf("二次 Open 应幂等: %v", err)
 	}
-	if v, _ := st2.MetaValue("schema_version"); v != "3" {
-		t.Fatalf("二次 Open 后版本应仍为 3: %q", v)
+	if v, _ := st2.MetaValue("schema_version"); v != schemaVersion {
+		t.Fatalf("二次 Open 后版本应仍为 %s: %q", schemaVersion, v)
 	}
 	if err := st2.Close(); err != nil {
 		t.Fatal(err)
@@ -283,7 +283,7 @@ func TestSchemaMigrationChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db3.Exec(`UPDATE meta SET value='4' WHERE key='schema_version'`); err != nil {
+	if _, err := db3.Exec(`UPDATE meta SET value='99' WHERE key='schema_version'`); err != nil {
 		t.Fatal(err)
 	}
 	if err := db3.Close(); err != nil {

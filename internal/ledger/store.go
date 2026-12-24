@@ -26,8 +26,10 @@ import (
 
 // schemaVersion 库结构版本（meta.schema_version）。v2=+idx_events_kind
 // （checkpoint M1）；v3=+exp_sessions/exp_runs（实验循环 2026-11-28）；
+// v4=+testcases/snapshots（需求-用例追踪 2026-12-24）；
+// v5=+trace_intakes（用户新点自动登记 2026-12-24）；
 // 迁移链见 checkpoint.go migrateSchema。
-const schemaVersion = "3"
+const schemaVersion = "5"
 
 // cliLockTimeout CLI 写锁排队窗：2s×2（裁决 9——排队两轮后 exit 3）。
 const cliLockTimeout = 4 * time.Second
@@ -75,7 +77,7 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_events_dedup ON events(dedup_key);
 CREATE INDEX IF NOT EXISTS idx_events_kind ON events(kind, seq);
-` + expDDL // v3 实验循环两表（exp.go 单一来源，旧库由 migrateSchema 补建）
+` + expDDL + traceDDL + traceIntakeDDL // v3 实验循环两表（exp.go 单一来源，旧库由 migrateSchema 补建）+ v4 追踪两表（trace.go）+ v5 用户点自动登记表
 
 // Req 需求行（读路径；json 形态=Web API 契约，字段名小写下划线）。
 type Req struct {
@@ -458,9 +460,14 @@ func (s *Store) recordCommit(lockTimeout time.Duration, sha string, commitUnix i
 	return s.writeTx(lockTimeout, sessionID, func(tx *sql.Tx) error {
 		// item_id=首个 REQ-/BUG- 记号（工程规范 4 需求-提交自动追溯；无记号
 		// 恒空串）——subject 权威值来自重执行 git log -1。
-		_, err := insertEventTx(tx, nowRFC3339(), "commit", FirstItemID(subject), sessionID, "hook", sha,
-			"commit:"+sha, payload)
-		return err
+		now := nowRFC3339()
+		if _, err := insertEventTx(tx, now, "commit", FirstItemID(subject), sessionID, "hook", sha,
+			"commit:"+sha, payload); err != nil {
+			return err
+		}
+		// 同事务快照该提交时刻的需求/用例状态（需求-用例追踪体系，
+		// task/2026-12-24）；旧 v3 库未迁移时 snapshotTx 静默跳过。
+		return snapshotTx(tx, sha, now)
 	})
 }
 

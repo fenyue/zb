@@ -140,6 +140,17 @@ func hookStopRun(args []string, stdin io.Reader, stdout io.Writer, deps *cpDeps)
 	if ledgerDir == "" {
 		ledgerDir = paths.DBDir()
 	}
+	// 需求-用例追踪门（2026-12-24）：优先于 GapNote——会话有未落实的用户点
+	// → block 续跑一次，要求登记 REQ+TC 或显式忽略（TakeIntakeToRemind 原子
+	// 置 reminded=1，每条只提醒一次；StopHookActive 熔断已在上方保证每回合
+	// 至多一次）。fail-open。
+	if ev.Cwd != "" && ev.sessionID() != "" {
+		if l := bud.left(); l > 0 {
+			if it, ierr := ledger.TakeIntakeToRemind(ledgerDir, ev.Cwd, ev.sessionID()); ierr == nil && it != nil {
+				return writeBlock(stdout, traceIntakeBlockReason(it))
+			}
+		}
+	}
 	// GapNote 源内 git 硬限在本包调不了，等待上限 min(stopGapNoteCap, 剩余)。
 	gap := ""
 	if ev.Cwd != "" && ev.sessionID() != "" {
@@ -427,6 +438,16 @@ func head8(sha string) string {
 		return sha[:8]
 	}
 	return sha
+}
+
+// traceIntakeBlockReason 未落实用户点的续跑文案。
+func traceIntakeBlockReason(it *ledger.TraceIntake) string {
+	prompt := strings.TrimSpace(it.Prompt)
+	if r := []rune(prompt); len(r) > 80 {
+		prompt = string(r[:80]) + "…"
+	}
+	return fmt.Sprintf("【需求-用例追踪】用户新点 #%d 尚未落实：「%s」。请用 `zb trace add-req --from-intake %d` 登记为需求并 `zb trace add-test` 建用例；纯咨询请 `zb trace intake dismiss %d`。",
+		it.ID, prompt, it.ID, it.ID)
 }
 
 // writeBlock 输出单行严格两键续跑 JSON（checkpoint.ContinueOutput 形态，

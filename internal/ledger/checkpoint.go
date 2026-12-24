@@ -230,6 +230,16 @@ func (s *Store) migrateSchema() error {
 				return fmt.Errorf("v%d→v3 建 exp 表: %w", cur, err)
 			}
 		}
+		if cur < 4 {
+			if _, err := tx.Exec(traceDDL); err != nil {
+				return fmt.Errorf("v%d→v4 建 trace 表: %w", cur, err)
+			}
+		}
+		if cur < 5 {
+			if _, err := tx.Exec(traceIntakeDDL); err != nil {
+				return fmt.Errorf("v%d→v5 建 trace_intakes 表: %w", cur, err)
+			}
+		}
 		return setMetaTx(tx, "schema_version", schemaVersion)
 	})
 }

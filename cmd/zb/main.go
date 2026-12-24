@@ -197,6 +197,10 @@ func main() {
 		// 退出码 0/2/1 由 cmd/zb/progress_cli.go 自理，单独 os.Exit 禁走 main
 		// 的 err→exit 1 路径（证据校验失败必须是 exit 2）。
 		os.Exit(cmdProgress(os.Args[2:]))
+	case "trace":
+		// 需求-用例追踪 CLI（2026-12-24）：需求/用例/提交快照落项目台账库
+		// （schema v4），run 失败必须 exit 2，退出码语义由 trace_cli.go 自理。
+		os.Exit(cmdTrace(os.Args[2:]))
 	case "template":
 		// 内置模板库 CLI（2026-11-29）：plan/probe/knowledge/memory 四类骨架
 		// 随 exe 分发（internal/templates embed），新建项目与 Mac 免依赖 repo 内
@@ -479,6 +483,10 @@ Z:\\）→ <盘>:\\.zcode_data\\db，全不存在则 ~/.zcode_data/db；macOS/Li
                                                    渲染最新 8 条进 AGENTS.md 的
                                                    <!-- zb-progress:begin/end --> 标记块
                                                    （只改标记之间，重复 sync 逐字节相等）
+  zb trace add-req|add-test|update-test|run|list|show|timeline|at|status|snapshot|export
+                                                   需求-用例追踪（项目台账库 schema v4：
+                                                   REQ 需求表 + TC 用例表 + 每次提交状态快照；
+                                                   run 执行 auto 用例，失败 exit 2）
   zb template list|show <name>|init <name> [--dir <root>] [--force]
                                                    内置模板库（plan/probe/knowledge/
                                                    memory 随 exe 走；init 落盘，目标
@@ -751,6 +759,11 @@ func cmdInject(args []string) error {
 	// 查询失败零追加，stdout 仍严格单行 JSON（fail-open）。
 	if pt := inject.ProgressLedgerTail(*data, start); pt != "" {
 		text += "\n" + pt
+	}
+	// 需求-用例追踪状态注入（2026-12-24）：待处理用户点/覆盖率/回归门状态。
+	// 库缺失/坏库/查询失败零追加，stdout 仍严格单行 JSON（fail-open）。
+	if tt := inject.TraceStatusTail(*data, start); tt != "" {
+		text += "\n" + tt
 	}
 	// stdout 严格 {"additionalContext":"..."} 单行 JSON（hook 契约：多余键=校验失败）。
 	out, err := json.Marshal(struct {
@@ -1261,6 +1274,17 @@ func guardRun(args []string, stdin io.Reader, stdout, stderr io.Writer, analyzeF
 			if reason, denied := diffCheckShell(payload.ToolInput.Command, projRoot); denied {
 				fmt.Fprintln(stderr, reason)
 				guard.RecordHit(hitsPath, "R-diff", "deny", nil, projRoot,
+					hitCmd, payload.Cwd, *session, dirRaw)
+				return 2
+			}
+		}
+		// 需求-用例回归门（2026-12-24）：git commit 前要求最近一次 zb trace run
+		// 全量通过且工作树/用例未变化；无台账库/无 auto 用例/git 异常 fail-open。
+		if !rf.BuiltinDisabled("R-trace") && strings.TrimSpace(*data) != "" &&
+			ledger.IsGitCommitCommand(payload.ToolInput.Command) {
+			if reason, denied := traceCommitGateShell(*data, projRoot, payload.ToolInput.Command); denied {
+				fmt.Fprintln(stderr, reason)
+				guard.RecordHit(hitsPath, "R-trace", "deny", nil, projRoot,
 					hitCmd, payload.Cwd, *session, dirRaw)
 				return 2
 			}

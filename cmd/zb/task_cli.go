@@ -34,7 +34,10 @@ const taskUsageText = `zb task — 计划文件任务工具
       退出码：0 无 FAIL / 2 有 FAIL / 1 参数或任务文件读取错误
 
   zb task verify <任务文件> [--only A1,A3] [--dir D] [--timeout 120s] [--tail 15]
+                 [--no-trace] [--data D]
       逐条重跑功能验收的 auto 条目并比对期望；manual 条目列出待人工确认。
+      末尾自动附 trace 回归门（项目台账库有 auto 用例时执行，失败 exit 2）；
+      --no-trace 跳过回归门（应急逃生）；--data 台账库数据目录。
       --only：只跑列出的编号（逗号分隔）；缺省跑全部。
       --dir：命令工作目录（缺省=任务文件所在 git 根）。
       --timeout：每条命令超时（缺省 120s）。

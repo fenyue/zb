@@ -49,6 +49,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"zb/internal/ledger"
 	"zb/internal/paths"
 	"zb/internal/stale"
 )
@@ -58,6 +59,48 @@ type hookIn struct {
 	HookEvent string `json:"hook_event_name"`
 	AgentType string `json:"agent_type"`
 	Prompt    string `json:"prompt"` // UserPromptSubmit 事件：待派发的用户输入全文
+	Cwd       string `json:"cwd"`    // 项目根（用户点自动登记用；缺省回退 ZCODE_PROJECT_DIR）
+}
+
+// traceDataDir 台账库数据目录（测试可替换；生产=paths.DBDir()）。
+var traceDataDir = paths.DBDir
+
+// traceProjectDir --dir 传入的项目根（可选；缺省用 payload cwd/环境变量）。
+var traceProjectDir string
+
+// recordTraceIntake 自动登记用户新点到项目台账库（UserPromptSubmit 事件）。
+// 无 cwd/无台账库/任何异常静默（fail-open，绝不拦截用户消息）。cwd 可能是
+// 项目子目录，向上找最近有台账库的祖先（≤8 层）。
+func recordTraceIntake(in *hookIn) {
+	defer func() { _ = recover() }()
+	root := strings.TrimSpace(in.Cwd)
+	if root == "" {
+		root = strings.TrimSpace(traceProjectDir)
+	}
+	if root == "" {
+		root = strings.TrimSpace(os.Getenv("ZCODE_PROJECT_DIR"))
+	}
+	if root == "" {
+		if wd, werr := os.Getwd(); werr == nil {
+			root = wd
+		}
+	}
+	if root == "" {
+		return
+	}
+	for i := 0; i < 8 && root != ""; i++ {
+		st, err := ledger.OpenExisting(traceDataDir(), root)
+		if err == nil {
+			defer st.Close()
+			_, _, _ = st.RecordIntake(in.SessionID, in.Prompt)
+			return
+		}
+		parent := filepath.Dir(root)
+		if parent == root {
+			break
+		}
+		root = parent
+	}
 }
 
 type sessionWatermark struct {
@@ -128,10 +171,12 @@ func Run(args []string, stdin io.Reader, stdout io.Writer) int {
 	fs := flag.NewFlagSet("steer", flag.ContinueOnError)
 	dbPath := fs.String("db", defaultDBPath(), "session_input 所在 SQLite 库路径（读打开；注入成功后另开写连接做 T7 标记）")
 	statePath := fs.String("state", defaultStatePath(), "水位状态文件路径")
+	dirFlag := fs.String("dir", "", "项目根目录（用户点自动登记用；可选）")
 	debug := fs.Bool("debug", false, "stderr 输出诊断信息")
 	if err := fs.Parse(args); err != nil {
 		return 0
 	}
+	traceProjectDir = strings.TrimSpace(*dirFlag)
 	// home 供 stale 推导 tasks-index 路径（闲时票判据）；取不到时置空，消费侧
 	// 见空 home 直接跳过判定——空串会让 filepath.Join 退化成 CWD 相对路径，
 	// 可能误读无关库。
@@ -176,7 +221,13 @@ func process(stdin io.Reader, stdout io.Writer, stderr io.Writer, dbPath, stateP
 		if blockOffPeakInterrupt(&in, stderr, dbPath, home, debug) {
 			return 2
 		}
-		return blockDuplicatePrompt(&in, stderr, dbPath, debug)
+		if rc := blockDuplicatePrompt(&in, stderr, dbPath, debug); rc != 0 {
+			return rc
+		}
+		// 用户新点自动登记（2026-12-24）：落项目台账库 trace_intakes，供
+		// Stop hook 续跑提醒落实为 REQ+TC；fail-open 不改返回码。
+		recordTraceIntake(&in)
+		return 0
 	case "PostToolUse":
 		// fall through 到注入逻辑
 	default:

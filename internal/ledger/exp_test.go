@@ -283,8 +283,8 @@ func TestExpSchemaMigrationV2toV3(t *testing.T) {
 	if err != nil {
 		t.Fatalf("v2 库应迁移后可开: %v", err)
 	}
-	if v, _ := st.MetaValue("schema_version"); v != "3" {
-		t.Fatalf("迁移后版本应为 3: %q", v)
+	if v, _ := st.MetaValue("schema_version"); v != schemaVersion {
+		t.Fatalf("迁移后版本应为 %s: %q", schemaVersion, v)
 	}
 	if r, _ := st.GetReq("REQ-001"); r == nil || r.Title != "旧需求" {
 		t.Fatalf("迁移零丢失失守: %+v", r)
@@ -306,8 +306,8 @@ func TestExpSchemaMigrationV2toV3(t *testing.T) {
 		t.Fatalf("二次 Open 应幂等: %v", err)
 	}
 	defer st2.Close()
-	if v, _ := st2.MetaValue("schema_version"); v != "3" {
-		t.Fatalf("二次 Open 版本应仍为 3: %q", v)
+	if v, _ := st2.MetaValue("schema_version"); v != schemaVersion {
+		t.Fatalf("二次 Open 版本应仍为 %s: %q", schemaVersion, v)
 	}
 }
 
