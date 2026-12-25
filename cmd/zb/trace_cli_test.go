@@ -88,14 +88,14 @@ func TestTraceCLIHelpAndList(t *testing.T) {
 func TestTraceCLIRunFailGate(t *testing.T) {
 	// 沙箱里起不了 Git Bash：替换执行部件按命令字面量模拟 rc/输出。
 	oldExec := traceExecFn
-	traceExecFn = func(_ string, cmd string, _ time.Duration) (int, string) {
+	traceExecFn = func(_ string, cmd string, _ time.Duration) (int, string, bool) {
 		switch cmd {
 		case "false":
-			return 1, ""
+			return 1, "", false
 		case "echo ok":
-			return 0, "ok\n"
+			return 0, "ok\n", false
 		}
-		return 127, "unknown cmd"
+		return 127, "unknown cmd", false
 	}
 	t.Cleanup(func() { traceExecFn = oldExec })
 

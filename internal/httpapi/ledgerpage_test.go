@@ -428,7 +428,11 @@ func TestLedgerCheckpointEndpoint(t *testing.T) {
 	}
 	mockSrc := string(mb)
 	for _, want := range []string{"/checkpoint$", "plan_path", "git_head", "narrative", "dirty", "parsed", "checkpoint",
-		"tests_total", "intakes_open", "gate_status", "snapshots", "last_commit", "reminded"} {
+		"tests_total", "intakes_open", "gate_status", "snapshots", "last_commit", "reminded",
+		// REQ-019 新追踪三接口（/trace、/trace/reqs/{REQ}、/trace/timeline）契约片段
+		"/trace$/", "/trace\\/reqs\\/", "/trace\\/timeline$/",
+		"TRACE_MOCK.trace", "TRACE_MOCK.reqDetail", "TRACE_MOCK.timeline",
+		"status_label", "trigger_label", "last_change", "item_ids", "before_seq", "legacy"} {
 		if !strings.Contains(mockSrc, want) {
 			t.Fatalf("mock.js 缺契约片段 %q", want)
 		}

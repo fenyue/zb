@@ -45,9 +45,11 @@ const traceUsage = `zb trace — 需求-用例追踪 CLI（落项目台账库 <d
                     [--dir D] [--data D]
       更新用例定义
   zb trace run [--req REQ-001] [--only TC-001,TC-002] [--if-exists]
+               [--trigger cli|verify|test|deploy|regress|commit]
                [--dir D] [--timeout 120s] [--data D]
       执行 auto 用例并回写状态/事件；全量通过写回归门状态（commit 前卡点用）；
-      有失败 exit 2；--if-exists 无台账库/无 auto 用例时静默 exit 0（门调用用）
+      有失败 exit 2；--if-exists 无台账库/无 auto 用例时静默 exit 0（门调用用）；
+      --trigger 标注本轮触发来源（缺省 cli，未知值用法错误 exit 2）
   zb trace intake list [--status open|processed|dismissed] [--json] [--dir D] [--data D]
       用户点自动登记清单（UserPromptSubmit 自动写入）
   zb trace intake dismiss <id> [--dir D] [--data D]
@@ -118,7 +120,32 @@ func traceOpen(dir, data string) (*ledger.Store, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+	// 打开台账即按 git 历史补记缺失提交事件（fail-open：失败只 stderr 一行）。
+	if _, berr := st.BackfillCommitEvents(root); berr != nil {
+		fmt.Fprintf(os.Stderr, "WARN: 补记提交事件失败（忽略）: %v\n", berr)
+	}
 	return st, root, nil
+}
+
+// backfillLedgerCommitEvents 打开已存在台账并补记缺失提交事件（serve 异步
+// 调用用；fail-open：失败只 stderr 一行，库不存在/非 git 根静默）。
+func backfillLedgerCommitEvents(dataDir, root string) {
+	st, err := ledger.OpenExisting(dataDir, root)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "zb: 补记提交事件跳过（打开台账失败）: %v\n", err)
+		return
+	}
+	defer st.Close()
+	if merr := st.MigrateErr(); merr != nil {
+		fmt.Fprintf(os.Stderr, "zb: 补记提交事件跳过（台账库结构升级失败）: %v\n", merr)
+		return
+	}
+	if _, berr := st.BackfillCommitEvents(root); berr != nil {
+		fmt.Fprintf(os.Stderr, "zb: 补记提交事件失败（忽略）: %v\n", berr)
+	}
 }
 
 func traceRoot(dir string) (string, error) {
@@ -349,7 +376,11 @@ func unquote(s string) string {
 }
 
 // judgeExpect 按子句判定输出；返回是否通过及原因。
-func judgeExpect(clauses []expectClause, rc int, out string) (bool, string) {
+// 超时一律判失败：超时不是「通过」的合理含义，即使 expect 显式写了 rc=124 也不放行。
+func judgeExpect(clauses []expectClause, rc int, out string, timedOut bool) (bool, string) {
+	if timedOut {
+		return false, fmt.Sprintf("执行超时（rc=%d）", rc)
+	}
 	for _, c := range clauses {
 		switch c.kind {
 		case "rc":
@@ -374,35 +405,62 @@ func judgeExpect(clauses []expectClause, rc int, out string) (bool, string) {
 }
 
 type traceRunOpts struct {
-	Req     string
-	Only    map[string]bool
-	Timeout time.Duration
+	Req         string
+	Only        map[string]bool
+	Timeout     time.Duration
+	Trigger     string // 触发来源（空=cli）；本轮落库记入 test_runs.trigger
+	Fingerprint string // 全量轮次的回归门指纹（取不到为空串）
 }
 
 // runTraceSuite 执行匹配的用例并回写结果（cmdTraceRun 与 task verify 门共用）。
-func runTraceSuite(st *ledger.Store, root string, opt traceRunOpts, out, errOut io.Writer) (pass, fail, manual int, err error) {
+// 逐用例结果先在内存收集，结束后一次 RecordTestRun 单事务落库。
+// 计数口径（页面统计卡统一）：total = pass + fail + skipped；skipped 只含
+// 没有执行的用例（人工用例 + 被 --only 筛掉的）；判定标准解析失败计入 fail，
+// 不再计入 skipped。
+// 落库错误分两类：ErrBackupRotateAfterCommit=数据已提交仅备份轮转失败，stderr
+// 单独提示、不算 recErr（退出码不变）；其余环境故障（缺表/锁超时/IO 等）
+// stderr 报「本轮结果未入库」并作为 recErr 返回（cmdTraceRun 据此 exit 1）。
+func runTraceSuite(st *ledger.Store, root string, opt traceRunOpts, out, errOut io.Writer) (pass, fail, manual int, recErr, err error) {
 	tests, lerr := st.ListTests(opt.Req)
 	if lerr != nil {
-		return 0, 0, 0, lerr
+		return 0, 0, 0, nil, lerr
 	}
 	commit := traceHead(root)
+	trigger := opt.Trigger
+	if trigger == "" {
+		trigger = ledger.TriggerCLI
+	}
+	start := time.Now()
+	skipped := 0
+	matched := make([]string, 0, len(tests))
+	results := make([]ledger.TestResult, 0, len(tests))
 	for _, t := range tests {
 		if len(opt.Only) > 0 && !opt.Only[t.ID] {
+			skipped++ // 被筛掉=没有执行
 			continue
 		}
+		matched = append(matched, t.ID)
 		if t.Kind == ledger.TestKindManual {
 			manual++
+			skipped++
 			fmt.Fprintf(out, "MANUAL %s %s %s\n", t.ID, t.ReqID, t.Title)
 			continue
 		}
 		clauses, perr := parseExpect(t.Expect)
 		if perr != nil {
+			// 解析失败=该用例本轮判定 fail（不是未执行，故不计 skipped）
 			fail++
 			fmt.Fprintf(out, "FAIL %s %s %v\n", t.ID, t.ReqID, perr)
+			results = append(results, ledger.TestResult{
+				TestID: t.ID, ReqID: t.ReqID, Status: ledger.TestStatusFail, RC: -1,
+				Output: "expect 解析失败: " + perr.Error(),
+			})
 			continue
 		}
-		rc, o := traceExecFn(root, t.Cmd, opt.Timeout)
-		ok, why := judgeExpect(clauses, rc, o)
+		t0 := time.Now()
+		rc, o, timedOut := traceExecFn(root, t.Cmd, opt.Timeout)
+		elapsed := time.Since(t0).Milliseconds()
+		ok, why := judgeExpect(clauses, rc, o, timedOut)
 		status := ledger.TestStatusPass
 		if !ok {
 			status = ledger.TestStatusFail
@@ -412,11 +470,39 @@ func runTraceSuite(st *ledger.Store, root string, opt traceRunOpts, out, errOut 
 			pass++
 			fmt.Fprintf(out, "PASS %s %s %s\n", t.ID, t.ReqID, t.Title)
 		}
-		if rerr := st.RecordTestResult(t.ID, status, rc, commit, o); rerr != nil {
-			return pass, fail, manual, fmt.Errorf("回写 %s: %w", t.ID, rerr)
+		results = append(results, ledger.TestResult{
+			TestID: t.ID, ReqID: t.ReqID, Status: status, RC: rc, DurationMs: elapsed, Output: o,
+		})
+	}
+	total := pass + fail + skipped
+	if total > 0 {
+		scope, scopeID := ledger.RunScopeFull, ""
+		if strings.TrimSpace(opt.Req) != "" {
+			scope, scopeID = ledger.RunScopeReq, strings.ToUpper(strings.TrimSpace(opt.Req))
+		} else if len(opt.Only) > 0 {
+			scope, scopeID = ledger.RunScopeOnly, strings.Join(matched, ",")
+		}
+		fp := ""
+		if scope == ledger.RunScopeFull {
+			fp = opt.Fingerprint
+		}
+		run := &ledger.TestRun{
+			Ts: ledger.FormatRFC3339(start), Commit: commit, Scope: scope, ScopeID: scopeID,
+			Trigger: trigger, Total: total, Pass: pass, Fail: fail, Skipped: skipped,
+			DurationMs: time.Since(start).Milliseconds(), Fingerprint: fp, Results: results,
+		}
+		if rerr := st.RecordTestRun(run); rerr != nil {
+			if errors.Is(rerr, ledger.ErrBackupRotateAfterCommit) {
+				// 数据已落库，退出码不变，单独一行提示（去掉哨兵前缀避免重复措辞）
+				reason := strings.TrimPrefix(rerr.Error(), ledger.ErrBackupRotateAfterCommit.Error()+": ")
+				fmt.Fprintf(errOut, "已入库，备份轮转失败：%s\n", reason)
+			} else {
+				fmt.Fprintf(errOut, "ERROR: 测试轮次入库失败（本轮结果未入库）: %v\n", rerr)
+				recErr = rerr
+			}
 		}
 	}
-	return pass, fail, manual, nil
+	return pass, fail, manual, recErr, nil
 }
 
 func cmdTraceRun(args []string) int {
@@ -428,6 +514,7 @@ func cmdTraceRun(args []string) int {
 	req := fs.String("req", "", "只跑该需求的用例")
 	only := fs.String("only", "", "只跑这些用例（逗号分隔）")
 	timeout := fs.Duration("timeout", 120*time.Second, "单条用例超时")
+	trigger := fs.String("trigger", "cli", "触发来源（cli|verify|test|deploy|regress|commit）")
 	ifExists := fs.Bool("if-exists", false, "无台账库/无 auto 用例时静默 exit 0（门调用用）")
 	if err := fs.Parse(progressReorderArgs(fs, args)); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -438,6 +525,11 @@ func cmdTraceRun(args []string) int {
 	}
 	if *timeout <= 0 {
 		fmt.Fprintln(os.Stderr, "ERROR: --timeout 必须大于 0")
+		return 2
+	}
+	trig, trigOK := ledger.NormalizeTrigger(*trigger)
+	if !trigOK {
+		fmt.Fprintf(os.Stderr, "ERROR: --trigger 非法: %q（合法 cli|verify|test|deploy|regress|commit）\n", *trigger)
 		return 2
 	}
 	root, err := traceRoot(*dir)
@@ -460,6 +552,14 @@ func cmdTraceRun(args []string) int {
 		return traceExit(err)
 	}
 	defer st.Close()
+	if merr := st.MigrateErr(); merr != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: 台账库结构升级失败，本轮结果未入库: %v\n", merr)
+		return 1
+	}
+	// 打开台账补记一次（提交门/验收门路径各自独立打开，不重复调用）。
+	if _, berr := st.BackfillCommitEvents(root); berr != nil {
+		fmt.Fprintf(os.Stderr, "WARN: 补记提交事件失败（忽略）: %v\n", berr)
+	}
 	onlySet := map[string]bool{}
 	for _, s := range strings.Split(*only, ",") {
 		if s = strings.ToUpper(strings.TrimSpace(s)); s != "" {
@@ -473,7 +573,9 @@ func cmdTraceRun(args []string) int {
 			fp = f
 		}
 	}
-	passN, failN, manualN, serr := runTraceSuite(st, root, traceRunOpts{Req: *req, Only: onlySet, Timeout: *timeout}, os.Stdout, os.Stderr)
+	passN, failN, manualN, recErr, serr := runTraceSuite(st, root, traceRunOpts{
+		Req: *req, Only: onlySet, Timeout: *timeout, Trigger: trig, Fingerprint: fp,
+	}, os.Stdout, os.Stderr)
 	if serr != nil {
 		fmt.Fprintf(os.Stderr, "ERROR: %v\n", serr)
 		return traceExit(serr)
@@ -489,7 +591,12 @@ func cmdTraceRun(args []string) int {
 		}
 	}
 	if failN > 0 {
+		// 有失败用例恒 exit 2；入库错误已由 runTraceSuite 打印在 stderr
 		return 2
+	}
+	if recErr != nil {
+		// 用例全过但本轮结果未入库（环境故障）：exit 1 明确报错，不静默丢轮次
+		return 1
 	}
 	if passN+failN == 0 {
 		if !full {
@@ -603,6 +710,9 @@ func traceFirstLine(s string, n int) string {
 
 // traceCommitGateShell guard 的 git commit 回归门：有 auto 用例且门未过/
 // 工作树变化 → 返回拒绝原因。DB 缺失/git 异常 fail-open（放行）。
+// 提交门只比对回归门状态（最近一次 zb trace run 的通过记录 + 工作树/用例
+// 指纹），不亲自执行用例，因此不会写入 trigger=commit 的轮次；ledger.TriggerCommit
+// 为预留枚举值（trace_run.go 在另一路并行改动中，注释留在此处说明）。
 func traceCommitGateShell(dataDir, root, command string) (string, bool) {
 	if os.Getenv("ZB_TRACE_GATE") == "off" || strings.Contains(command, "--no-verify") {
 		return "", false
@@ -615,6 +725,10 @@ func traceCommitGateShell(dataDir, root, command string) (string, bool) {
 		return "", false
 	}
 	defer st.Close()
+	if merr := st.MigrateErr(); merr != nil {
+		// 提交门 fail-open：旧库升级失败只提示一行，照旧按既有门状态裁决
+		fmt.Fprintf(os.Stderr, "WARN: 台账库结构升级失败（提交门按 fail-open 继续）: %v\n", merr)
+	}
 	enforced, ok, reason := st.TraceGateVerdict(root)
 	if !enforced || ok {
 		return "", false
@@ -630,6 +744,11 @@ func runTraceGateForVerify(dataDir, root string, timeout time.Duration, out, err
 		return 0 // 无库/不匹配/异常 fail-open
 	}
 	defer st.Close()
+	if merr := st.MigrateErr(); merr != nil {
+		// 验收门 fail-open：旧库升级失败只提示一行并放行，不阻断验收
+		fmt.Fprintf(errOut, "WARN: 台账库结构升级失败（trace 回归门按 fail-open 跳过）: %v\n", merr)
+		return 0
+	}
 	tests, terr := st.ListTests("")
 	if terr != nil {
 		return 0
@@ -645,12 +764,18 @@ func runTraceGateForVerify(dataDir, root string, timeout time.Duration, out, err
 	}
 	fp, _ := st.TraceGateFingerprint(root)
 	fmt.Fprintf(out, "→ trace 回归门（%d 条 auto 用例）\n", auto)
-	passN, failN, manualN, serr := runTraceSuite(st, root, traceRunOpts{Timeout: timeout}, out, errOut)
+	passN, failN, manualN, recErr, serr := runTraceSuite(st, root, traceRunOpts{
+		Timeout: timeout, Trigger: ledger.TriggerVerify, Fingerprint: fp,
+	}, out, errOut)
 	if serr != nil {
 		fmt.Fprintf(errOut, "ERROR: trace: %v\n", serr)
 		return 2
 	}
 	fmt.Fprintf(out, "trace: PASS=%d FAIL=%d MANUAL=%d\n", passN, failN, manualN)
+	if recErr != nil {
+		// 验收门保持 fail-open：用例判定为准，入库失败只留 stderr 提示
+		fmt.Fprintf(errOut, "WARN: trace 回归门入库失败（fail-open，本轮结果未入库）: %v\n", recErr)
+	}
 	if fp != "" && passN+failN > 0 {
 		status := "pass"
 		if failN > 0 {
@@ -666,6 +791,7 @@ func runTraceGateForVerify(dataDir, root string, timeout time.Duration, out, err
 
 // traceExecFn 可替换执行部件：单测在低完整性沙箱里起不了 Git Bash
 // （0xC0000142），用假件验证判定/回写/退出码逻辑；生产恒为 traceExec。
+// 第三个返回值显式标记超时（不靠输出里的 [timeout] 字符串匹配）。
 var traceExecFn = traceExec
 
 // traceBashPath 解析 bash 可执行文件：PATH 找不到时兜底常见 Git Bash 安装
@@ -719,11 +845,11 @@ func traceExecEnv(bashPath string) []string {
 	return append(env, "PATH="+prefix)
 }
 
-// traceExec 在 root 下执行 bash -c cmd，返回退出码与合并输出。
+// traceExec 在 root 下执行 bash -c cmd，返回退出码、合并输出与是否超时。
 // 超时必须杀整棵进程树：Windows 下 CommandContext 只杀 bash 本身，孙进程
 // （如 go test）会继续持有输出管道导致 CombinedOutput 永不返回；Cancel 用
 // taskkill /T 杀树，WaitDelay 兜底强制关闭管道。
-func traceExec(root, cmd string, timeout time.Duration) (int, string) {
+func traceExec(root, cmd string, timeout time.Duration) (int, string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	bashPath := traceBashPath()
@@ -751,9 +877,9 @@ func traceExec(root, cmd string, timeout time.Duration) (int, string) {
 		}
 	}
 	if ctx.Err() == context.DeadlineExceeded {
-		return 124, string(out) + "\n[timeout]"
+		return 124, string(out) + "\n[timeout]", true
 	}
-	return rc, string(out)
+	return rc, string(out), false
 }
 
 // traceHead 取当前 HEAD（失败返回空串，不阻断）。

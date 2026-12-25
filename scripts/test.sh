@@ -169,8 +169,16 @@ run_trace_gate() {
   if ! command -v zb >/dev/null 2>&1; then
     return 0
   fi
-  echo "[test.sh] trace 回归门: zb trace run --if-exists"
-  zb trace run --dir "$PWD" --if-exists --timeout 180s
+  # 兼容旧版 zb：不认识 --trigger 时用法错 exit 2，会打穿 set -e
+  local help_out extra=""
+  help_out=$(zb trace run -h 2>&1 || true)
+  case "$help_out" in
+    *--trigger*) extra="--trigger test" ;;
+    *) echo "[test.sh] 已安装的 zb 不支持 --trigger，本轮按手动来源记录；部署新版后自动带上" ;;
+  esac
+  echo "[test.sh] trace 回归门: zb trace run --if-exists $extra"
+  # extra 为空时有意不加引号（word splitting 展开成零参数）
+  zb trace run --dir "$PWD" --if-exists $extra --timeout 180s
 }
 
 # 包清单闸门（须在 all_pkgs 定义之后）：取不到即中止（rc=3），杜绝空清单流到下游

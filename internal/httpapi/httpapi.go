@@ -232,6 +232,10 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /api/ledger/projects", a.handleLedgerProjects)
 	mux.HandleFunc("GET /api/ledger/projects/{id}/events", a.handleLedgerEvents)
 	mux.HandleFunc("GET /api/ledger/projects/{id}/checkpoint", a.handleLedgerCheckpoint)
+	// 进度台账新只读接口（2026-12-25 REQ-019）：功能点×轮次 / 单功能点详情 / 项目时间线
+	mux.HandleFunc("GET /api/ledger/projects/{id}/trace", a.handleLedgerTracePage)
+	mux.HandleFunc("GET /api/ledger/projects/{id}/trace/reqs/{req}", a.handleLedgerTraceReq)
+	mux.HandleFunc("GET /api/ledger/projects/{id}/trace/timeline", a.handleLedgerTraceTimeline)
 	mux.HandleFunc("GET /api/ledger/projects/{id}", a.handleLedgerProject)
 	mux.HandleFunc("GET /api/ledger/pending", a.handleLedgerPending)
 	mux.HandleFunc("GET /api/trend/events", a.handleTrendEvents)

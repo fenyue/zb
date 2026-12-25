@@ -65,9 +65,10 @@ func cmdHookStop(args []string) int {
 
 // hookStopRun 与进程壳分离的 IO 核（测试注入 stdin/stdout 与机械态采集
 // 依赖）。返回码恒 0：flag 错误、stdin 读失败、JSON 破损、判定异常全部
-// 静默放行。判定顺序（领域致命项 2）：熔断 → 子代理守卫 → 缺口提醒/双门 →
-// 机械态落库——熔断 =true 时全部跳过（拦停续跑后的第二次 Stop 直接放行，
-// 客户端 3 次上限外的硬保险）。commit 覆盖检查分支已退役（2026-11-16 M2，
+// 静默放行。判定顺序（领域致命项 2）：熔断 → 子代理守卫 → 用户点门 →
+// 缺口提醒 → 双门+拍板守卫 → 机械态落库——熔断 =true 时全部跳过（拦停续跑后
+// 的第二次 Stop 直接放行，客户端 3 次上限外的硬保险）。任一 block 出口都会
+// 并入拍板守卫的提醒（blockWith，2026-12-25）。commit 覆盖检查分支已退役（2026-11-16 M2，
 // b6f7648 误拦源）：进度留痕改由链末自动机械态承接，模型零负担。
 func hookStopRun(args []string, stdin io.Reader, stdout io.Writer, deps *cpDeps) (code int) {
 	defer func() {
@@ -106,15 +107,26 @@ func hookStopRun(args []string, stdin io.Reader, stdout io.Writer, deps *cpDeps)
 	// 双门→机械态；守卫耗时计入 stopProbeBudget（由注册超时推导），其单步
 	// 时限取 min(包内默认 1s, bud.left())，bud 耗尽则跳过守卫 fail-open。
 	bud := newCPBudget()
+	// ZCode 客户端库路径（子代理守卫/双门/拍板守卫共用；缺省自动解析）。
+	dbPath := *dbFlag
+	if dbPath == "" {
+		dbPath = deliveryguard.DefaultDBPath()
+	}
+	// 统一 block 出口（2026-12-25 评审）：拍板守卫同时命中就把提醒并进同一
+	// 条 reason——熔断保证每回合只拦一次，前置门先拦的话第二次 Stop 已
+	// 熔断，拍板提醒就永远说不出口（用户点门先拦→模型只去登记需求、照样
+	// 以「等你拍板」收尾）。追加有封顶等待，超时/异常=不追加，主提醒不受
+	// 影响。
+	blockWith := func(reason string) int {
+		return writeBlock(stdout, deliveryguard.MergeReason(reason,
+			approvalNudge(dbPath, ev.sessionID(), ev.finalText(), bud)))
+	}
 	// 子代理未决后台 Bash 守卫（2026-12-22）：已终止子代理仍有未收到完成
 	// 通知的后台 Bash → block 一次，要求主模型先等待/读取结果再收尾。置于
 	// GapNote/deliveryguard 之前早返回（不落 checkpoint）；RunContext 内任何
 	// 异常/缺库/超时/坏 part JSON 一律 fail-open 放行。
 	if left := bud.left(); left > 0 && ev.sessionID() != "" {
-		sguardDB := *dbFlag
-		if sguardDB == "" {
-			sguardDB = deliveryguard.DefaultDBPath()
-		}
+		sguardDB := dbPath
 		sguardTasks := *tasksIndexFlag
 		if sguardTasks == "" {
 			sguardTasks = subagentguard.DeriveTasksIndexPath(sguardDB)
@@ -128,7 +140,7 @@ func hookStopRun(args []string, stdin io.Reader, stdout io.Writer, deps *cpDeps)
 			blocked, sreason := subagentGuardRun(gctx, sguardDB, sguardTasks, ev.sessionID(), os.Stderr)
 			gcancel()
 			if blocked {
-				return writeBlock(stdout, sreason)
+				return blockWith(sreason)
 			}
 		}
 	}
@@ -147,7 +159,7 @@ func hookStopRun(args []string, stdin io.Reader, stdout io.Writer, deps *cpDeps)
 	if ev.Cwd != "" && ev.sessionID() != "" {
 		if l := bud.left(); l > 0 {
 			if it, ierr := ledger.TakeIntakeToRemind(ledgerDir, ev.Cwd, ev.sessionID()); ierr == nil && it != nil {
-				return writeBlock(stdout, traceIntakeBlockReason(it))
+				return blockWith(traceIntakeBlockReason(it))
 			}
 		}
 	}
@@ -162,18 +174,15 @@ func hookStopRun(args []string, stdin io.Reader, stdout io.Writer, deps *cpDeps)
 	}
 	if gap != "" {
 		if ledger.RemindAllow(ledgerDir, ev.sessionID(), time.Now()) {
-			return writeBlock(stdout, gap)
+			return blockWith(gap)
 		}
 	}
-	// 双门分支（2026-11-08，保留项：commit 覆盖检查已退役，双门与 GapNote
-	// 不动）。db 路径缺省自动解析；Run 内一切异常 fail-open 放行，绝不卡死
-	// 会话。
-	dbPath := *dbFlag
-	if dbPath == "" {
-		dbPath = deliveryguard.DefaultDBPath()
-	}
-	if blocked, dreason := deliveryguard.Run(dbPath, ev.sessionID(), ev.finalText(), os.Stderr); blocked {
-		return writeBlock(stdout, dreason)
+	// 双门 + 末段拍板守卫（2026-11-08 / 2026-12-25）：一次取数依次判定，
+	// 命中合并成一条 reason（双门先拦后续跑照样可能以「等你拍板」收尾）。
+	// 双门语义不变（commit 覆盖检查 2026-11-16 已退役）；RunGates 内一切
+	// 异常 fail-open 放行，绝不卡死会话。
+	if reason := deliveryguard.RunGates(dbPath, ev.sessionID(), ev.finalText(), os.Stderr); reason != "" {
+		return writeBlock(stdout, reason)
 	}
 	// M2 自动机械态（判定链末尾追加，设计「写路径 1」）：采集 {session, ts,
 	// git HEAD, dirty 数, task/ 最新计划} 落 kind=checkpoint 事件。全 fail-
@@ -430,6 +439,45 @@ func waitStopCheckpoint(dataDir, cwd, session string, deps *cpDeps, warn io.Writ
 		fmt.Fprintln(os.Stderr, "Stop 探测降级: 机械态超预算，放弃等待（fail-open）")
 	}
 	return finished
+}
+
+// approvalMergeCap 前置门 block 出口追加拍板提醒的等待上限：取数通常几毫秒，
+// 上限只为库被写锁占满时不拖垮主提醒（主 block 输出若越过注册超时会被
+// ZCode 整条丢弃）。
+const approvalMergeCap = 1200 * time.Millisecond
+
+// approvalNudge 前置门已决定 block 时取拍板守卫结论（命中=追加文案）。
+// 等待封顶 min(approvalMergeCap, 剩余预算−输出预留)；预算不足或超时返回
+// 空（不追加）。后台取数 goroutine 只读，进程退出即消亡。
+func approvalNudge(dbPath, sessionID, final string, bud *cpBudget) string {
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(dbPath) == "" {
+		return ""
+	}
+	wait := approvalMergeCap
+	if l := bud.left() - stopOutputReserve; l < wait {
+		wait = l
+	}
+	if wait < 50*time.Millisecond {
+		return ""
+	}
+	ch := make(chan string, 1)
+	go func() {
+		blocked, reason := deliveryguard.RunApproval(dbPath, sessionID, final, os.Stderr)
+		if blocked {
+			ch <- reason
+			return
+		}
+		ch <- ""
+	}()
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case r := <-ch:
+		return r
+	case <-timer.C:
+		fmt.Fprintln(os.Stderr, "Stop 探测降级: 拍板提醒取数超时，不追加（fail-open）")
+		return ""
+	}
 }
 
 // head8 sha 前 8 位（dedup 键形态约定；不足原样）。

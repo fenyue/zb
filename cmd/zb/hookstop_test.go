@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"zb/internal/checkpoint"
+	"zb/internal/ledger"
 )
 
 // TestHookStopStates 退役后收敛态（M2）：熔断/空 stdin/破损 JSON/非法参数
@@ -128,6 +129,74 @@ func newDeliveryDB(t *testing.T, userText, finalText string) string {
 	return dbPath
 }
 
+// TestHookStopBlockMergesApproval 评审修复（2026-12-25）：前置门先 block 时
+// 拍板提醒并进同一条 reason——否则第二次 Stop 已熔断，模型只去登记用户点、
+// 照样以「等你拍板」收尾，拍板守卫永远轮不到。末段无等待措辞时 reason 不变。
+func TestHookStopBlockMergesApproval(t *testing.T) {
+	repo := t.TempDir() // 非 git 目录：避免 GapNote 抢答，聚焦用户点门
+	data := t.TempDir()
+	st, err := ledger.Open(data, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 两个用户点：每个子用例各消耗一次提醒（TakeIntakeToRemind 置 reminded=1）。
+	for _, p := range []string{"把用户点自动登记成需求并建用例", "拍板守卫的提醒要并进前置门"} {
+		if _, _, err := st.RecordIntake("sess-dg", p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.Close()
+	cases := []struct {
+		name        string
+		final       string
+		wantIntake  bool
+		wantApprove bool
+	}{
+		{"用户点门+拍板同回合→一条 reason 说两件事", "方案如上，等你拍板后我写计划。", true, true},
+		{"仅用户点门→reason 不追加", "已经全部做完并提交。", true, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			db := newDeliveryDB(t, "帮我看看这个功能", c.final)
+			stdin := `{"cwd":` + quoteJSON(filepath.ToSlash(repo)) + `,"session_id":"sess-dg"}`
+			args := []string{"--data", data, "--db", db}
+			var out bytes.Buffer
+			code := hookStopRun(args, strings.NewReader(stdin), &out, nil)
+			if code != 0 {
+				t.Fatalf("Stop hook 恒 exit 0，得 %d", code)
+			}
+			var m map[string]any
+			if err := unmarshalStrict(strings.TrimSuffix(out.String(), "\n"), &m); err != nil {
+				t.Fatalf("stdout 非单行 JSON: %v（%q）", err, out.String())
+			}
+			if len(m) != 2 || m["decision"] != checkpoint.DecisionBlock {
+				t.Fatalf("应 block: %q", out.String())
+			}
+			reason, _ := m["reason"].(string)
+			if got := strings.Contains(reason, "需求-用例追踪"); got != c.wantIntake {
+				t.Fatalf("用户点提醒有无=%v，期望 %v: %q", got, c.wantIntake, reason)
+			}
+			if got := strings.Contains(reason, "不要停在拍板"); got != c.wantApprove {
+				t.Fatalf("拍板提醒有无=%v，期望 %v: %q", got, c.wantApprove, reason)
+			}
+		})
+	}
+}
+
+// TestHookStopDeliveryApprovalMerge 双门与拍板守卫同回合命中→一条 reason。
+func TestHookStopDeliveryApprovalMerge(t *testing.T) {
+	db := newDeliveryDB(t, "给我命令", "命令见上一条消息，要不要我直接贴出来？")
+	var out bytes.Buffer
+	code := hookStopRun([]string{"--db", db},
+		strings.NewReader(`{"cwd":"/plain","session_id":"sess-dg"}`), &out, nil)
+	if code != 0 || !strings.Contains(out.String(), "折叠") || !strings.Contains(out.String(), "不要停在拍板") {
+		t.Fatalf("双门+拍板应合并进一条 block: code=%d out=%q", code, out.String())
+	}
+	if strings.Count(strings.TrimSpace(out.String()), "\n") != 0 {
+		t.Fatalf("stdout 须单行 JSON: %q", out.String())
+	}
+}
+
 // TestHookStopDeliveryGate 双门挂点用例：t76 形态拦（reason 含「折叠」）/
 // 末段有 fence 放/词表未中放/熔断优先/db 缺失 fail-open/无 session 短路/
 // camel 键容错。原「checkpoint 命中优先于双门」用例随分支退役删除（M2）。
@@ -210,6 +279,74 @@ func TestHookStopDeliveryGate(t *testing.T) {
 			reason, _ := m["reason"].(string)
 			if !strings.Contains(reason, c.wantReason) {
 				t.Fatalf("reason 缺 %q: %v", c.wantReason, m["reason"])
+			}
+		})
+	}
+}
+
+// TestHookStopApprovalGate 末段拍板守卫挂点用例（2026-12-25）：末段以
+// 「等你拍板/建议下一步」收尾且用户未说不实施 → block（reason 含「拍板」）；
+// 用户明确要求不实施/普通完成汇报 → 零输出放行；熔断优先。
+func TestHookStopApprovalGate(t *testing.T) {
+	blockDB := newDeliveryDB(t, "还是全部审核一遍，看看是不是足够方便简洁",
+		"报告……\n## 建议下一步（批34 候选，按性价比排序，等你拍板）")
+	noImplDB := newDeliveryDB(t, "先不用直接游戏上做改进，你先去研究",
+		"研究阶段全部完成。开工改进前，三个决定需要你拍板。")
+	normalDB := newDeliveryDB(t, "帮我修这个 bug", "已经修好并提交，测试全部通过。")
+	cases := []struct {
+		name      string
+		args      []string
+		stdin     string
+		wantBlock bool
+	}{
+		{
+			name:      "拍板收尾→拦停续跑",
+			args:      []string{"--db", blockDB},
+			stdin:     `{"cwd":"/plain","session_id":"sess-dg"}`,
+			wantBlock: true,
+		},
+		{
+			name:      "用户明确要求不实施→放行",
+			args:      []string{"--db", noImplDB},
+			stdin:     `{"cwd":"/plain","session_id":"sess-dg"}`,
+			wantBlock: false,
+		},
+		{
+			name:      "普通完成汇报→放行",
+			args:      []string{"--db", normalDB},
+			stdin:     `{"cwd":"/plain","session_id":"sess-dg"}`,
+			wantBlock: false,
+		},
+		{
+			name:      "熔断优先于拍板守卫→零输出",
+			args:      []string{"--db", blockDB},
+			stdin:     `{"cwd":"/plain","session_id":"sess-dg","stop_hook_active":true}`,
+			wantBlock: false,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var out bytes.Buffer
+			code := hookStopRun(c.args, strings.NewReader(c.stdin), &out, nil)
+			if code != 0 {
+				t.Fatalf("恒 exit 0，得 %d", code)
+			}
+			if !c.wantBlock {
+				if out.Len() != 0 {
+					t.Fatalf("应放行零输出，得 %q", out.String())
+				}
+				return
+			}
+			var m map[string]any
+			if err := unmarshalStrict(strings.TrimSuffix(out.String(), "\n"), &m); err != nil {
+				t.Fatalf("stdout 非 JSON: %v（%q）", err, out.String())
+			}
+			if len(m) != 2 || m["decision"] != checkpoint.DecisionBlock {
+				t.Fatalf("严格两键 block JSON 不符: %v", m)
+			}
+			reason, _ := m["reason"].(string)
+			if !strings.Contains(reason, "拍板") {
+				t.Fatalf("reason 缺「拍板」: %v", m["reason"])
 			}
 		})
 	}

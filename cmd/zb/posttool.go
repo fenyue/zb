@@ -631,14 +631,26 @@ const (
 	// hookLockTimeout 同值）：实际取 min(本值, 剩余预算)，锁等待计入总预算
 	// （R1 D3——固定空等 2s/笔会击穿 5000ms 注册上限）。
 	ledgerLockMax = 2 * time.Second
+	// deployEffectWindow 效果判定时效窗：当前 exe 修改时间早于 now-6h 说明
+	// 不是刚部署的，跳过开库/查 git（避免每次工具调用都做效果判定）。
+	deployEffectWindow = 6 * time.Hour
+	// deployMtimeSkew exe 修改时间允许比 now 晚多少仍算窗内（见 recordDeployByExe）。
+	deployMtimeSkew = 2 * time.Second
 )
 
+// deployedRevision 当前运行 exe 构建提交来源（包级变量便于测试注入替身）。
+var deployedRevision = ledger.DeployedBuildRevision
+
 // recordLedgerCommit git commit/deploy 自动入台账 events 表：
-// ①tool_name=Bash 且命令过 token 判定（切段跳全局选项后首动词=commit，
-// 禁裸子串；deploy=命令含 deploy 且 response 无 FAIL/ERROR）；
-// ②权威值重执行 `git -C <cwd> log -1`（禁解析 -m 文本，避 #249a 形态）；
-// ③300s 时效窗（|now-commit_ct|>300s 判非本次产物丢弃）；
-// ④项目台账库存在才写（未建库静默=零副作用），dedup 由库侧 UNIQUE 收敛。
+// ①commit 判定：tool_name=Bash 且命令过 token 判定（切段跳全局选项后首
+// 动词=commit，禁裸子串）；
+// ②deploy 效果判定优先：当前运行 exe 嵌入的构建提交属于 cwd 仓库、exe
+// 6h 内修改过且尚未记录 deploy:<rev> → deploy:<rev>（via=exe，不受
+// tool_name 限制）；兜底是词级命令判定（Bash command 或 run_exec 的
+// exe+args，response 无 FAIL/ERROR）→ deploy:<HEAD>（via=cmd）；
+// ③权威值重执行 `git -C <cwd> log -1`（禁解析 -m 文本，避 #249a 形态）；
+// ④commit 300s 时效窗（|now-commit_ct|>300s 判非本次产物丢弃）；
+// ⑤项目台账库存在才写（未建库静默=零副作用），dedup 由库侧 UNIQUE 收敛。
 // 全程 fail-open：判定不中静默，失败 stderr 一行，panic recover。
 func recordLedgerCommit(raw []byte, dataDir string, warn io.Writer, now time.Time) {
 	defer func() {
@@ -651,25 +663,32 @@ func recordLedgerCommit(raw []byte, dataDir string, warn io.Writer, now time.Tim
 		SessionID string `json:"session_id"`
 		Cwd       string `json:"cwd"`
 		ToolInput struct {
-			Command string `json:"command"`
+			Command string          `json:"command"`
+			Exe     string          `json:"exe"`
+			Args    json.RawMessage `json:"args"`
 		} `json:"tool_input"`
 		ToolResponse json.RawMessage `json:"tool_response"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return
 	}
-	if p.ToolName != "Bash" || strings.TrimSpace(p.Cwd) == "" {
+	if strings.TrimSpace(p.Cwd) == "" {
 		return
 	}
-	isCommit := ledger.IsGitCommitCommand(p.ToolInput.Command)
-	isDeploy := !isCommit && ledger.IsDeployCommand(p.ToolInput.Command) &&
+	isCommit := p.ToolName == "Bash" && ledger.IsGitCommitCommand(p.ToolInput.Command)
+	// 命令判定输入：Bash 的 command，或 run_exec 的 exe+args 拼成命令行
+	// 走同一套词级判定（commit 判定仍只看 Bash）。
+	cmd := ""
+	if p.ToolName == "Bash" {
+		cmd = p.ToolInput.Command
+	} else if strings.TrimSpace(p.ToolInput.Exe) != "" {
+		cmd = strings.TrimSpace(p.ToolInput.Exe + " " + strings.Join(parseToolArgs(p.ToolInput.Args), " "))
+	}
+	isDeploy := !isCommit && cmd != "" && ledger.IsDeployCommand(cmd) &&
 		!ledger.ResponseSignalsFailure(p.ToolResponse)
-	if !isCommit && !isDeploy {
-		return
-	}
 	// 预算从进入 git 取数面开始计时：commit 的 log/diff-tree 与 deploy 的
-	// log -1 共用同一截止时间；每次调用前取 min(5s, 剩余)，剩余 ≤0 即放弃
-	// 后续 git 调用（fail-open，stderr 一行）。
+	// 效果/命令判定共用同一截止时间；每次调用前取 min(5s, 剩余)，剩余 ≤0
+	// 即放弃后续 git 调用（fail-open，stderr 一行）。
 	deadline := time.Now().Add(ledgerGitBudget)
 	gitTimeout := func(max time.Duration) time.Duration {
 		rem := time.Until(deadline)
@@ -748,29 +767,106 @@ func recordLedgerCommit(raw []byte, dataDir string, warn io.Writer, now time.Tim
 		}
 		return
 	}
+	// ①效果判定优先（不受 tool_name 限制）：当前 exe 刚部署且构建提交属于
+	// cwd 仓库 → 记 deploy:<rev>（via=exe）。命中即返回，不再走命令判定。
+	if recordDeployByExe(dataDir, p.Cwd, p.SessionID, warn, now, deadline, gitTimeout, budgetExhausted) {
+		return
+	}
+	// ②命令判定兜底（两步都没命中时直接返回：不开库、不调 git）。
+	if !isDeploy {
+		return
+	}
 	timeout := gitTimeout(5 * time.Second)
 	if timeout <= 0 {
 		budgetExhausted(nil)
 		return
 	}
-	sha, ct, subject, err := ledger.GitHead(p.Cwd, timeout)
+	sha, _, _, err := ledger.GitHead(p.Cwd, timeout)
 	if err != nil {
 		if !budgetExhausted(err) {
 			warnOne(warn, "zb posttool: ledger git log 失败（fail-open）: "+err.Error())
 		}
 		return
 	}
-	// deploy 事件只记 sha（RecordDeploy 无 files 参数，R1 D4）：不再额外起
-	// 一次 diff-tree 白耗共享预算。
+	// deploy 事件只记 sha（无 files 参数，R1 D4）：不再额外起一次 diff-tree
+	// 白耗共享预算。
 	rem := time.Until(deadline)
 	if rem <= 0 {
 		warnOne(warn, "zb posttool: ledger 预算耗尽，跳过 deploy 入库（fail-open）")
 		return
 	}
-	if err := ledger.RecordHookEventWithTimeout(dataDir, p.Cwd, sha, ct, subject, p.SessionID,
-		nil, true, min(ledgerLockMax, rem)); err != nil {
+	if err := ledger.RecordDeployEventWithTimeout(dataDir, p.Cwd, sha, p.SessionID, "cmd", false, min(ledgerLockMax, rem)); err != nil {
 		warnOne(warn, "zb posttool: ledger 入库放弃（fail-open）: "+err.Error())
 	}
+}
+
+// recordDeployByExe 效果判定：当前运行 exe 的构建提交属于 cwd 仓库、exe
+// 修改时间在 deployEffectWindow 内且尚未记录 deploy:<rev> → 记一条 deploy
+// 事件（via=exe，modified=构建时是否含未提交改动）。返回 true 表示已记录
+// （调用方不再走命令判定）；false 表示未命中/放弃。
+func recordDeployByExe(dataDir, cwd, sessionID string, warn io.Writer, now time.Time,
+	deadline time.Time, gitTimeout func(time.Duration) time.Duration, budgetExhausted func(error) bool) bool {
+	rev, modified, ok := deployedRevision()
+	if !ok {
+		return false
+	}
+	exePath, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	fi, err := os.Stat(exePath)
+	if err != nil {
+		return false
+	}
+	// 时效窗取半开区间 [−容差, 6h)：恰好 6h 不算「刚部署」；exe 修改时间明显
+	// 在 now 之后（时钟回拨/拷来的文件带未来时间戳）同样不算——负时差若放行，
+	// 此后长达那段「未来」时长都会被当成刚部署。容差吸收 FAT 系 2 秒时间戳
+	// 粒度（便携包放 U 盘时，拷完立刻启动，修改时间可能被进位到未来 2 秒内）。
+	age := now.Sub(fi.ModTime())
+	if age < -deployMtimeSkew || age >= deployEffectWindow {
+		return false
+	}
+	if time.Until(deadline) <= 0 {
+		return false
+	}
+	exists, err := ledger.HasHookEvent(dataDir, cwd, "deploy:"+rev)
+	if err != nil || exists {
+		return false
+	}
+	timeout := gitTimeout(5 * time.Second)
+	if timeout <= 0 {
+		budgetExhausted(nil)
+		return false
+	}
+	sha, _, _, err := ledger.GitCommitInfo(cwd, rev, timeout)
+	if err != nil {
+		// rev 不属于当前仓库=当前项目不是该 exe 的源码仓库：静默放弃；
+		// 仅预算耗尽时留痕。
+		budgetExhausted(err)
+		return false
+	}
+	rem := time.Until(deadline)
+	if rem <= 0 {
+		warnOne(warn, "zb posttool: ledger 预算耗尽，跳过 deploy 入库（fail-open）")
+		return false
+	}
+	if err := ledger.RecordDeployEventWithTimeout(dataDir, cwd, sha, sessionID, "exe", modified, min(ledgerLockMax, rem)); err != nil {
+		warnOne(warn, "zb posttool: ledger 入库放弃（fail-open）: "+err.Error())
+	}
+	return true
+}
+
+// parseToolArgs 解析 tool_input.args（run_exec 的字符串数组）；形态不符返回
+// nil（fail-open：该工具不走命令判定）。
+func parseToolArgs(raw json.RawMessage) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var args []string
+	if json.Unmarshal(raw, &args) != nil {
+		return nil
+	}
+	return args
 }
 
 // warnOne stderr 一行（warn 为 nil 时静默——测试注入空 writer 口径）。

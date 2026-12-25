@@ -2410,31 +2410,61 @@ tr.lat-turn.open td { box-shadow: inset 3px 0 0 var(--ink-hi); }
 @media (max-width: 62rem) { .perfrank-grid { grid-template-columns: 1fr; } }
 
 /* ============================================================
-   项目台账页（/projects，2026-11-16 REQ-001）——色值全走 :root 令牌
-   （琥珀=未决警示、teal 绿=已交付/已验收、石板灰=搁置/作废），布局
-   rem 化与全站一致；表格 CSS ellipsis（table-layout fixed + span 层）。
+   进度台账页（/projects，2026-12-25 REQ-019 重做）——色值全走 :root 令牌，
+   字号三档（表头/辅助 0.75rem=12px、正文与表格 0.875rem=14px、卡片标题
+   0.9375rem=15px），行悬停淡青高亮；表格 table-layout: fixed，仅轮次区
+   表格容器（.lg-tscroll）允许横向滚动，文字列单行省略（span + title）。
    ============================================================ */
-.lgchips { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.75rem 0; }
+/* 内容区放宽到 96rem（窄屏仍自适应）；顶栏对齐同宽 */
+body[data-page="projects"] .container { max-width: 96rem; }
+body[data-page="projects"] .topbar-inner { max-width: 96rem; }
+.lg-headact { display: flex; align-items: center; gap: 0.5rem; }
+.lg-topbar { display: flex; align-items: center; gap: 1rem; margin: 0 0 1rem; min-width: 0; }
+/* 项目切换条：单行横向滚动（只列有功能点/缺陷的项目） */
+.lgchips {
+  display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 0.5rem;
+  flex: 1 1 auto; min-width: 0; padding-bottom: 0.25rem; scrollbar-width: thin;
+}
 .lg-chip {
+  flex: none;
   display: inline-flex; align-items: center; gap: 0.4rem;
-  font-family: var(--font); font-size: 0.84375rem; color: var(--ink);
+  font-family: var(--font); font-size: 0.875rem; color: var(--ink);
   background: var(--card-bg); border: 1px solid var(--card-border);
   border-radius: 999px; padding: 0.35rem 0.8rem; cursor: pointer;
   transition: border-color 160ms, box-shadow 160ms;
-  max-width: 20rem;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 14rem;
 }
-.lg-chip .pill { font-size: 0.6875rem; padding: 0.05rem 0.45rem; }
+.lg-chip .pill { font-size: 0.75rem; padding: 0.05rem 0.45rem; flex: none; }
 .lg-chip:hover { border-color: var(--card-border-hover); box-shadow: 0 0 12px rgba(var(--cyan-rgb), .12); }
 .lg-chip.active {
   border-color: rgba(var(--cyan-rgb), .55);
   color: var(--cyan-b);
   box-shadow: 0 0 14px rgba(var(--cyan-rgb), .18);
 }
-.lg-chip-skel { display: inline-block; width: 16rem; height: 2.1rem; border-radius: 999px; }
-.lglayout { display: grid; grid-template-columns: minmax(0, 1fr) 21rem; gap: 0.9rem; align-items: start; }
+.lg-chip-skel { display: inline-block; width: 16rem; height: 2.1rem; border-radius: 999px; flex: none; }
+.lglayout { display: grid; grid-template-columns: minmax(0, 1fr) 21rem; gap: 1rem; align-items: start; }
 @media (max-width: 62rem) { .lglayout { grid-template-columns: 1fr; } }
 .lgmain, .lgaside { min-width: 0; }
 .lgaside .sub { margin-bottom: 0.4rem; }
+.lg-bottom { margin-top: 1rem; }
+/* 页签分组（REQ-019 分组改造）：复用 .tabs 视觉语言，只补数量徽标与页签条间距；
+   显隐只用 hidden 属性（见下方 [hidden] 兜底），无位移动画。 */
+.lgtabs { margin: 0 0 1rem; }
+.lgtabs .cnt {
+  margin-left: 0.35rem; font-family: var(--mono); font-size: 0.75rem;
+  color: var(--ink-dim); font-weight: 400;
+}
+.lgtabs .cnt.warn { color: var(--amber); font-weight: 600; }
+#lg-main[hidden], #lg-tests[hidden], #lg-timeline[hidden], #lg-aside[hidden] { display: none; }
+.lg-aside-panel { min-width: 0; }
+.lg-aside-panel .lg-bottom { margin-top: 0; }
+/* 未决与续接：两卡并排保留；窄于 1100px 上下排 */
+@media (max-width: 68.75rem) { .lg-aside-panel .lglayout { grid-template-columns: 1fr; } }
+.lgmain .card-head h2, .lgdetail .card-head h2, .lgtests .card-head h2, .lgtl .card-head h2, .lg-bottom .card-head h2 { font-size: 0.9375rem; }
+.lg-projsub {
+  font-size: 0.75rem; color: var(--ink-dim); font-family: var(--mono);
+  min-width: 0; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .lgtable { table-layout: fixed; }
 /* 列宽契约类（v19 自 app.js 模板串内联 width 迁入——HTML 零内联样式）：
    w-* 为三表 th 共用/专有档位；pending 表 td 用 wp- 前缀（该表同挂
@@ -2455,12 +2485,301 @@ tr.lat-turn.open td { box-shadow: inset 3px 0 0 var(--ink-hi); }
 .lgpend .wp-sev { width: 5rem; }
 .lgpend .wp-id { width: 5.5rem; }
 /* 标题/说明类长文本列：span 层 ellipsis（全名走 title 悬停，禁 JS 截断） */
-.lgtable .lg-ell {
-  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+.lg-ell {
+  display: block; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
 }
-.lgtable td { overflow: hidden; }
+.lgtable td, .lgtable th { overflow: hidden; white-space: nowrap; }
 .lgpend .lg-pendrow { cursor: pointer; }
 .lgpend .lg-pendrow:hover td { background: rgba(var(--cyan-rgb), .07); }
+.lg-muted { color: var(--ink-mute); }
+
+/* 页面内错误条（琥珀色）：接口 error 非空/请求失败 */
+.lg-error {
+  margin: 0 0 1rem; padding: 0.65rem 0.9rem;
+  border-radius: var(--radius); border: 1px solid rgba(var(--amber-rgb), .45);
+  background: rgba(var(--amber-rgb), .10); color: var(--warn-hi);
+  font-size: 0.875rem; line-height: 1.6; word-break: break-word;
+}
+.lg-error[hidden] { display: none; }
+
+/* —— 轮次翻页条 —— */
+.lg-roundbar { display: flex; justify-content: flex-end; min-height: 1.9rem; margin-bottom: 0.5rem; }
+.lg-roundctl { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.lg-roundinfo { font-size: 0.75rem; color: var(--ink-dim); white-space: nowrap; margin-right: 0.25rem; }
+.lg-roundctl .btn.sm { font-size: 0.75rem; }
+.lg-toggle.active {
+  color: var(--active-ink);
+  background: linear-gradient(135deg, rgba(var(--cyan-rgb), .24), rgba(var(--indigo-rgb), .26));
+  border-color: rgba(var(--cyan-rgb), .50);
+  box-shadow: inset 0 0 12px rgba(var(--cyan-rgb), .16);
+}
+.lg-norounds { font-size: 0.75rem; color: var(--ink-dim); padding: 0.25rem 0 0.5rem; }
+
+/* —— 轮次区表格容器：全页唯一允许横向滚动的地方（主表/矩阵） —— */
+.lg-tscroll { max-width: 100%; overflow-x: auto; }
+
+/* —— 主表「功能点 × 测试轮次」 —— */
+.lgmaintable { table-layout: fixed; width: 100%; font-size: 0.875rem; }
+.lgmaintable thead th {
+  font-size: 0.75rem; color: var(--ink-mute); font-weight: 600;
+  padding: 0.45rem 0.625rem; vertical-align: bottom;
+}
+.lgmaintable tbody td {
+  height: 3rem; padding: 0.5rem 0.625rem; vertical-align: middle;
+  white-space: nowrap; overflow: hidden;
+}
+/* 列宽自适应（REQ-019 分组改造）：功能点/最近变化随视口伸缩（clamp），状态/用例/
+   关联提交/轮次保持固定 rem；app.js roundWindowForWidth 按同口径算放得下的轮次数
+   N（扣五列余宽 ÷ 7rem，向下取整，最少 2），放不下才横滚 + 首列吸左。 */
+.lgmaintable .lgc-item { width: clamp(18rem, 32vw, 36rem); }
+.lgmaintable .lgc-status { width: 5.5rem; }
+.lgmaintable .lgc-tests { width: 5.5rem; }
+.lgmaintable .lgc-commit { width: 7rem; }
+.lgmaintable .lgc-change { width: clamp(12rem, 16vw, 17rem); }
+.lgmaintable .lgc-round { width: 7rem; text-align: center; }
+.lgmaintable th.lgc-round { padding-left: 0.25rem; padding-right: 0.25rem; }
+.lg-rh1 { font-size: 0.75rem; color: var(--ink); font-weight: 600; white-space: nowrap; overflow: hidden; }
+.lg-rhsha { margin-left: 0.3rem; font-family: var(--mono); font-size: 0.6875rem; font-weight: 400; color: var(--ink-2); text-transform: none; }
+.lg-rh2 { font-size: 0.6875rem; color: var(--ink-mute); font-family: var(--mono); font-weight: 400; white-space: nowrap; margin-top: 0.15rem; }
+/* 轮次表头触发来源单字标记（手=手动/验=验收重跑/测=测试脚本/部=部署前/回=回归脚本/
+   史=历史推算/同=同步补录/提=提交门）：中性弱化底色不抢眼，全称仍在表头 title 里。 */
+.lg-rhtrig {
+  margin-left: 0.3rem; padding: 0 0.25rem;
+  font-family: var(--font); font-size: 0.6875rem; line-height: 1.25;
+  color: var(--ink-2); background: rgba(var(--slate-rgb), .22);
+  border: 1px solid rgba(var(--slate-rgb), .35); border-radius: 0.25rem;
+}
+.lg-itemcell { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+.lg-reqid { flex: none; font-size: 0.75rem; color: var(--cyan-b); }
+.lg-itemcell .lg-ell { flex: 1 1 auto; }
+.lg-chgcell { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+.lg-chg-ts { flex: none; font-size: 0.75rem; color: var(--ink-dim); }
+.lg-chgcell .lg-ell { flex: 1 1 auto; color: var(--ink-2); }
+.lg-subcnt { color: var(--ink-dim); font-size: 0.75rem; }
+.lg-roundcell { display: inline-flex; align-items: center; justify-content: center; gap: 0.35rem; white-space: nowrap; }
+.lg-dot { display: inline-block; flex: none; width: 0.55rem; height: 0.55rem; border-radius: 50%; }
+.lg-dot.ok { background: var(--teal); box-shadow: 0 0 8px rgba(var(--teal-rgb), .55); }
+.lg-dot.part { background: var(--amber); box-shadow: 0 0 8px rgba(var(--amber-rgb), .55); }
+.lg-dot.bad { background: var(--rose); box-shadow: 0 0 8px rgba(var(--rose-rgb), .55); }
+/* 未执行态用 none 而非 empty：全局 .empty 是空状态块（块级 + 2.875rem 内边距），
+   会把圆点撑成 42×94 的大块并顶高整行。 */
+.lg-dot.none { background: transparent; border: 1px solid rgb(var(--slate-rgb)); opacity: .75; }
+.lg-dotnum { font-size: 0.75rem; color: var(--ink-2); }
+.lg-dotnum.lg-muted { color: var(--ink-mute); }
+.lgmaintable tbody tr.lg-mainrow { cursor: pointer; }
+.lgmaintable tbody tr.lg-mainrow:hover { background: var(--row-hover); box-shadow: inset 2px 0 0 rgba(var(--cyan-rgb), .5); }
+.lgmaintable tbody tr.lg-mainrow:hover td { color: var(--ink-hi); }
+.lgmaintable tbody tr.lg-mainrow.sel { background: rgba(var(--cyan-rgb), .12); box-shadow: inset 4px 0 0 var(--cyan); }
+.lgmaintable tbody tr.lg-mainrow.sel td { color: var(--ink-hi); }
+/* 首列吸左（仅 .lg-overflow 即真横滚时，由 lgAlignRounds 打标）：轮次列多到横滚时
+   功能点名/用例名不随滚动消失；底色=行态色叠在卡片实色上，盖住从下方滚过的格子。
+   不横滚时不加底色——纯白实色块会比卡片的半透底更白，表里像多出一块。 */
+.lg-tscroll.lg-overflow .lgc-item, .lg-tscroll.lg-overflow .lgm-test {
+  position: sticky; left: 0; z-index: 2;
+  background: var(--card-bg-solid);
+  box-shadow: 1px 0 0 var(--edge-line);
+}
+.lg-tscroll.lg-overflow tbody tr.lg-mainrow:hover td.lgc-item { background: linear-gradient(var(--row-hover), var(--row-hover)), var(--card-bg-solid); }
+.lg-tscroll.lg-overflow tbody tr.lg-mainrow.sel td.lgc-item { background: linear-gradient(rgba(var(--cyan-rgb), .12), rgba(var(--cyan-rgb), .12)), var(--card-bg-solid); }
+
+/* —— 详情弹窗（REQ-019 分组改造）：固定层自绘，宽 min(1400px,94vw)、高 ≤88vh，
+   无入场动画（IAB 后台节流态不依赖动画达到终态）。 —— */
+.lg-modal {
+  position: fixed; inset: 0; z-index: 60;
+  display: flex; align-items: center; justify-content: center;
+  padding: 1rem;
+}
+.lg-modal[hidden] { display: none; }
+.lg-modal-mask { position: absolute; inset: 0; background: var(--scrim); }
+.lg-modal-box {
+  position: relative; width: min(1400px, 94vw); max-height: 88vh;
+  display: flex; min-width: 0;
+}
+.lg-modal-close { position: absolute; top: 0.75rem; right: 0.75rem; z-index: 2; }
+.lg-modal-box .lg-detail-head { padding-right: 4.5rem; }
+.lg-modal-box .lgdetail {
+  margin: 0; width: 100%; max-height: 88vh;
+  display: flex; flex-direction: column; min-height: 0;
+}
+.lg-modal-box .lgdetail[hidden] { display: none; }
+.lg-modal-body { overflow: auto; min-height: 0; flex: 1 1 auto; }
+.lg-detail-head { align-items: center; }
+.lg-dhead-left { display: flex; flex-direction: column; align-items: stretch; gap: 0.2rem; min-width: 0; flex: 1 1 auto; }
+.lg-dhead-top { display: flex; align-items: center; gap: 0.625rem; min-width: 0; }
+/* 说明行按「整项」换行：每项自身单行省略，放不下的整项挪到下一行——
+   交付物一长就成行尾截断，后面的来源/用例数会被吃掉；项与项用间距分开，不加点号分隔。 */
+.lg-dhead-desc {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.15rem 1.25rem;
+  font-size: 0.75rem; color: var(--ink-dim); min-width: 0;
+}
+.lg-dhead-descitem { max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lg-detail-id { flex: none; font-size: 0.875rem; color: var(--cyan-b); }
+.lg-detail-title {
+  font-size: 0.9375rem; font-weight: 600; margin: 0;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.lg-detail-head .pill, .lg-detail-head .btn { flex: none; }
+/* 左栏变化记录是长文本表，右栏用例×轮次只有标题+结果列：左宽右窄 */
+.lg-detail-grid { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.7fr); gap: 1.25rem; align-items: start; }
+/* 左右两栏仅在够宽时并排：弹窗窄于 1100px 改上下堆叠 */
+@media (max-width: 68.75rem) { .lg-detail-grid { grid-template-columns: minmax(0, 1fr); } }
+.lg-pane { min-width: 0; }
+.lg-pane-title { font-size: 0.9375rem; font-weight: 600; color: var(--ink-hi); margin-bottom: 0.5rem; }
+/* 变化记录限高内滚：真实项目单个功能点可有上百条记录，不设限会把整页拉长；
+   表头吸顶，内滚时列名常驻。 */
+#lg-changes { max-height: 32rem; overflow: auto; }
+.lgchangetable { table-layout: fixed; width: 100%; font-size: 0.875rem; }
+.lgchangetable th {
+  position: sticky; top: 0; z-index: 1; background: var(--card-bg-solid);
+  font-size: 0.75rem; color: var(--ink-mute); padding: 0.4rem 0.5rem;
+}
+.lgchangetable td { height: 2.5rem; padding: 0.4rem 0.5rem; vertical-align: middle; white-space: nowrap; overflow: hidden; }
+.lgchangetable .lgcc-time { width: 7.5rem; }
+.lgchangetable .lgcc-kind { width: 5rem; }
+.lgchangetable .lgcc-round { width: 4.5rem; }
+.lgchangetable .lgcc-commit { width: 5rem; }
+/* —— 关联提交（通栏）：限高 24rem 内滚 + 表头吸顶（同 .lg-testscroll / .lgtesttable th）；
+   列宽全部固定 rem（禁百分比列，同因见上方 lgtesttable 注释），放不下由 .lg-tscroll 横滚。 */
+.lg-commits { margin-top: 1.25rem; min-width: 0; }
+.lg-commitlist { max-height: 24rem; overflow: auto; }
+.lgcommittable { table-layout: fixed; width: 100%; font-size: 0.875rem; }
+.lgcommittable th {
+  position: sticky; top: 0; z-index: 1; background: var(--card-bg-solid);
+  font-size: 0.75rem; color: var(--ink-mute); font-weight: 600;
+  padding: 0.45rem 0.5rem; text-align: left; white-space: nowrap;
+}
+.lgcommittable td { height: 2.5rem; padding: 0.4rem 0.5rem; vertical-align: middle; white-space: nowrap; overflow: hidden; }
+.lgcommittable .lgcm-time { width: 7.5rem; }
+.lgcommittable .lgcm-sha { width: 6rem; }
+.lgcommittable .lgcm-subj { width: 24rem; }
+.lgcommittable .lgcm-status { width: 6rem; }
+.lgcommittable .lgcm-tests { width: 6rem; }
+.lgcommittable .lgcm-files { width: 6rem; }
+.lgmatrix { table-layout: fixed; width: 100%; font-size: 0.875rem; }
+.lgmatrix th { font-size: 0.75rem; color: var(--ink-mute); padding: 0.4rem 0.35rem; vertical-align: bottom; }
+.lgmatrix td { height: 2.75rem; padding: 0.4rem 0.35rem; vertical-align: middle; }
+/* 用例名列用固定宽而非百分比：固定布局下「固定列之和 > 容器宽」时百分比列会塌成 0
+   （展开 9 轮实测），文字溢出盖在格子上。全固定列 = 表宽 max(容器, 列宽和) → 改横滚；
+   吸左规则见上方 .lg-overflow 段。 */
+.lgmatrix .lgm-test { width: 15rem; overflow: hidden; }
+/* 轮次列宽须容下表头第二行「MM-DD HH:mm」（0.6875rem 等宽 11 字 ≈ 5.1rem + 左右内边距）；
+   窄于此会截断并与邻列叠字。 */
+.lgmatrix .lgm-round { width: 5.5rem; text-align: center; }
+.lgmatrix td.lgm-cell { text-align: center; cursor: pointer; padding: 0.35rem 0.2rem; }
+.lgmatrix td.lgm-cell:hover { background: var(--row-hover); }
+.lgmatrix td.lgm-cell.sel { background: rgba(var(--cyan-rgb), .16); box-shadow: inset 0 0 0 1px rgba(var(--cyan-rgb), .55); }
+.lg-mtcellwrap { display: flex; align-items: center; gap: 0.4rem; min-width: 0; }
+.lg-mt-pill { margin-top: 0.2rem; }
+.lg-mcell {
+  display: inline-block; min-width: 1.4rem; height: 1.4rem; line-height: 1.4rem;
+  border-radius: 0.35rem; font-size: 0.75rem; font-weight: 700; text-align: center;
+}
+.lg-mcell.ok { color: var(--teal); background: rgba(var(--teal-rgb), .14); }
+.lg-mcell.bad { color: var(--rose); background: rgba(var(--rose-rgb), .14); }
+.lg-mcell.warn { color: var(--amber); background: rgba(var(--amber-rgb), .14); }
+.lg-mcell.none { color: var(--ink-mute); }
+.lg-matrix-more { margin-top: 0.5rem; display: flex; gap: 0.5rem; }
+.lg-matrix-out { margin-top: 0.75rem; }
+.lg-mout-head { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.4rem; font-size: 0.875rem; }
+.lg-mout-meta { font-size: 0.75rem; color: var(--ink-dim); }
+.lg-mout-pre {
+  margin: 0; max-height: 16rem; overflow: auto;
+  white-space: pre-wrap; word-break: break-word;
+  font: 0.75rem/1.6 var(--mono); color: var(--ink);
+  background: rgba(var(--glass-well-rgb), .55);
+  border: 1px solid rgba(var(--edge-rgb), .12);
+  border-radius: 0.5rem; padding: 0.6rem 0.75rem;
+}
+.lg-mout-hint { font-size: 0.75rem; color: var(--ink-dim); }
+
+/* —— 用例清单卡（REQ-019 增量）：用例 → 功能点 / 判定标准 / 最近结果 —— */
+.lgtests { margin-top: 1rem; }
+/* 外层容器限高内滚 + 表头吸顶（做法同 #lg-changes / .lgchangetable th）；
+   同时挂 .lg-tscroll 承担横向滚动，避免嵌套两层滚动容器破坏 sticky。 */
+.lg-testscroll { max-height: 30rem; overflow: auto; }
+.lgtesttable { table-layout: fixed; width: 100%; font-size: 0.875rem; }
+.lgtesttable th {
+  position: sticky; top: 0; z-index: 1; background: var(--card-bg-solid);
+  font-size: 0.75rem; color: var(--ink-mute); font-weight: 600;
+  padding: 0.45rem 0.5rem; text-align: left; white-space: nowrap;
+}
+.lgtesttable td { height: 2.5rem; padding: 0.4rem 0.5rem; vertical-align: middle; white-space: nowrap; overflow: hidden; }
+/* 列宽全部固定 rem（禁百分比列）：固定布局下「固定列之和 > 容器宽」时百分比列会塌成 0
+   （主表/矩阵同因）；容器放不下由 .lg-tscroll 横滚。
+   九列之和 87.5rem ≤ 1600 宽容器约 90.5rem，不出横滚。标题列 22→26rem（35 条用例
+   标题中位 18.1rem、P70 22.5rem），差额从判定标准列 13→9rem 让出（该列本就单行省略
+   + title 悬停全文）；26rem 后约七成半用例标题一行完整。 */
+.lgtesttable .lgt-tc { width: 5rem; }
+.lgtesttable .lgt-req { width: 18rem; }
+.lgtesttable .lgt-title { width: 26rem; }
+.lgtesttable .lgt-expect { width: 9rem; }
+.lgtesttable .lgt-kind { width: 4.5rem; }
+.lgtesttable .lgt-status { width: 5.5rem; }
+.lgtesttable .lgt-round { width: 5.5rem; }
+.lgtesttable .lgt-commit { width: 6.5rem; }
+.lgtesttable .lgt-run { width: 7.5rem; }
+.lgtestreqcell { display: flex; align-items: center; gap: 0.4rem; min-width: 0; }
+.lgtestreqcell .lg-reqlink { flex: none; }
+.lgtestreqcell .lg-ell { flex: 1 1 auto; }
+@media (max-width: 48rem) {
+  .lgtesttable .lgt-expect, .lgtesttable .lgt-run { display: none; }
+}
+
+/* —— 项目时间线 —— */
+.lgtl { margin-top: 1rem; }
+.lg-tlfilter { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.25rem 0 0.75rem; }
+.lg-tlfbtn {
+  display: inline-flex; align-items: center; gap: 0.35rem;
+  font-family: inherit; font-size: 0.75rem; color: var(--ink-2);
+  background: var(--card-bg); border: 1px solid var(--card-border);
+  border-radius: 999px; padding: 0.25rem 0.7rem; cursor: pointer;
+  transition: border-color 160ms, color 160ms, background 160ms;
+}
+.lg-tlfbtn:hover { color: var(--cyan-b); border-color: var(--card-border-hover); }
+.lg-tlfbtn.active { color: var(--active-ink); border-color: rgba(var(--cyan-rgb), .55); background: rgba(var(--cyan-rgb), .14); }
+.lg-tlfbtn .cnt { color: var(--ink-dim); font-family: var(--mono); }
+.lg-tllist { position: relative; margin: 0; padding: 0; list-style: none; }
+.lg-tl-item {
+  position: relative; display: grid; grid-template-columns: 6.5rem 5.5rem minmax(0, 1fr) auto;
+  gap: 0.625rem; align-items: center;
+  padding: 0.45rem 0 0.45rem 1.35rem;
+  border-bottom: 1px solid var(--edge-line); font-size: 0.875rem;
+}
+.lg-tl-item::before { content: ""; position: absolute; left: 0.35rem; top: 0; bottom: 0; width: 1px; background: var(--edge-line); }
+.lg-tl-item:first-child::before { top: 50%; }
+.lg-tl-item:last-child::before { bottom: 50%; }
+.lg-tl-dot {
+  position: absolute; left: 0.07rem; top: 50%; width: 0.58rem; height: 0.58rem; margin-top: -0.29rem;
+  border-radius: 50%; background: rgb(var(--slate-rgb)); box-shadow: 0 0 0 2px var(--card-bg-solid);
+}
+.lg-tl-dot.c-cyan { background: var(--cyan); }
+.lg-tl-dot.c-teal { background: var(--teal); }
+.lg-tl-dot.c-amber { background: var(--amber); }
+.lg-tl-dot.c-rose { background: var(--rose); }
+.lg-tl-dot.c-indigo { background: var(--indigo); }
+.lg-tl-dot.c-violet { background: var(--violet); }
+.lg-tl-time { font-size: 0.75rem; color: var(--ink-dim); white-space: nowrap; }
+.lg-tl-kind { font-size: 0.75rem; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lg-tl-text { color: var(--ink); }
+.lg-tl-meta { display: inline-flex; align-items: center; gap: 0.35rem; white-space: nowrap; }
+.lg-tl-meta .pill { font-size: 0.75rem; margin: 0; }
+.lg-reqlink {
+  font-family: var(--mono); font-size: 0.75rem; color: var(--cyan-b);
+  background: rgba(var(--cyan-rgb), .10); border: 1px solid rgba(var(--cyan-rgb), .30);
+  border-radius: 999px; padding: 0.05rem 0.5rem; cursor: pointer;
+  transition: background 160ms, color 160ms;
+}
+.lg-reqlink:hover { background: rgba(var(--cyan-rgb), .20); color: var(--cyan-hi); }
+.lg-tl-commit { font-size: 0.75rem; color: var(--ink-2); }
+.lg-tlmore { display: flex; justify-content: center; padding-top: 0.75rem; }
+.lg-tlmore .sub { font-size: 0.75rem; color: var(--ink-dim); }
+@media (max-width: 48rem) {
+  .lg-tl-item { grid-template-columns: 5.5rem minmax(0, 1fr); }
+  .lg-tl-kind { display: none; }
+  .lg-tl-meta { grid-column: 2; justify-content: flex-start; flex-wrap: wrap; }
+  .lg-topbar { flex-direction: column; align-items: stretch; }
+}
 /* 最新续接点信息卡（M4）：纯静态文本无图表无动画；时间 pill 用琥珀
    （orange）对齐台账未决警示语义；plan 文件名右置 span 层 ellipsis。 */
 .lgcp {
@@ -2468,13 +2787,13 @@ tr.lat-turn.open td { box-shadow: inset 3px 0 0 var(--ink-hi); }
   background: var(--card-bg); border: 1px solid var(--card-border);
   border-radius: 10px; min-width: 0;
 }
-.lgcp-head { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+.lggate { margin: 0; flex: none; }
+.lggate:empty { display: none; }
+.lgcp-head { display: flex; align-items: center; gap: 0.5rem; min-width: 0; flex-wrap: wrap; }
 .lgcp-head .lbl { font-size: 0.75rem; color: var(--ink); white-space: nowrap; }
 .lgcp-head .pill { flex: none; }
 .lgcp-code { font-size: 0.75rem; color: var(--cyan-b); }
 .lgcp-plan { flex: 1 1 auto; min-width: 0; text-align: right; }
 .lgcp-plan .lg-ell { font-size: 0.75rem; color: var(--ink); }
 .lgcp-narr { margin-top: 0.3rem; font-size: 0.75rem; color: var(--ink); opacity: 0.85; }
-.lgcp-narr .lg-ell {
-  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
+.lgcp-narr .lg-ell { font-size: 0.75rem; }

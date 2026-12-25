@@ -953,11 +953,12 @@ function addMockKnowledge(kb) {
 var LEDGER_MOCK = {
   projects: [
     { id: 'a1b2c3d4e5f6', root: 'F:/code/proj', orphan: false,
-      reqs_open: 2, bugs_open: 1, reqs_total: 5, bugs_total: 8,
-      tests_total: 4, tests_fail: 1, intakes_open: 1, gate_status: 'pass',
-      last_activity: '2026-11-16T21:04:15.123456789Z' },
-    { id: 'f6e5d4c3b2a1', root: 'E:/work/demo-app', orphan: true,
-      reqs_open: 1, bugs_open: 0, reqs_total: 3, bugs_total: 2,
+      reqs_open: 3, bugs_open: 0, reqs_total: 6, bugs_total: 0,
+      tests_total: 12, tests_fail: 1, intakes_open: 1, gate_status: 'pass',
+      last_activity: '2026-12-18T10:40:00.000000000Z' },
+    // 空项目（无功能点/无缺陷）：验证它不出现在项目切换条里（REQ-019）
+    { id: 'f6e5d4c3b2a1', root: 'E:/work/demo-app', orphan: false,
+      reqs_open: 0, bugs_open: 0, reqs_total: 0, bugs_total: 0,
       tests_total: 0, tests_fail: 0, intakes_open: 0, gate_status: '',
       last_activity: '2026-11-15T10:22:03.000000000Z' }
   ],
@@ -1011,9 +1012,7 @@ var LEDGER_MOCK = {
       id: 'f6e5d4c3b2a1', root: 'E:/work/demo-app', created_at: '2026-11-15T10:00:00.000000000Z',
       schema_version: '1', migrated_at: '',
       last_backup_sha: 'aabbccddeeff0011',
-      reqs: [
-        { id: 'REQ-001', title: '示例项目未决需求（孤儿库演示）', source: 'demo', status: 'todo', deliverable: '—', detail: '', created_at: '2026-11-15T10:10:00.000000000Z', updated_at: '2026-11-15T10:10:00.000000000Z' }
-      ],
+      reqs: [],
       bugs: [],
       tests: [],
       intakes: [],
@@ -1042,6 +1041,386 @@ LEDGER_MOCK.pending = (function () {
     return ka !== kb ? ka - kb : (a.updated_at < b.updated_at ? 1 : -1);
   });
   return out;
+})();
+
+// ============================================================
+// 进度台账追踪 mock（/projects 页新契约，2026-12-25 REQ-019）
+// 三个只读接口镜像：/trace、/trace/reqs/{REQ}、/trace/timeline。
+// 样例：项目 A 6 个功能点 REQ-011~REQ-016、12 轮（2 轮 legacy，cli/verify/test/deploy/
+// regress/legacy/synced 七种 trigger 全覆盖，供表头单字标记联调）、稀疏结果、
+// 每功能点 2~4 条 commits 与 ≥6 条 changes、时间线 ≥60 条供分页；
+// 项目 B 为空项目（不在项目切换条里出现）。
+// ============================================================
+var TRACE_MOCK = (function () {
+  var STATUS_ZH = { todo: '待办', doing: '进行', fixing: '修复中', delivered: '已交付', accepted: '已验收', shelved: '搁置', void: '作废' };
+  // 类型/触发标签与后端 kindLabel / triggerLabel 逐字一致（mock 是设计参照，不得自造文案）
+  var KIND_ZH = { item: '开项', status: '状态流转', note: '备注', commit: '提交', deploy: '部署', test: '新建用例',
+    test_update: '更新用例', test_run: '测试轮次', intake: '用户点', progress: '进度台账', checkpoint: '续接点', migrate: '台账迁移' };
+  var TRIGGER_ZH = { cli: '手动', verify: '验收重跑', test: '测试脚本', deploy: '部署前', regress: '回归脚本', commit: '提交门', legacy: '历史推算', synced: '同步补录' };
+  var TRACE_IDS = { a1b2c3d4e5f6: 1, f6e5d4c3b2a1: 1 };
+
+  function tsAt(day, hh, mm) {
+    return '2026-12-' + pad2(day) + 'T' + pad2(hh) + ':' + pad2(mm) + ':00.000000000Z';
+  }
+  function padSha(seed) {
+    var chars = '0123456789abcdef', s = '';
+    for (var i = 0; i < 40; i++) s += chars[(seed * 7 + i * 13 + 3) % 16];
+    return s;
+  }
+  function zhStatus(s) { return STATUS_ZH[s] || s; }
+
+  var REQ_DEFS = [
+    { id: 'REQ-011', title: '台账页项目切换条与深链定位（#req=REQ-xxx&proj=…）', status: 'delivered',
+      statusFlow: ['doing', 'delivered'], created: tsAt(5, 9, 0), cday: 6,
+      deliverable: '切换条 + 深链定位', source: '用户 12-05 拍板',
+      tests: [
+        { id: 'TC-111', title: '切换条只列有功能点/缺陷的项目', kind: 'auto', cmd: 'go test ./internal/httpapi/ -run TestStaticTrace', expect: 'rc=0' },
+        { id: 'TC-112', title: '深链 hash 读写往返（刷新后仍选中同一功能点）', kind: 'manual', cmd: '', expect: '地址栏 hash 与选中项一致' }
+      ] },
+    { id: 'REQ-012', title: '功能点 × 测试轮次主表与轮次翻页（最近 6 轮 / 只看全量）', status: 'delivered',
+      statusFlow: ['doing', 'delivered'], created: tsAt(6, 9, 0), cday: 7,
+      deliverable: '主表 + 轮次翻页', source: '用户 12-06 拍板',
+      tests: [
+        { id: 'TC-121', title: '主表列宽与单行省略（table-layout fixed）', kind: 'auto', cmd: 'go test ./internal/httpapi/ -run TestStaticTracePage', expect: 'rc=0' },
+        { id: 'TC-122', title: '轮次翻页与只看全量开关', kind: 'auto', cmd: 'node --check static/app.js', expect: 'rc=0' }
+      ] },
+    { id: 'REQ-013', title: '单功能点变化记录与用例 × 轮次矩阵（点格看输出）', status: 'doing',
+      statusFlow: ['doing'], created: tsAt(7, 9, 30), cday: 8,
+      deliverable: '变化记录 + 用例矩阵', source: '用户 12-07 拍板',
+      tests: [
+        { id: 'TC-131', title: '变化记录按时间倒序且每轮一条', kind: 'auto', cmd: 'go test ./internal/httpapi/ -run TestTraceReqDetail', expect: 'rc=0' },
+        { id: 'TC-132', title: '矩阵点格显示该次测试输出', kind: 'manual', cmd: '', expect: '输出与接口一致' }
+      ] },
+    { id: 'REQ-014', title: '项目时间线类型筛选与分页（before_seq 加载更多）', status: 'doing',
+      statusFlow: ['doing'], created: tsAt(14, 9, 0), cday: 15,
+      deliverable: '时间线筛选 + 分页', source: '用户 12-14 拍板',
+      tests: [
+        { id: 'TC-141', title: '时间线按类型筛选与倒序', kind: 'auto', cmd: 'go test ./internal/httpapi/ -run TestTraceTimeline', expect: 'rc=0' },
+        { id: 'TC-142', title: 'before_seq 分页 more 先 true 后 false', kind: 'auto', cmd: 'go test ./internal/httpapi/ -run TestTraceTimelinePage', expect: 'rc=0' }
+      ] },
+    { id: 'REQ-015', title: '回归门状态条与页面内错误条统一（不用原生弹窗）', status: 'accepted',
+      statusFlow: ['doing', 'delivered', 'accepted'], created: tsAt(8, 11, 0), cday: 9,
+      deliverable: '回归门状态条 + 错误条', source: '用户 12-08 拍板',
+      tests: [
+        { id: 'TC-151', title: '接口 error 非空显示琥珀错误条', kind: 'auto', cmd: 'go test ./internal/httpapi/ -run TestTraceBadDB', expect: 'rc=0' },
+        { id: 'TC-152', title: '回归门状态条文案与配色', kind: 'manual', cmd: '', expect: '通过绿/未通过红' }
+      ] },
+    { id: 'REQ-016', title: '跨项目未决聚合点击跳转对应项目', status: 'fixing',
+      statusFlow: ['doing', 'fixing'], created: tsAt(9, 10, 0), cday: 10,
+      deliverable: '跨项目未决跳转', source: '用户 12-09 拍板',
+      tests: [
+        { id: 'TC-161', title: '未决行点击切到对应项目并刷新主表', kind: 'auto', cmd: 'go test ./internal/httpapi/ -run TestLedgerPendingOrder', expect: 'rc=0' },
+        { id: 'TC-162', title: '空项目不出现在切换条', kind: 'manual', cmd: '', expect: '切换条无空项目' }
+      ] }
+  ];
+
+  // 12 轮测试（2 轮 legacy 历史推算；第 10 轮为 only 定点复跑，留 1 条失败用例供筛选演示，
+  // 最近一次全量回归仍是第 11 轮全绿；第 12 轮为同步补录 only 轮，覆盖 synced 标记）；
+  // exec 值作用于该功能点全部 auto 用例
+  var RUN_DEFS = [
+    { round: 1, ts: tsAt(10, 2, 10), commit: '1a2b3c4', scope: 'legacy', trigger: 'legacy', legacy: true,
+      exec: { 'REQ-011': 'pass', 'REQ-012': 'partial', 'REQ-013': 'pass', 'REQ-014': 'none', 'REQ-015': 'fail' } },
+    { round: 2, ts: tsAt(11, 3, 20), commit: '2b3c4d5', scope: 'legacy', trigger: 'legacy', legacy: true,
+      exec: { 'REQ-011': 'pass', 'REQ-012': 'pass', 'REQ-013': 'pass', 'REQ-014': 'none', 'REQ-015': 'fail', 'REQ-016': 'pass' } },
+    { round: 3, ts: tsAt(12, 4, 0), commit: '3c4d5e6', scope: 'full', trigger: 'cli', legacy: false,
+      exec: { 'REQ-011': 'pass', 'REQ-012': 'pass', 'REQ-013': 'pass', 'REQ-014': 'none', 'REQ-015': 'pass', 'REQ-016': 'pass' } },
+    { round: 4, ts: tsAt(13, 5, 30), commit: '4d5e6f7', scope: 'full', trigger: 'test', legacy: false,
+      exec: { 'REQ-011': 'pass', 'REQ-012': 'partial', 'REQ-013': 'pass', 'REQ-014': 'none', 'REQ-015': 'fail', 'REQ-016': 'pass' } },
+    { round: 5, ts: tsAt(14, 6, 45), commit: '5e6f7a8', scope: 'full', trigger: 'verify', legacy: false,
+      exec: { 'REQ-011': 'pass', 'REQ-012': 'pass', 'REQ-013': 'pass', 'REQ-014': 'none', 'REQ-015': 'pass', 'REQ-016': 'pass' } },
+    { round: 6, ts: tsAt(15, 7, 10), commit: '6f7a8b9', scope: 'full', trigger: 'deploy', legacy: false,
+      exec: { 'REQ-011': 'pass', 'REQ-012': 'pass', 'REQ-013': 'fail', 'REQ-014': 'none', 'REQ-015': 'pass', 'REQ-016': 'none' } },
+    { round: 7, ts: tsAt(16, 8, 0), commit: '7a8b9c0', scope: 'only', scopeId: 'TC-131,TC-141', trigger: 'cli', legacy: false,
+      exec: { 'REQ-013': 'pass', 'REQ-014': 'pass' } },
+    { round: 8, ts: tsAt(17, 9, 15), commit: '8b9c0d1', scope: 'full', trigger: 'test', legacy: false,
+      exec: { 'REQ-011': 'pass', 'REQ-012': 'pass', 'REQ-013': 'pass', 'REQ-014': 'pass', 'REQ-015': 'pass', 'REQ-016': 'pass' } },
+    { round: 9, ts: tsAt(18, 10, 30), commit: '9c0d1e2', scope: 'full', trigger: 'deploy', legacy: false,
+      exec: { 'REQ-011': 'pass', 'REQ-012': 'pass', 'REQ-013': 'pass', 'REQ-014': 'pass', 'REQ-015': 'pass', 'REQ-016': 'pass' } },
+    // 第 10 轮 only 定点复跑：REQ-014 第二条用例失败（留一条 fail 供用例清单筛选演示）
+    { round: 10, ts: tsAt(19, 9, 0), commit: 'a0b1c2d', scope: 'only', scopeId: 'TC-141,TC-142', trigger: 'cli', legacy: false,
+      exec: { 'REQ-014': 'partial' } },
+    // 第 11 轮：回归脚本全量跑（regress 标记）
+    { round: 11, ts: tsAt(20, 8, 30), commit: 'b1c2d3e', scope: 'full', trigger: 'regress', legacy: false,
+      exec: { 'REQ-011': 'pass', 'REQ-012': 'pass', 'REQ-013': 'pass', 'REQ-014': 'pass', 'REQ-015': 'pass', 'REQ-016': 'pass' } },
+    // 第 12 轮：同步补录的定点轮（synced 标记，legacy=true 同后端同步补录轮次）
+    { round: 12, ts: tsAt(21, 9, 10), commit: 'c2d3e4f', scope: 'only', scopeId: 'TC-111', trigger: 'synced', legacy: true,
+      exec: { 'REQ-011': 'pass' } }
+  ];
+
+  function reqDef(rid) {
+    for (var i = 0; i < REQ_DEFS.length; i++) if (REQ_DEFS[i].id === rid) return REQ_DEFS[i];
+    return null;
+  }
+
+  // 稀疏结果：manual 用例不执行；roundResults[round][reqId] = [结果]
+  var results = [];
+  var roundResults = {};
+  var testLatest = {};
+  var AUTO_TOTAL = 0;
+  var ALL_TOTAL = 0;
+  REQ_DEFS.forEach(function (d) {
+    ALL_TOTAL += d.tests.length;
+    d.tests.forEach(function (t) { if (t.kind === 'auto') AUTO_TOTAL++; });
+  });
+
+  RUN_DEFS.forEach(function (rd) {
+    rd.total = 0; rd.pass = 0; rd.fail = 0;
+    roundResults[rd.round] = {};
+    Object.keys(rd.exec).forEach(function (rid) {
+      var mode = rd.exec[rid];
+      if (mode === 'none') return;
+      var def = reqDef(rid);
+      var autos = def.tests.filter(function (t) { return t.kind === 'auto'; });
+      var list = [];
+      autos.forEach(function (t, idx) {
+        var st = mode;
+        if (mode === 'partial') st = idx === 0 ? 'pass' : 'fail';
+        var dur = 420 + idx * 300 + rd.round * 17;
+        var res = {
+          run_id: 'run:mock-' + rd.round, round: rd.round, req_id: rid, test_id: t.id, status: st,
+          rc: st === 'pass' ? 0 : 1, duration_ms: dur,
+          output: st === 'pass'
+            ? ('ok  ' + t.id + '\t' + (dur / 1000).toFixed(2) + 's\nPASS\n--- PASS: ' + t.id + ' (' + (dur / 1000).toFixed(2) + 's)')
+            : ('--- FAIL: ' + t.id + ' (0.51s)\n' + t.id + '_test.go:42: 期望 rc=0，实际 rc=1\nFAIL\nFAIL\t' + rid + '\t0.52s'),
+          ts: rd.ts
+        };
+        list.push(res);
+        results.push({ run_id: res.run_id, round: rd.round, req_id: rid, test_id: t.id, status: st });
+        rd.total++;
+        if (st === 'pass') rd.pass++; else rd.fail++;
+        testLatest[t.id] = { status: st, last_run: rd.ts, last_commit: rd.commit, last_round: rd.round };
+      });
+      roundResults[rd.round][rid] = list;
+    });
+    // 统一口径：total = pass + fail + skipped；skipped 只含未执行的用例（含人工用例）
+    rd.skipped = Math.max(0, ALL_TOTAL - (rd.pass + rd.fail));
+    rd.total = rd.pass + rd.fail + rd.skipped;
+  });
+
+  var runs = RUN_DEFS.map(function (rd) {
+    return {
+      id: 'run:mock-' + rd.round, round: rd.round, ts: rd.ts, commit: rd.commit,
+      scope: rd.scope, scope_id: rd.scopeId || '', trigger: rd.trigger,
+      trigger_label: TRIGGER_ZH[rd.trigger] || rd.trigger,
+      total: rd.total, pass: rd.pass, fail: rd.fail, skipped: rd.skipped,
+      duration_ms: rd.legacy ? 0 : (12000 + rd.round * 3450), legacy: !!rd.legacy
+    };
+  });
+
+  function testsOf(def) {
+    return def.tests.map(function (t) {
+      var lt = testLatest[t.id] || { status: 'pending', last_run: '', last_commit: '', last_round: 0 };
+      return { id: t.id, req_id: def.id, title: t.title, kind: t.kind, cmd: t.cmd, expect: t.expect,
+        status: lt.status, last_run: lt.last_run, last_commit: lt.last_commit,
+        last_round: Number(lt.last_round) || 0 };
+    });
+  }
+
+  function commitsOf(def, idx) {
+    var auto = def.tests.filter(function (t) { return t.kind === 'auto'; }).length;
+    var finalSt = def.status;
+    var snap = finalSt === 'todo' || finalSt === 'void';
+    var midPass = (finalSt === 'doing' || finalSt === 'fixing') ? Math.max(0, auto - 1) : auto;
+    var defs = [
+      { ts: tsAt(def.cday, 10, 0), subject: 'feat(ledger): ' + def.id + ' 初版实现', files: ['internal/ledger/trace_read.go', 'internal/httpapi/tracepage.go'], pass: -1, statusAt: '', via: 'git' },
+      { ts: tsAt(def.cday + 2, 14, 0), subject: 'feat(ui): ' + def.id + ' 界面打磨与单行省略', files: ['internal/httpapi/static/app.js', 'internal/httpapi/static/theme.css'], pass: midPass, statusAt: (finalSt === 'doing' || finalSt === 'fixing') ? finalSt : 'delivered', via: 'snapshot' },
+      { ts: tsAt(def.cday + 4, 16, 0), subject: 'test: ' + def.id + ' 补充用例与回归验证', files: ['internal/httpapi/static_trace_test.go'], pass: midPass, statusAt: snap ? '' : finalSt, via: snap ? 'git' : 'snapshot' }
+    ];
+    var out = defs.map(function (c, k) {
+      var sha = padSha(101 + idx * 3 + k);
+      var isGit = c.via === 'git';
+      return {
+        sha: sha, short: sha.slice(0, 7), ts: c.ts, subject: c.subject, files: c.files,
+        tests_pass: isGit ? -1 : c.pass, tests_total: isGit ? -1 : auto,
+        status_at: isGit ? '' : c.statusAt, via: c.via
+      };
+    });
+    out.reverse(); // 时间倒序
+    return out;
+  }
+
+  // 事件流（时间线 + 功能点变化记录同源）：按时间升序分配 seq（1..N）
+  var EVENTS = (function () {
+    var evs = [];
+    function add(ts, kind, ids, text, round, commit) {
+      evs.push({ ts: ts, kind: kind, label: KIND_ZH[kind] || kind, item_id: ids[0] || '',
+        item_ids: ids.slice(), text: text, round: round || 0, commit: commit || '' });
+    }
+    REQ_DEFS.forEach(function (def, idx) {
+      add(def.created, 'item', [def.id], '开项：' + def.title);
+      def.statusFlow.forEach(function (to, j) {
+        var from = j === 0 ? 'todo' : def.statusFlow[j - 1];
+        add(tsAt(def.cday, 12, 10 + j), 'status', [def.id], zhStatus(from) + ' → ' + zhStatus(to));
+      });
+      def.tests.forEach(function (t, j) {
+        add(tsAt(def.cday, 9, 30 + j), 'test', [def.id], '新建用例 ' + t.id + ' ' + t.title);
+      });
+      commitsOf(def, idx).slice().reverse().forEach(function (c) {
+        add(c.ts, 'commit', [def.id], '提交 ' + c.short + ' ' + c.subject, 0, c.short);
+      });
+      add(tsAt(def.cday + 1, 15, 0), 'note', [def.id], '备注：验收口径与用例一一对应，逐条核对');
+      add(tsAt(def.cday + 3, 17, 20), 'note', [def.id], '备注：界面按 96rem 放宽，长标题单行省略悬停看全文');
+      if (idx === 0 || idx === 2 || idx === 4) {
+        add(tsAt(def.cday + 1, 18, 0), 'intake', [def.id], '用户点 #' + (3 + idx) + ' → ' + def.id);
+      }
+      if (idx === 0 || idx === 2 || idx === 5) {
+        add(tsAt(19, 9, idx), 'progress', [], '进度台账：' + def.id.toLowerCase() + ' ' + def.status);
+      }
+    });
+    // 每轮测试在时间线里是一条（不逐用例刷屏）
+    RUN_DEFS.forEach(function (rd) {
+      var ids = Object.keys(rd.exec).filter(function (rid) { return rd.exec[rid] !== 'none'; });
+      if (!ids.length) return;
+      add(rd.ts, 'test_run', ids, '第 ' + rd.round + ' 轮 ' + rd.pass + '/' + (rd.pass + rd.fail) + ' 通过（' + (TRIGGER_ZH[rd.trigger] || rd.trigger) + '）', rd.round, rd.commit);
+    });
+    add(tsAt(5, 8, 0), 'migrate', [], '台账迁移：v5 → v6 新增轮次表与结果表');
+    add(tsAt(18, 10, 35), 'deploy', ['REQ-011', 'REQ-012'], '部署：Win 本地部署完成（zb.exe → E:\\.zcode_tool）', 0, '9c0d1e2');
+    add(tsAt(18, 11, 0), 'checkpoint', ['REQ-011', 'REQ-013'], '续接点：台账页重做完成，待目视核对主表与时间线');
+    evs.forEach(function (e, i) { e._i = i; });
+    evs.sort(function (a, b) { return a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : a._i - b._i; });
+    evs.forEach(function (e, i) { e.seq = i + 1; delete e._i; });
+    return evs;
+  })();
+
+  function changesOf(reqId) {
+    var out = [];
+    EVENTS.forEach(function (e) {
+      if (e.item_ids.indexOf(reqId) < 0) return;
+      var text = e.text;
+      if (e.kind === 'test_run') {
+        var list = roundResults[e.round][reqId] || [];
+        var pass = list.filter(function (x) { return x.status === 'pass'; }).length;
+        var rd = RUN_DEFS.filter(function (r) { return r.round === e.round; })[0];
+        text = '第 ' + e.round + ' 轮 ' + pass + '/' + list.length + ' 通过（' + (TRIGGER_ZH[rd.trigger] || rd.trigger) + '）';
+      }
+      out.push({ seq: e.seq, ts: e.ts, kind: e.kind, label: e.label, text: text, round: e.round, commit: e.commit });
+    });
+    out.sort(function (a, b) { return b.seq - a.seq; });
+    return out;
+  }
+
+  function reqSummary(def, idx) {
+    var ts = testsOf(def);
+    var auto = ts.filter(function (t) { return t.kind === 'auto'; }).length;
+    var manual = ts.filter(function (t) { return t.kind === 'manual'; }).length;
+    var pass = ts.filter(function (t) { return t.status === 'pass'; }).length;
+    var fail = ts.filter(function (t) { return t.status === 'fail'; }).length;
+    var pending = ts.filter(function (t) { return t.status === 'pending'; }).length;
+    var lastRun = '';
+    ts.forEach(function (t) { if (t.last_run && t.last_run > lastRun) lastRun = t.last_run; });
+    var cs = commitsOf(def, idx);
+    var chs = changesOf(def.id);
+    var lch = null;
+    for (var ci = 0; ci < chs.length; ci++) {
+      if (chs[ci].kind !== 'test_run') { lch = chs[ci]; break; }
+    }
+    return {
+      id: def.id, title: def.title, status: def.status, status_label: zhStatus(def.status),
+      deliverable: def.deliverable || '', source: def.source || '',
+      detail: 'task/2026-12-25-台账功能点追踪与界面重做.md',
+      created_at: def.created, updated_at: cs[0].ts,
+      tests: { total: ts.length, auto: auto, manual: manual, pass: pass, fail: fail, pending: pending, last_run: lastRun },
+      commit_count: cs.length,
+      last_commit: { sha: cs[0].sha, short: cs[0].short, ts: cs[0].ts, subject: cs[0].subject },
+      last_change: lch ? { ts: lch.ts, kind: lch.kind, text: lch.text, round: lch.round, commit: lch.commit } : null
+    };
+  }
+
+  function kindsList() {
+    var order = ['commit', 'status', 'test_run', 'test', 'note', 'intake', 'item', 'deploy', 'progress', 'checkpoint', 'migrate'];
+    var cnt = {};
+    EVENTS.forEach(function (e) { cnt[e.kind] = (cnt[e.kind] || 0) + 1; });
+    var out = [];
+    order.forEach(function (k) { if (cnt[k]) out.push({ kind: k, label: KIND_ZH[k] || k, count: cnt[k] }); });
+    return out;
+  }
+
+  function traceOf(id) {
+    if (!TRACE_IDS[id]) return null;
+    if (id !== 'a1b2c3d4e5f6') {
+      return { id: id, root: 'E:/work/demo-app', schema_version: '6', reqs: [], bugs: [], runs: [], results: [],
+        tests: [], kinds: [], gate: null,
+        counts: { reqs: 0, bugs: 0, tests: 0, commits: 0, intakes_open: 0, rounds: 0 }, error: '' };
+    }
+    var allTests = [];
+    REQ_DEFS.forEach(function (def) { allTests = allTests.concat(testsOf(def)); });
+    return {
+      id: id, root: 'F:/code/proj', schema_version: '6',
+      reqs: REQ_DEFS.map(reqSummary), bugs: [], runs: runs, results: results, tests: allTests,
+      kinds: kindsList(),
+      gate: { fingerprint: 'abc123', status: 'pass', ts: tsAt(18, 10, 40), commit: '9c0d1e2', pass: AUTO_TOTAL, fail: 0 },
+      counts: { reqs: REQ_DEFS.length, bugs: 0, tests: allTests.length, commits: REQ_DEFS.length * 3, intakes_open: 1, rounds: RUN_DEFS.length },
+      error: ''
+    };
+  }
+
+  function reqDetail(id, reqId) {
+    function emptyDetail(err) {
+      return { req: null, tests: [], commits: [], changes: [], rounds: [], error: err };
+    }
+    if (!TRACE_IDS[id]) return null;
+    if (id !== 'a1b2c3d4e5f6') return emptyDetail(reqId + ' 不存在');
+    var idx = -1;
+    REQ_DEFS.forEach(function (d, i) { if (d.id === reqId) idx = i; });
+    if (idx < 0) return emptyDetail(reqId + ' 不存在');
+    var def = REQ_DEFS[idx];
+    var rounds = [];
+    RUN_DEFS.forEach(function (rd) {
+      var list = roundResults[rd.round][def.id];
+      if (!list || !list.length) return;
+      var pass = list.filter(function (x) { return x.status === 'pass'; }).length;
+      rounds.push({
+        id: 'run:mock-' + rd.round, round: rd.round, ts: rd.ts, commit: rd.commit,
+        scope: rd.scope, trigger: rd.trigger, trigger_label: TRIGGER_ZH[rd.trigger] || rd.trigger,
+        total: list.length, pass: pass, fail: list.length - pass,
+        results: list.map(function (x) {
+          return { test_id: x.test_id, status: x.status, rc: x.rc, duration_ms: x.duration_ms, output: x.output, ts: x.ts };
+        })
+      });
+    });
+    return {
+      req: reqSummary(def, idx), tests: testsOf(def), commits: commitsOf(def, idx),
+      changes: changesOf(def.id), rounds: rounds, error: ''
+    };
+  }
+
+  // 时间线：按时间倒序（同秒按 seq 倒序）——提交行显示提交时间，补记事件入库晚但时间早，
+  // 按入库序号排会倒挂。响应带 next_before_ts / next_before_seq 游标（与后端契约一致）；
+  // 请求同时支持 before_ts（优先）与 before_seq（旧游标）。
+  function timeline(id, kindsParam, limitParam, beforeSeqParam, beforeTsParam) {
+    if (!TRACE_IDS[id]) return null;
+    if (id !== 'a1b2c3d4e5f6') return { items: [], more: false };
+    var kinds = String(kindsParam || '').split(',').filter(function (k) { return !!k && !!KIND_ZH[k]; });
+    var lim = parseInt(limitParam, 10);
+    if (!(lim >= 1)) lim = 100;
+    if (lim > 200) lim = 200;
+    var before = parseInt(beforeSeqParam, 10);
+    var beforeTs = String(beforeTsParam || '');
+    var beforeN = isNaN(before) ? Infinity : before; // 只给 before_ts 时同秒条目一律跳过，防重复
+    var desc = EVENTS.slice().sort(function (a, b) {
+      if (a.ts !== b.ts) return a.ts < b.ts ? 1 : -1;
+      return b.seq - a.seq;
+    });
+    var out = [];
+    for (var i = 0; i < desc.length; i++) {
+      var e = desc[i];
+      if (kinds.length && kinds.indexOf(e.kind) < 0) continue;
+      if (beforeTs) {
+        if (e.ts > beforeTs) continue;
+        if (e.ts === beforeTs && e.seq >= beforeN) continue;
+      } else if (!isNaN(before) && before > 0 && e.seq >= before) continue;
+      out.push({ seq: e.seq, ts: e.ts, kind: e.kind, label: e.label, item_id: e.item_id,
+        item_ids: e.item_ids.slice(), text: e.text, round: e.round, commit: e.commit });
+      if (out.length > lim) break;
+    }
+    var more = out.length > lim;
+    if (more) out = out.slice(0, lim);
+    var last = out.length ? out[out.length - 1] : null;
+    return { items: out, more: more,
+      next_before_ts: last ? last.ts : '', next_before_seq: last ? last.seq : 0 };
+  }
+
+  return { trace: traceOf, reqDetail: reqDetail, timeline: timeline };
 })();
 
 // —— 设置中心（/settings，2026-11-29 M3/M4）契约 mock ——
@@ -1682,6 +2061,25 @@ window.ZB_MOCK = {
       var lcd = LEDGER_MOCK.detail[ledgerCpMatch[1]];
       if (!lcd) return { ok: false, code: 404, data: { error: '台账库不存在' } };
       return ok({ checkpoint: lcd.checkpoint || null });
+    }
+    // —— 进度台账追踪三端点（REQ-019，只读契约；/projects 页新接口）——
+    var traceMatch = path.match(/^\/api\/ledger\/projects\/([0-9a-f]{12})\/trace$/);
+    if (method === 'GET' && traceMatch) {
+      var tdata = TRACE_MOCK.trace(traceMatch[1]);
+      if (!tdata) return { ok: false, code: 404, data: { error: '台账库不存在: ' + traceMatch[1] } };
+      return ok(tdata);
+    }
+    var traceReqMatch = path.match(/^\/api\/ledger\/projects\/([0-9a-f]{12})\/trace\/reqs\/([A-Za-z0-9_-]+)$/);
+    if (method === 'GET' && traceReqMatch) {
+      var tdetail = TRACE_MOCK.reqDetail(traceReqMatch[1], decodeURIComponent(traceReqMatch[2]));
+      if (!tdetail) return { ok: false, code: 404, data: { error: '台账库不存在: ' + traceReqMatch[1] } };
+      return ok(tdetail);
+    }
+    var traceTlMatch = path.match(/^\/api\/ledger\/projects\/([0-9a-f]{12})\/trace\/timeline$/);
+    if (method === 'GET' && traceTlMatch) {
+      var tlData = TRACE_MOCK.timeline(traceTlMatch[1], q.kinds || '', q.limit, q.before_seq, q.before_ts || '');
+      if (!tlData) return { ok: false, code: 404, data: { error: '台账库不存在: ' + traceTlMatch[1] } };
+      return ok(tlData);
     }
     if (method === 'GET' && path === '/api/ledger/pending') {
       return ok({ pending: LEDGER_MOCK.pending });

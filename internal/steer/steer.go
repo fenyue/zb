@@ -69,8 +69,10 @@ var traceDataDir = paths.DBDir
 var traceProjectDir string
 
 // recordTraceIntake 自动登记用户新点到项目台账库（UserPromptSubmit 事件）。
-// 无 cwd/无台账库/任何异常静默（fail-open，绝不拦截用户消息）。cwd 可能是
-// 项目子目录，向上找最近有台账库的祖先（≤8 层）。
+// 无 cwd/任何异常静默（fail-open，绝不拦截用户消息）。cwd 可能是项目子目录：
+// 先向上找最近有台账库的祖先（≤8 层，已有库优先、绝不另建）；找不到时再
+// 向上找含 .git 的目录（文件或目录皆可，≤8 层）自动建库并登记；非 git 目录
+// 不建库（避免乱建库）。
 func recordTraceIntake(in *hookIn) {
 	defer func() { _ = recover() }()
 	root := strings.TrimSpace(in.Cwd)
@@ -88,6 +90,7 @@ func recordTraceIntake(in *hookIn) {
 	if root == "" {
 		return
 	}
+	start := root
 	for i := 0; i < 8 && root != ""; i++ {
 		st, err := ledger.OpenExisting(traceDataDir(), root)
 		if err == nil {
@@ -100,6 +103,23 @@ func recordTraceIntake(in *hookIn) {
 			break
 		}
 		root = parent
+	}
+	// 无已有库：从原始根向上找 git 仓库根自动建库（非 git 目录不建库）。
+	for i := 0; i < 8 && start != ""; i++ {
+		if _, err := os.Stat(filepath.Join(start, ".git")); err == nil {
+			st, oerr := ledger.Open(traceDataDir(), start)
+			if oerr != nil {
+				return
+			}
+			defer st.Close()
+			_, _, _ = st.RecordIntake(in.SessionID, in.Prompt)
+			return
+		}
+		parent := filepath.Dir(start)
+		if parent == start {
+			break
+		}
+		start = parent
 	}
 }
 

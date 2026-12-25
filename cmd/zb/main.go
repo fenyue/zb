@@ -2414,7 +2414,20 @@ func cmdServe(args []string) error {
 		ClusterMin: 3, Store: s, Runner: analyze.Run,
 		OpsRunner: opsRunner, IncrRunner: analyze.Run,
 	}
-	return serve.Run(s, *port, *portFile, sched, enabledTools, httpapi.WithOps(opsRunner.Dirs, opsRunner))
+	// 台账提交事件补记（REQ-019）：httpapi.New 在 startHTTP 里、监听绑定成功
+	// 后才调用，借此在 HTTP 起来后对 serve 所在项目根异步补一次；不阻塞启动，
+	// 幂等（meta.backfill_head），失败只 stderr 一行。
+	backfillOpt := httpapi.Option(func(*httpapi.API) {
+		go func() {
+			root, gerr := os.Getwd()
+			if gerr != nil {
+				fmt.Fprintf(os.Stderr, "zb serve: 补记提交事件跳过（取当前目录失败）: %v\n", gerr)
+				return
+			}
+			backfillLedgerCommitEvents(*data, root)
+		}()
+	})
+	return serve.Run(s, *port, *portFile, sched, enabledTools, httpapi.WithOps(opsRunner.Dirs, opsRunner), backfillOpt)
 }
 
 // cmdOpsExport 增量导出整理任务输入（headless agent 的 input.json）：

@@ -340,42 +340,6 @@ func (s *Store) ListTests(reqID string) ([]TestCase, error) {
 	return out, rows.Err()
 }
 
-// RecordTestResult 记录一次用例运行结果：回写 testcases 状态并追加事件。
-func (s *Store) RecordTestResult(id, status string, rc int, commit, output string) error {
-	id = strings.ToUpper(strings.TrimSpace(id))
-	if !tcIDRe.MatchString(id) {
-		return fmt.Errorf("%w: 用例编号非法: %q", os.ErrInvalid, id)
-	}
-	st, ok := NormalizeTestStatus(status)
-	if !ok {
-		return fmt.Errorf("%w: status=%q（合法 pending|pass|fail|blocked）", os.ErrInvalid, status)
-	}
-	commit = strings.TrimSpace(commit)
-	if len(output) > 2048 {
-		output = output[:2048]
-	}
-	now := nowRFC3339()
-	return s.writeTx(cliLockTimeout, "", func(tx *sql.Tx) error {
-		var n int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM testcases WHERE id=?`, id).Scan(&n); err != nil {
-			return err
-		}
-		if n == 0 {
-			return fmt.Errorf("%w: 用例 %s 不存在", os.ErrInvalid, id)
-		}
-		if _, err := tx.Exec(`UPDATE testcases SET status=?,last_run=?,last_commit=?,updated_at=? WHERE id=?`,
-			st, now, commit, now, id); err != nil {
-			return err
-		}
-		payload, _ := json.Marshal(map[string]any{
-			"status": st, "rc": rc, "commit": commit, "output": output,
-		})
-		_, err := insertEventTx(tx, now, "test_run", id, "", "cli", id,
-			fmt.Sprintf("testrun:%s:%d", id, time.Now().UnixNano()), string(payload))
-		return err
-	})
-}
-
 // buildTraceState 从 queryer 读当前需求/用例并组装状态（读与事务共用）。
 func buildTraceState(q queryer, commit, ts string) (*TraceState, error) {
 	st := &TraceState{Commit: commit, Ts: ts}

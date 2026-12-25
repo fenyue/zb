@@ -9,8 +9,11 @@ package ledger
 //     禁解析 hook 载荷里的命令文本。
 //   - 300s 时效窗：|now-commit_ct|>300s 判非本次工具调用的产物，丢弃——
 //     防 `git commit` 失败（nothing to commit）时 HEAD 指向旧提交被误记。
-//   - deploy：命令含 deploy 且 response 无 FAIL/ERROR；dedup=deploy:<sha>
-//     同 HEAD 重复部署收敛。
+//   - deploy：效果判定优先——当前运行 exe 嵌入的 vcs.revision 属于 cwd
+//     仓库且 6h 内刚部署、尚未记录 → deploy:<rev>（via=exe，与工具名无关，
+//     run_exec 等也能触发）；兜底是词级命令判定（切段跳过环境变量赋值/
+//     sudo/env/包装器及选项后取被执行的命令，禁裸子串）+ response 无
+//     FAIL/ERROR → deploy:<HEAD>（via=cmd）。dedup=deploy:<sha> 收敛。
 //   - GapNote：git log --since=<会话首事件 ts> 全量 hash 减 events commit
 //     ref 集合=缺失集；库不存在/无会话事件/无缺口/任何异常 → ""（Stop
 //     链静默，绝不卡会话）。排序恒按 seq 的库侧不变量在此无时钟依赖。
@@ -27,6 +30,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,8 +47,28 @@ const (
 	remindMaxPerSession = 2
 )
 
-// deployCmdRe deploy 命令正则（裁决 7：命令正则 `deploy`）。
-var deployCmdRe = regexp.MustCompile(`deploy`)
+// sha40Re 完整提交号（40 位十六进制）：GitCommitInfo 入参校验防选项注入。
+var sha40Re = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// envAssignRe 段首环境变量赋值（A=B 形态，词级命令判定跳过用）。
+var envAssignRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+
+// deployWrappers 命令包装器：被执行的真正命令在其（及选项）之后。
+var deployWrappers = map[string]bool{
+	"cmd": true, "cmd.exe": true, "call": true, "start": true,
+	"bash": true, "sh": true, "powershell": true, "pwsh": true,
+	"python": true, "python3": true, "py": true,
+}
+
+// deployWrapperValueOpts 包装器里带独立值的选项（python -X utf8 <script>）：
+// 连值一起跳过，否则 utf8 会被误当被执行的命令。
+var deployWrapperValueOpts = map[string]bool{"-X": true, "-W": true}
+
+// deployScriptSuffixes 部署脚本文件名后缀（小写比较：Windows 路径不区分大小写）。
+var deployScriptSuffixes = []string{"deploy-e.cmd", "deploy.cmd", "deploy.sh", "deploy.ps1", "zb-release.py"}
+
+// deploySubcommands 这些命令把 deploy 作为子命令/目标时才算部署动作。
+var deploySubcommands = map[string]bool{"npm": true, "yarn": true, "pnpm": true, "make": true, "zb": true, "go": true}
 
 // segmentSplitRe shell 复合命令切段（|| 优先于 |）。
 var segmentSplitRe = regexp.MustCompile(`\|\||&&|;|\|`)
@@ -103,9 +127,115 @@ func isGitCommitVerb(segment string) bool {
 	return false
 }
 
-// IsDeployCommand deploy 捕获判定（命令正则；response 门由调用方叠加）。
+// IsDeployCommand deploy 捕获判定（词级；response 门由调用方叠加）。
+// 与 IsGitCommitCommand 同口径禁裸子串：切段后逐段跳过段首环境变量赋值、
+// sudo/env 与包装器及其选项，取首个非包装器 token 为「被执行的命令」；
+// 只读查看（grep/cat/sed/echo/git…）后续参数里出现 deploy 一律不命中。
 func IsDeployCommand(cmd string) bool {
-	return deployCmdRe.MatchString(cmd)
+	for _, seg := range segmentSplitRe.Split(cmd, -1) {
+		if isDeploySegment(seg) {
+			return true
+		}
+	}
+	return false
+}
+
+// isDeploySegment 单段判定：被执行的命令是部署脚本名/deploy 本身，或
+// npm/yarn/pnpm/make/zb/go 的前 3 个参数里有独立 deploy。
+func isDeploySegment(segment string) bool {
+	fields := strings.Fields(segment)
+	i := 0
+	for i < len(fields) {
+		tok := fields[i]
+		if envAssignRe.MatchString(tok) || tok == "sudo" || tok == "env" {
+			i++
+			continue
+		}
+		break
+	}
+	for i < len(fields) && deployWrappers[strings.ToLower(fields[i])] {
+		i++
+		for i < len(fields) && (strings.HasPrefix(fields[i], "-") || strings.HasPrefix(fields[i], "/")) {
+			opt := fields[i]
+			i++
+			if deployWrapperValueOpts[opt] && i < len(fields) {
+				i++
+			}
+		}
+	}
+	if i >= len(fields) {
+		return false
+	}
+	exe := strings.ToLower(strings.Trim(fields[i], `"'`))
+	if exe == "deploy" {
+		return true
+	}
+	for _, suf := range deployScriptSuffixes {
+		if strings.HasSuffix(exe, suf) {
+			return true
+		}
+	}
+	if deploySubcommands[exe] {
+		rest := fields[i+1:]
+		// zb ledger … 是只读查看/补台账文字，参数里出现 deploy 不算部署
+		if exe == "zb" && len(rest) > 0 && rest[0] == "ledger" {
+			return false
+		}
+		if len(rest) > 3 {
+			rest = rest[:3]
+		}
+		for _, a := range rest {
+			if strings.Trim(a, `"'`) == "deploy" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// DeployedBuildRevision 当前运行 exe 构建时所在的提交、是否含未提交改动
+// （go build 默认嵌入的 vcs.revision / vcs.modified）；未嵌入时 ok=false。
+func DeployedBuildRevision() (rev string, modified bool, ok bool) {
+	bi, okb := debug.ReadBuildInfo()
+	if !okb {
+		return "", false, false
+	}
+	for _, s := range bi.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			rev = strings.TrimSpace(s.Value)
+		case "vcs.modified":
+			modified = s.Value == "true"
+		}
+	}
+	rev = strings.ToLower(rev)
+	if !sha40Re.MatchString(rev) {
+		return "", false, false
+	}
+	return rev, modified, true
+}
+
+// HasHookEvent 只读查询项目台账库是否已有 dedupKey 事件：库不存在返回
+// false, nil 且不建库（绝不写入——hook 热路径早退判据）。
+func HasHookEvent(dataDir, root, dedupKey string) (bool, error) {
+	dbPath := DBPath(dataDir, root)
+	if !fileExists(dbPath) {
+		return false, nil
+	}
+	db, err := OpenReadOnly(dbPath)
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	var one int
+	err = db.QueryRow(`SELECT 1 FROM events WHERE dedup_key=? LIMIT 1`, dedupKey).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // ResponseSignalsFailure response 是否含失败信号（deploy 门：无 FAIL/ERROR
@@ -125,8 +255,27 @@ func FirstItemID(subject string) string {
 	return itemIDRe.FindString(subject)
 }
 
-// OpenExisting 打开已存在的库（hook 热路径：不执行 DDL 免无谓写事务），
-// meta 根校验同 Open。库不存在返回 os.ErrNotExist（调用方静默）。
+// AllItemIDs 提取 commit 标题中全部 REQ-xxx/BUG-xxx 记号，按首次出现去重；
+// 无匹配返回空切片（commit 事件 payload.items 与读层按 subject 重解析共用）。
+func AllItemIDs(subject string) []string {
+	ms := itemIDRe.FindAllString(subject, -1)
+	out := make([]string, 0, len(ms))
+	seen := make(map[string]bool, len(ms))
+	for _, m := range ms {
+		if seen[m] {
+			continue
+		}
+		seen[m] = true
+		out = append(out, m)
+	}
+	return out
+}
+
+// OpenExisting 打开已存在的库（hook 热路径），meta 根校验同 Open。已是当前
+// schema 版本只读 meta 零写事务；低于当前版本自动升级（与 Open 同链，写锁
+// 并发安全）。升级失败不阻断打开：仍返回可用的库，错误记在 Store 上由
+// MigrateErr 查询（cmd trace run 严格非零退出，门/hook 类调用方 fail-open）。
+// 库不存在返回 os.ErrNotExist（调用方静默）。
 func OpenExisting(dataDir, root string) (*Store, error) {
 	dbPath := DBPath(dataDir, root)
 	if !fileExists(dbPath) {
@@ -146,6 +295,9 @@ func OpenExisting(dataDir, root string) (*Store, error) {
 	if got != s.root {
 		db.Close()
 		return nil, fmt.Errorf("%w: 库内 %s != 请求 %s", ErrProjectMismatch, got, s.root)
+	}
+	if merr := s.migrateSchema(); merr != nil {
+		s.migrateErr = merr
 	}
 	return s, nil
 }
@@ -194,6 +346,32 @@ func GitHead(dir string, timeout time.Duration) (sha string, commitUnix int64, s
 	return parts[0], ct, parts[2], nil
 }
 
+// GitCommitInfo 指定提交的三元组（`git -C root log -1 --format=%H%x01%ct%x01%s
+// <rev> --`）：rev 必须 40 位十六进制（防选项注入），不属于当前仓库返回错误。
+func GitCommitInfo(root, rev string, timeout time.Duration) (sha string, commitUnix int64, subject string, err error) {
+	rev = strings.ToLower(strings.TrimSpace(rev))
+	if !sha40Re.MatchString(rev) {
+		return "", 0, "", fmt.Errorf("提交号非法（需 40 位十六进制）: %q", rev)
+	}
+	out, err := gitOutput(root, timeout, "log", "-1", "--format=%H%x01%ct%x01%s", rev, "--")
+	if err != nil {
+		return "", 0, "", err
+	}
+	parts := strings.SplitN(strings.TrimRight(out, "\n"), "\x01", 3)
+	if len(parts) != 3 || len(parts[0]) < 7 {
+		return "", 0, "", fmt.Errorf("git log 输出形态异常: %q", out)
+	}
+	// 返回的完整 sha 必须就是请求的提交（fake git 替身/异常输出据此拒收）。
+	if !strings.EqualFold(parts[0], rev) {
+		return "", 0, "", fmt.Errorf("git log 返回提交 %s 与请求 %s 不一致", parts[0], rev)
+	}
+	ct, cerr := strconv.ParseInt(parts[1], 10, 64)
+	if cerr != nil {
+		return "", 0, "", fmt.Errorf("commit 时间解析: %w", cerr)
+	}
+	return parts[0], ct, parts[2], nil
+}
+
 // GitChangedFiles HEAD 变更文件清单（commit payload；失败返回 nil 不致命）。
 func GitChangedFiles(dir string, timeout time.Duration) []string {
 	return GitCommitFiles(dir, "HEAD", timeout)
@@ -201,8 +379,12 @@ func GitChangedFiles(dir string, timeout time.Duration) []string {
 
 // GitCommitFiles 指定提交变更文件清单（链式回填逐笔 payload；失败返回 nil
 // 不致命）。merge 提交不带 -m 时 diff-tree 输出为空，与 GitChangedFiles 同口径。
+// -c core.quotePath=false：git 默认 quotePath=true 会把中文等非 ASCII 路径输出
+// 成带引号的 C 转义串，快照 Files 须原样保留路径；--root：无父提交的首个提交
+// 不带 --root 时 diff-tree 输出为空。
 func GitCommitFiles(dir, ref string, timeout time.Duration) []string {
-	out, err := gitOutput(dir, timeout, "diff-tree", "--no-commit-id", "--name-only", "-r", ref)
+	out, err := gitOutput(dir, timeout, "-c", "core.quotePath=false",
+		"diff-tree", "--root", "--no-commit-id", "--name-only", "-r", ref)
 	if err != nil {
 		return nil
 	}

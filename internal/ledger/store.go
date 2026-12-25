@@ -28,8 +28,9 @@ import (
 // （checkpoint M1）；v3=+exp_sessions/exp_runs（实验循环 2026-11-28）；
 // v4=+testcases/snapshots（需求-用例追踪 2026-12-24）；
 // v5=+trace_intakes（用户新点自动登记 2026-12-24）；
+// v6=+test_runs/test_results+idx_events_item（测试轮次落库 2026-12-25 REQ-019）；
 // 迁移链见 checkpoint.go migrateSchema。
-const schemaVersion = "5"
+const schemaVersion = "6"
 
 // cliLockTimeout CLI 写锁排队窗：2s×2（裁决 9——排队两轮后 exit 3）。
 const cliLockTimeout = 4 * time.Second
@@ -77,7 +78,7 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_events_dedup ON events(dedup_key);
 CREATE INDEX IF NOT EXISTS idx_events_kind ON events(kind, seq);
-` + expDDL + traceDDL + traceIntakeDDL // v3 实验循环两表（exp.go 单一来源，旧库由 migrateSchema 补建）+ v4 追踪两表（trace.go）+ v5 用户点自动登记表
+` + expDDL + traceDDL + traceIntakeDDL + traceRunDDL // v3 实验循环两表（exp.go 单一来源，旧库由 migrateSchema 补建）+ v4 追踪两表（trace.go）+ v5 用户点自动登记表 + v6 测试轮次两表（trace_run.go）
 
 // Req 需求行（读路径；json 形态=Web API 契约，字段名小写下划线）。
 type Req struct {
@@ -115,12 +116,19 @@ type Event struct {
 	Payload   string `json:"payload"`
 }
 
-// Store 项目库句柄（读写态）。Open 保证 schema 就位与 project_root 一致。
+// Store 项目库句柄（读写态）。Open 保证 schema 就位与 project_root 一致；
+// OpenExisting 打开旧库时尝试自动迁移，失败不阻断打开，错误记在 migrateErr
+// 供调用方查询（MigrateErr）。
 type Store struct {
-	dbPath string
-	root   string // 规范形项目根
-	db     *sql.DB
+	dbPath     string
+	root       string // 规范形项目根
+	db         *sql.DB
+	migrateErr error // OpenExisting 自动迁移失败原因（nil=正常/无升级）
 }
+
+// MigrateErr 返回打开时自动迁移的错误（仅 OpenExisting 可能非 nil；nil 表示
+// 无迁移需求或迁移成功）。调用方据此决定严格失败还是 fail-open。
+func (s *Store) MigrateErr() error { return s.migrateErr }
 
 // idRe 条目 CODE 形态（REQ-001/BUG-014）。
 var idRe = regexp.MustCompile(`^(REQ|BUG)-\d{3,}$`)
@@ -455,8 +463,9 @@ func (s *Store) recordCommit(lockTimeout time.Duration, sha string, commitUnix i
 	if len(sha) < 7 {
 		return fmt.Errorf("%w: sha=%q", os.ErrInvalid, sha)
 	}
-	payload := fmt.Sprintf(`{"sha":%s,"subject":%s,"commit_unix":%d,"files":%s}`,
-		jsonString(sha), jsonString(subject), commitUnix, jsonString(strings.Join(files, "\n")))
+	payload := fmt.Sprintf(`{"sha":%s,"subject":%s,"commit_unix":%d,"files":%s,"items":%s}`,
+		jsonString(sha), jsonString(subject), commitUnix, jsonString(strings.Join(files, "\n")),
+		jsonStringSlice(AllItemIDs(subject)))
 	return s.writeTx(lockTimeout, sessionID, func(tx *sql.Tx) error {
 		// item_id=首个 REQ-/BUG- 记号（工程规范 4 需求-提交自动追溯；无记号
 		// 恒空串）——subject 权威值来自重执行 git log -1。
@@ -486,6 +495,49 @@ func (s *Store) recordDeploy(lockTimeout time.Duration, sha, sessionID string) e
 	return s.writeTx(lockTimeout, sessionID, func(tx *sql.Tx) error {
 		_, err := insertEventTx(tx, nowRFC3339(), "deploy", "", sessionID, "hook", sha,
 			"deploy:"+sha, fmt.Sprintf(`{"sha":%s}`, jsonString(sha)))
+		return err
+	})
+}
+
+// RecordDeployEventWithTimeout hook 自动入库带来源的 deploy 事件（项目无
+// 台账库静默返回 nil）：via=exe（当前 exe 构建提交）payload 带 modified，
+// via=cmd（命令判定兜底）只带 via；dedup=deploy:<sha> 同提交收敛。
+func RecordDeployEventWithTimeout(dataDir, root, sha, sessionID, via string, modified bool, lockTimeout time.Duration) error {
+	st, err := OpenExisting(dataDir, root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	return st.recordDeployMeta(lockTimeout, sha, sessionID, via, modified)
+}
+
+// recordDeployMeta 带 via/modified 的 deploy 事件写入口（modified 仅
+// via=exe 有语义：cmd 判定无此字段，读层按 via 区分文案）。
+func (s *Store) recordDeployMeta(lockTimeout time.Duration, sha, sessionID, via string, modified bool) error {
+	sha = strings.TrimSpace(sha)
+	if len(sha) < 7 {
+		return fmt.Errorf("%w: sha=%q", os.ErrInvalid, sha)
+	}
+	type deployPayload struct {
+		SHA      string `json:"sha"`
+		Via      string `json:"via,omitempty"`
+		Modified *bool  `json:"modified,omitempty"`
+	}
+	p := deployPayload{SHA: sha, Via: via}
+	if via == "exe" {
+		m := modified
+		p.Modified = &m
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return s.writeTx(lockTimeout, sessionID, func(tx *sql.Tx) error {
+		_, err := insertEventTx(tx, nowRFC3339(), "deploy", "", sessionID, "hook", sha,
+			"deploy:"+sha, string(raw))
 		return err
 	})
 }
@@ -739,6 +791,18 @@ func updateSets(kind string, u UpdateField) ([]string, []any) {
 	}
 	add("status", u.HasStatus, u.Status)
 	return sets, args
+}
+
+// jsonStringSlice JSON 字符串数组字面量（nil/空→[]，payload 组装用）。
+func jsonStringSlice(ss []string) string {
+	if len(ss) == 0 {
+		return "[]"
+	}
+	b, err := json.Marshal(ss)
+	if err != nil {
+		return "[]" // []string marshal 恒成功；兜底空数组保 payload 合法 JSON
+	}
+	return string(b)
 }
 
 // jsonString JSON 字符串字面量（payload 组装单一出口；encoding/json 转义

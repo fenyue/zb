@@ -194,6 +194,11 @@ func (s *Store) LatestCheckpoint(session string) (*CheckpointRow, error) {
 	return &r, nil
 }
 
+// MigrateSchema 幂等迁移入口（OpenExisting 自动升级与外部升级共用）：
+// 已是当前版直接返回；低于当前逐级补建；高于当前报错拒写。并发安全由
+// migrateSchema 内 writeBatch 的写锁保证。
+func (s *Store) MigrateSchema() error { return s.migrateSchema() }
+
 // migrateSchema schema 版本迁移链（工程规范 1）：读 meta.schema_version，
 // 缺失=v1 既有库；逐级追加 vN→vN+1 分支（v1→v2=建 idx_events_kind；
 // v2→v3=建 exp_sessions/exp_runs），本事务内写版本键（同事务，走 writeBatch
@@ -238,6 +243,11 @@ func (s *Store) migrateSchema() error {
 		if cur < 5 {
 			if _, err := tx.Exec(traceIntakeDDL); err != nil {
 				return fmt.Errorf("v%d→v5 建 trace_intakes 表: %w", cur, err)
+			}
+		}
+		if cur < 6 {
+			if _, err := tx.Exec(traceRunDDL); err != nil {
+				return fmt.Errorf("v%d→v6 建测试轮次表: %w", cur, err)
 			}
 		}
 		return setMetaTx(tx, "schema_version", schemaVersion)

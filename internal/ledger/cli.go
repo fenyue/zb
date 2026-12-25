@@ -54,6 +54,7 @@ const usageText = `zb ledger — 项目台账 CLI（每项目一库 <data>/ledge
                                                   冲突 exit 3 列清单零写入；损坏载体
                                                   exit 2 零写入）
   zb ledger projects [--data D]                   列台账库（元信息/未决计数/孤儿标记）
+  zb ledger init [--project D] [--data D]         建库（幂等；打印库路径与项目根）
   zb ledger doctor [--project D] [--data D]       体检（完整性/备份三份/校验账比对）
   zb ledger restore [--force] [--project D] [--data D]
                                                   从 .bak1→2→3 首个有效还原
@@ -158,6 +159,7 @@ func runSub(sub string, args []string) (int, error) {
 		fs.StringVar(&fDetailDir, "detail-dir", "", "明细 md 目录（缺省 <project>/ledger）")
 		fs.BoolVar(&fDryRun, "dry-run", false, "只解析报告不落库")
 	case "projects":
+	case "init":
 	case "doctor":
 	case "restore":
 		fs.BoolVar(&fForce, "force", false, "健康库强制还原")
@@ -235,6 +237,10 @@ func runSub(sub string, args []string) (int, error) {
 	defer st.Close()
 
 	switch sub {
+	case "init":
+		// 幂等建库：Open 已确保目录/schema/meta 就位，此处只回显库路径与项目根。
+		fmt.Printf("台账库: %s\n项目根: %s\n", st.Path(), st.Root())
+		return 0, nil
 	case "add-req":
 		pos := fs.Args()
 		if len(pos) != 1 {

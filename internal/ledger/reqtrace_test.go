@@ -130,8 +130,11 @@ func TestTraceRunRecordAndSnapshot(t *testing.T) {
 	st, _, _ := newTestStore(t)
 	rid, _ := st.AddReq("需求一", "用户", "todo", "", "")
 	tid, _ := st.AddTest(rid, "用例一", "auto", "true", "rc=0")
-	if err := st.RecordTestResult(tid, "pass", 0, "abc1234", "ok"); err != nil {
-		t.Fatalf("RecordTestResult: %v", err)
+	if err := st.RecordTestRun(&TestRun{
+		Commit: "abc1234", Scope: RunScopeFull, Trigger: TriggerCLI,
+		Total: 1, Pass: 1, Results: []TestResult{{TestID: tid, Status: TestStatusPass, RC: 0, Output: "ok"}},
+	}); err != nil {
+		t.Fatalf("RecordTestRun: %v", err)
 	}
 	got, _ := st.GetTest(tid)
 	if got.Status != "pass" || got.LastCommit != "abc1234" || got.LastRun == "" {
@@ -147,7 +150,9 @@ func TestTraceRunRecordAndSnapshot(t *testing.T) {
 	if !foundRun {
 		t.Fatal("缺 test_run 事件")
 	}
-	if err := st.RecordTestResult(tid, "nonsense", 0, "", ""); err == nil {
+	if err := st.RecordTestRun(&TestRun{
+		Results: []TestResult{{TestID: tid, Status: "nonsense"}},
+	}); err == nil {
 		t.Fatal("非法状态应拒绝")
 	}
 

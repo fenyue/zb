@@ -3,16 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>项目台账 · zb</title>
+<title>进度台账 · 项目台账 · zb</title>
 <!-- token 注入占位（servePageWithToken 单次 Replace 契约，usage 页同款） -->
 <script>const ZB_TOKEN = __ZB_TOKEN__;</script>
 <link rel="stylesheet" href="/static/theme.css">
 <script>/* T1a 防主题闪烁：渲染前读 zb-theme 设 data-theme（读失败或非法值走
      :root 默认 night；auto 档按系统 prefers-color-scheme 解析为 night/day） */
 try{var zt=localStorage.getItem('zb-theme');if(['night','forest','plum','day','paper','sky'].indexOf(zt)<0)zt=(window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)?'day':'night';document.documentElement.dataset.theme=zt;}catch(e){}</script>
-<!-- mock 契约层仅 ?mock=1 脱机预览需要（83KB）：document.write 同步注入
-     保持在原标签位置，解析期执行先于 defer 的 app.js（index.html 同款机制；
-     app.js MOCK 判定自带 !!window.ZB_MOCK 防护，未注入时自然走真实 API）。 -->
+<!-- mock 契约层仅 ?mock=1 脱机预览需要：document.write 同步注入保持在原标签
+     位置，解析期执行先于 defer 的 app.js（index.html 同款机制；app.js MOCK
+     判定自带 !!window.ZB_MOCK 防护，未注入时自然走真实 API）。 -->
 <script>if (location.search.indexOf('mock=1') >= 0) document.write('<script src="/static/mock.js"><\/script>')</script>
 <script src="/static/app.js" defer></script>
 </head>
@@ -20,51 +20,109 @@ try{var zt=localStorage.getItem('zb-theme');if(['night','forest','plum','day','p
 <main class="container">
   <div class="pagehead">
     <div>
-      <h1>项目台账</h1>
-      <div class="sub">每项目一库 · 需求/缺陷/用例/用户点/提交快照/动态 · 跨项目未决聚合 · 只读展示（写走 zb 命令）</div>
+      <h1>进度台账</h1>
+      <div class="sub">项目台账 · 功能点 × 测试轮次 · 变化记录 · 项目时间线 · 只读展示（写走 zb 命令）</div>
+    </div>
+    <div class="lg-headact">
+      <button type="button" class="btn ghost sm" id="lg-refresh">刷新</button>
     </div>
   </div>
   <div id="content">
-    <!-- 顶汇总卡四枚（项目数/未决需求/未决缺陷/最近活动），数据到达后
+    <!-- 顶栏：项目切换条（单行横向滚动，只列有功能点/缺陷的项目）+ 回归门状态条 -->
+    <div class="lg-topbar">
+      <div class="lgchips" id="lg-chips"><span class="skeleton lg-chip-skel"></span></div>
+      <div class="lgcp lggate" id="lg-gate"></div>
+    </div>
+    <!-- 汇总卡五枚（功能点/用例/测试轮次/关联提交/未处理用户点），数据到达后
          整区重建（本页无图表，不触 rAF 面与 #content 外容器不变量） -->
     <div class="grid statgrid" id="lg-stats">
-      <div class="card stat enter"><div class="skeleton" style="height:84px"></div></div>
-      <div class="card stat enter"><div class="skeleton" style="height:84px"></div></div>
-      <div class="card stat enter"><div class="skeleton" style="height:84px"></div></div>
-      <div class="card stat enter"><div class="skeleton" style="height:84px"></div></div>
+      <div class="card stat"><div class="skeleton" style="height:84px"></div></div>
+      <div class="card stat"><div class="skeleton" style="height:84px"></div></div>
+      <div class="card stat"><div class="skeleton" style="height:84px"></div></div>
+      <div class="card stat"><div class="skeleton" style="height:84px"></div></div>
+      <div class="card stat"><div class="skeleton" style="height:84px"></div></div>
     </div>
-    <!-- 项目 chips（单选切换主栏项目） -->
-    <div class="lgchips" id="lg-chips"><span class="skeleton lg-chip-skel"></span></div>
-    <div class="lglayout">
-      <!-- 左主栏：三表页签（需求/缺陷/动态），标题列 CSS ellipsis -->
-      <section class="card lgmain">
-        <div class="card-head">
-          <h2 id="lg-projname">项目</h2>
-          <div class="seg lgtabs" id="lg-tabs">
-            <button type="button" data-tab="reqs" class="active">需求</button>
-            <button type="button" data-tab="bugs">缺陷</button>
-            <button type="button" data-tab="tests">用例</button>
-            <button type="button" data-tab="intakes">用户点</button>
-            <button type="button" data-tab="snapshots">提交快照</button>
-            <button type="button" data-tab="events">动态</button>
-          </div>
-        </div>
-        <div class="sub" id="lg-projsub"></div>
-        <!-- 回归门状态条（REQ-016）：最近一次全量回归的结果+时间+提交 -->
-        <div class="lgcp" id="lg-gate"></div>
-        <!-- 最新续接点信息卡（M4）：按选中项目取 /checkpoint 端点；纯静态
-             文本无图表，不触 rAF 面与 #content 外容器不变量 -->
-        <div class="lgcp" id="lg-cp"><span class="skeleton" style="height:52px;display:block"></span></div>
-        <div id="lg-table"><div class="skeleton" style="height:200px"></div></div>
-      </section>
-      <!-- 右栏：跨项目未决聚合（点行跳转对应项目 chip） -->
-      <aside class="card lgaside">
-        <div class="card-head"><h2>跨项目未决</h2></div>
-        <div class="sub">bug 按 P0→P3，需求随后；按更新时间倒序</div>
-        <div id="lg-pending"><div class="skeleton" style="height:120px"></div></div>
-      </aside>
+    <!-- 页面内错误条（琥珀色）：接口 error 非空或请求失败时显示，不用原生弹窗 -->
+    <div class="lg-error" id="lg-error" hidden></div>
+    <!-- 页签分组：同一时刻只显示当前页签的一块（hidden 切换，无位移动画） -->
+    <div class="tabs lgtabs" id="lg-tabs" role="tablist" aria-label="台账内容分组">
+      <button type="button" role="tab" data-lgtab="items" aria-selected="true" class="active">功能点与轮次</button>
+      <button type="button" role="tab" data-lgtab="tests" aria-selected="false">用例清单<span class="cnt" id="lg-tab-tests" hidden></span></button>
+      <button type="button" role="tab" data-lgtab="timeline" aria-selected="false">项目时间线</button>
+      <button type="button" role="tab" data-lgtab="aside" aria-selected="false">未决与续接<span class="cnt" id="lg-tab-aside" hidden></span></button>
     </div>
+    <!-- 页签一（默认）：主表「功能点 × 测试轮次」 -->
+    <section class="card lgmain" id="lg-main">
+      <div class="card-head">
+        <h2 id="lg-projname">项目</h2>
+        <div class="sub lg-projsub" id="lg-projsub"></div>
+      </div>
+      <div class="lg-roundbar" id="lg-roundbar"></div>
+      <div id="lg-maintable"><div class="skeleton" style="height:220px"></div></div>
+    </section>
+    <!-- 页签二：用例清单（每个用例验证哪个功能点、判定标准是什么、最近一次结果） -->
+    <section class="card lgtests" id="lg-tests" hidden>
+      <div class="card-head">
+        <h2>用例清单</h2>
+        <div class="sub">每个用例验证哪个功能点、判定标准是什么、最近一次结果</div>
+      </div>
+      <div class="lg-tlfilter" id="lg-tests-filter"></div>
+      <div class="lg-tscroll lg-testscroll" id="lg-testlist"><div class="skeleton" style="height:180px"></div></div>
+    </section>
+    <!-- 页签三：项目时间线 -->
+    <section class="card lgtl" id="lg-timeline" hidden>
+      <div class="card-head">
+        <h2>项目时间线</h2>
+        <div class="sub">按时间倒序 · 可按类型筛选</div>
+      </div>
+      <div class="lg-tlfilter" id="lg-tl-filter"></div>
+      <div class="lg-tllist" id="lg-tl-list"><div class="skeleton" style="height:180px"></div></div>
+      <div class="lg-tlmore" id="lg-tl-more"></div>
+    </section>
+    <!-- 页签四：跨项目未决聚合 + 最新续接点（两卡并排；窄于 1100px 上下排） -->
+    <section id="lg-aside" class="lg-aside-panel" hidden>
+      <div class="lglayout lg-bottom">
+        <aside class="card lgaside">
+          <div class="card-head"><h2>跨项目未决</h2></div>
+          <div class="sub">bug 按 P0→P3，需求随后；按更新时间倒序</div>
+          <div id="lg-pending"><div class="skeleton" style="height:120px"></div></div>
+        </aside>
+        <section class="card lgaside">
+          <div class="card-head"><h2>最新续接点</h2></div>
+          <div class="lgcp" id="lg-cp"><span class="skeleton" style="height:52px;display:block"></span></div>
+        </section>
+      </div>
+    </section>
   </div>
 </main>
+<!-- 功能点详情大弹窗（不再往页面下方堆）：顶部标题行 + 左右两栏（变化记录 /
+     用例 × 轮次）+ 通栏关联提交；内容区内部滚动，无入场动画 -->
+<div class="lg-modal" id="lg-modal" hidden>
+  <div class="lg-modal-mask" data-lgclose="1"></div>
+  <div class="lg-modal-box" role="dialog" aria-modal="true" aria-label="功能点详情">
+    <button type="button" class="btn ghost sm lg-modal-close" id="lg-modal-close" data-lgclose="1">关闭</button>
+    <section class="card lgdetail" id="lg-detail" hidden>
+      <div class="card-head lg-detail-head" id="lg-detail-head"></div>
+      <div class="lg-modal-body">
+        <div class="lg-detail-grid">
+          <div class="lg-pane">
+            <div class="lg-pane-title">变化记录</div>
+            <div id="lg-changes"></div>
+          </div>
+          <div class="lg-pane">
+            <div class="lg-pane-title">用例 × 轮次</div>
+            <div id="lg-matrix"></div>
+            <div class="lg-matrix-out" id="lg-matrix-out"></div>
+          </div>
+        </div>
+        <!-- 关联提交（通栏）：时间/提交/标题/当时状态/用例通过/改动文件 -->
+        <div class="lg-commits" id="lg-commits">
+          <div class="lg-pane-title">关联提交</div>
+          <div class="lg-tscroll lg-commitlist" id="lg-commitlist"><div class="skeleton" style="height:120px"></div></div>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
 </body>
 </html>

@@ -750,7 +750,8 @@ function statCard(s) {
       (s.extra ? '<div class="extra">' + s.extra + '</div>' : '') +
       sparkHTML(s.spark) + '</div>';
   }
-  return '<div class="card stat"><div class="lbl">' + ZB.esc(s.label) + '</div>' +
+  return '<div class="card stat"><div class="lbl"' +
+    (s.tip ? ' title="' + ZB.esc(s.tip) + '"' : '') + '>' + ZB.esc(s.label) + '</div>' +
     '<div class="val" data-count="' + s.value + '">0</div>' +
     (s.extra ? '<div class="extra">' + s.extra + '</div>' : '') +
     sparkHTML(s.spark) + '</div>';
@@ -4739,26 +4740,98 @@ pages.review = function () {
   loadTuneSuggests();
 };
 
-// ------------------------- projects（项目台账·2026-11-16 REQ-001） -------------------------
-// 只读四端点（/api/ledger/*）；状态色=A 语义：未决（todo/doing/fixing）琥珀
-// 警示、delivered/accepted 绿、shelved/void 灰；标题列 CSS ellipsis（span 层
-// +title 悬停全名）；本页无图表不触 rAF 面。契约 mock=?mock=1（mock.js）。
+// ------------------------- projects（进度台账·2026-12-25 REQ-019 重做） -------------------------
+// 只读三新端点（/trace、/trace/reqs/{REQ}、/trace/timeline）+ 既有项目列表/
+// 续接点/跨项目未决；功能点 × 测试轮次主表 + 选中功能点详情（变化记录/用例
+// 矩阵）+ 项目时间线。无图表不触 rAF 面（app.js 全文 rAF 仍只 animOK 两处）；
+// 无 confirm/alert/prompt；汇总卡走 statCard；标题列 span.lg-ell + title。
+// 契约 mock=?mock=1（mock.js 镜像三个新接口）。
+// 轮次区横向滚动定位（主表/矩阵共用）：真横滚时给首列吸左打标（lg-overflow），
+// 并把横向滚动停在第一个轮次列左缘（= 吸左列宽度处），避免最旧/新展开的轮次被吸左列盖住。
+function lgAlignRounds(container) {
+  const wrap = container.querySelector('.lg-tscroll');
+  if (!wrap) return;
+  const over = wrap.scrollWidth > wrap.clientWidth + 1;
+  wrap.classList.toggle('lg-overflow', over);
+  if (!over) { wrap.scrollLeft = 0; return; }
+  const sticky = wrap.querySelector('thead th');
+  const sw = sticky ? sticky.getBoundingClientRect().width : 0;
+  wrap.scrollLeft = Math.round(sw);
+}
+
+// 台账页 resize 监听：模块级只绑一次（页面切换/重复进入不重复绑定）；回调里仅在台账页
+// 且目标元素存在时重算主表/矩阵的横滚态与轮次对齐，防抖 150ms。
+// lgResizeHook 由台账页控制器挂接（未手动翻页时按新宽度重算轮次窗口 N）。
+let lgResizeHook = null;
+(function () {
+  const RESIZE_DEBOUNCE_MS = 150;
+  let timer = 0;
+  window.addEventListener('resize', function () {
+    if (!document.body || document.body.getAttribute('data-page') !== 'projects') return;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(function () {
+      timer = 0;
+      if (!document.body || document.body.getAttribute('data-page') !== 'projects') return;
+      if (lgResizeHook) lgResizeHook();
+      const main = document.getElementById('lg-maintable');
+      const matrix = document.getElementById('lg-matrix');
+      if (main) lgAlignRounds(main);
+      if (matrix) lgAlignRounds(matrix);
+    }, RESIZE_DEBOUNCE_MS);
+  });
+})();
+
 pages.projects = function () {
-  const statsEl = document.getElementById('lg-stats');
   const chipsEl = document.getElementById('lg-chips');
+  const refreshEl = document.getElementById('lg-refresh');
+  const gateEl = document.getElementById('lg-gate');
+  const statsEl = document.getElementById('lg-stats');
+  const errEl = document.getElementById('lg-error');
   const projEl = document.getElementById('lg-projname');
   const projSubEl = document.getElementById('lg-projsub');
-  const tabsEl = document.getElementById('lg-tabs');
-  const tableEl = document.getElementById('lg-table');
+  const roundBarEl = document.getElementById('lg-roundbar');
+  const mainTableEl = document.getElementById('lg-maintable');
+  const detailEl = document.getElementById('lg-detail');
+  const detailHeadEl = document.getElementById('lg-detail-head');
+  const changesEl = document.getElementById('lg-changes');
+  const testsFilterEl = document.getElementById('lg-tests-filter');
+  const testListEl = document.getElementById('lg-testlist');
+  const matrixEl = document.getElementById('lg-matrix');
+  const matrixOutEl = document.getElementById('lg-matrix-out');
+  const commitListEl = document.getElementById('lg-commitlist');
+  const tlFilterEl = document.getElementById('lg-tl-filter');
+  const tlListEl = document.getElementById('lg-tl-list');
+  const tlMoreEl = document.getElementById('lg-tl-more');
   const pendingEl = document.getElementById('lg-pending');
   const cpEl = document.getElementById('lg-cp');
-  const gateEl = document.getElementById('lg-gate');
-  let projects = [];
-  let currentId = null;
-  let currentData = null;
-  let tab = 'reqs';
+  const tabsEl = document.getElementById('lg-tabs');
+  const mainEl = document.getElementById('lg-main');
+  const testsSecEl = document.getElementById('lg-tests');
+  const timelineSecEl = document.getElementById('lg-timeline');
+  const asideEl = document.getElementById('lg-aside');
+  const modalEl = document.getElementById('lg-modal');
+  const testsCntEl = document.getElementById('lg-tab-tests');
+  const asideCntEl = document.getElementById('lg-tab-aside');
 
-  // slug→中文标签与 pill 色档（落库恒英文 slug，展示层映射——裁决 2）。
+  // 条数与阈值具名（禁魔法数字）
+  const MAIN_ROUNDS = 6;     // 主表最多显示的最近轮次数（放不下时自适应减少）
+  const MIN_ROUNDS = 2;      // 主表轮次窗口下限：放不下才横滚（首列吸左）
+  const MATRIX_COLS = 6;     // 矩阵默认显示的最近相关轮次数（6 列 × 5.5rem 在详情右栏内不横滚）
+  const MATRIX_STEP = 8;     // 矩阵每次展开追加的轮次数
+  const TL_LIMIT = 60;       // 时间线每页条数（契约上限 200）
+  const SHORT_SHA = 7;       // 短提交号长度
+  const COPY_FEEDBACK_MS = 1500;
+  const OPEN_STATUS = ['todo', 'doing', 'fixing'];
+  // 页签：URL hash 键 tab= 与 localStorage 记忆键（缺省/非法=items）
+  const TAB_KEY = 'zb-lg-tab';
+  const VALID_TABS = ['items', 'tests', 'timeline', 'aside'];
+  // 主表列宽口径（与 theme.css 的 clamp 类同值）：用于按容器宽度算放得下的轮次数 N
+  const ITEM_COL_MIN_REM = 18, ITEM_COL_VW = 32, ITEM_COL_MAX_REM = 36;
+  const CHANGE_COL_MIN_REM = 12, CHANGE_COL_VW = 16, CHANGE_COL_MAX_REM = 17;
+  const FIXED_COLS_REM = 5.5 + 5.5 + 7; // 状态 + 用例 + 关联提交
+  const ROUND_COL_REM = 7;
+
+  // slug→中文标签与 pill 色档（服务端给 status_label 时优先用服务端文案）
   const ST = {
     todo: ['待办', 'orange'], doing: ['进行', 'orange'], fixing: ['修复中', 'orange'],
     delivered: ['已交付', 'green'], accepted: ['已验收', 'green'],
@@ -4766,26 +4839,212 @@ pages.projects = function () {
     pending: ['待验证', 'gray'], pass: ['通过', 'green'], fail: ['失败', 'red'], blocked: ['阻塞', 'orange'],
     open: ['待处理', 'orange'], processed: ['已落实', 'green'], dismissed: ['已忽略', 'gray']
   };
-  const KIND_LABEL = { item: '开项', commit: '提交', deploy: '部署', status: '状态', note: '备注', migrate: '迁移', checkpoint: '续接点',
-    test: '建用例', test_update: '改用例', test_run: '跑用例', intake: '用户点' };
-  const TEST_KIND = { auto: '自动', manual: '人工' };
+  // 时间线圆点按事件类型着色（仅主题现有令牌）
+  const TL_COLOR = {
+    item: 'cyan', commit: 'cyan', deploy: 'indigo', status: 'amber', note: 'gray',
+    migrate: 'gray', checkpoint: 'violet', test: 'teal', test_update: 'teal',
+    test_run: 'teal', intake: 'rose', progress: 'indigo'
+  };
+  // 轮次表头触发来源单字标记（键=接口 trigger 值，未知值不显示；全称仍在表头 title 里）
+  const TRIG_MARK = {
+    cli: '手', verify: '验', test: '测', deploy: '部',
+    regress: '回', legacy: '史', synced: '同', commit: '提'
+  };
+  // 时间线筛选条悬停口径说明（仅 commit 项与汇总卡「关联提交」口径不同需注明）
+  const TL_KIND_TIP = {
+    commit: '台账里记录的提交事件条数（含合并提交与按 git 历史补记的）'
+  };
 
-  function pill(status) {
-    const [label, cls] = ST[status] || [status, 'gray'];
-    return '<span class="pill ' + cls + '">' + ZB.esc(label) + '</span>';
+  let projects = [];
+  let currentId = null;
+  let trace = null;        // 接口一：/trace
+  let selectedReq = null;
+  let detail = null;       // 接口二：/trace/reqs/{REQ}
+  let detailSeq = 0;       // 过期响应丢弃计数
+  let roundBack = 0;       // 主表轮次窗口相对最新轮的偏移（0=最新）
+  let onlyFull = false;    // 只看全量轮次
+  let matrixCols = MATRIX_COLS;
+  let cellSel = null;      // { testId, roundId }
+  let tlKinds = [];        // 时间线类型筛选（空=全部）
+  let tlItems = [];
+  let tlMore = false;
+  let tlSeq = 0;
+  let tlCursorTs = '';      // 时间线翻页游标：上页响应的 next_before_ts（时间倒序游标）
+  let tlCursorSeq = 0;      // 时间线翻页游标：上页响应的 next_before_seq
+  let tlLoading = false;
+  let tlErrShown = false;   // 当前错误条是否来自时间线加载失败（后续成功时清除）
+  const tlExpanded = new Set(); // 时间线条目已展开全部功能点胶囊的 seq 集合
+  let testFilter = 'all';  // 用例清单筛选：all|fail|pending|manual
+  let activeTab = 'items'; // 当前页签：items|tests|timeline|aside
+  let roundPaged = false;  // 用户手动点过「更早/更新」：resize 不再自动重算轮次窗口
+  let pendingCount = null; // 跨项目未决条数（null=尚未拿到，不显示数字）
+  let openerEl = null;     // 打开弹窗的触发元素（关闭后焦点回位）
+  let lastFocusReq = '';   // 最近打开弹窗的功能点编号（焦点回退行定位）
+
+  function pillOf(it) {
+    const st = it.status || '';
+    const hit = ST[st] || [it.status_label || st, 'gray'];
+    const label = it.status_label || hit[0];
+    return '<span class="pill ' + hit[1] + '">' + ZB.esc(label) + '</span>';
+  }
+  function pillRaw(status) {
+    const hit = ST[status] || [status, 'gray'];
+    return '<span class="pill ' + hit[1] + '">' + ZB.esc(hit[0]) + '</span>';
   }
   function shortRoot(root) {
     const parts = String(root || '').split(/[\\/]/).filter(Boolean);
     return parts[parts.length - 1] || root || '';
   }
-  function fmtTs(ts) { return String(ts || '').replace('T', ' ').slice(0, 16); }
-  function fmtShortTs(ts) { return String(ts || '').replace('T', ' ').slice(5, 16); }
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  // 服务端 UTC 时间（可能带 9 位小数）→ 本地「MM-DD HH:mm」
+  function fmtLocal(ts) {
+    if (!ts) return '—';
+    const norm = String(ts).replace(/(\.\d{3})\d+/, '$1');
+    const d = new Date(norm);
+    if (isNaN(d.getTime())) return String(ts).slice(5, 16).replace('T', ' ');
+    return pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+  function runShort(commit) {
+    const s = String(commit || '').toLowerCase();
+    return s ? s.slice(0, SHORT_SHA) : '—';
+  }
+  function enc(s) { return encodeURIComponent(s); }
 
-  // —— 最新续接点信息卡（M4）：时间+HEAD 短码+计划文件名+叙事首两非空行；
-  //     无则「从未」。纯静态文本终值直落（无图表无动画，IAB rAF 节流态恒
-  //     可读）；plan 取路径末段（正反斜杠双形态）；未知版本降级（parsed=
-  //     false）展示 raw 前 120 字符，不炸不丢。
-  function renderCheckpoint(cp) {
+  function setError(msg) {
+    if (!msg) { errEl.hidden = true; errEl.textContent = ''; return; }
+    errEl.hidden = false;
+    errEl.textContent = msg;
+  }
+  function apiFail(what, r) {
+    const msg = (r && r.data && r.data.error) || (r && r.code ? ('HTTP ' + r.code) : '网络错误');
+    setError(what + '：' + msg);
+  }
+
+  // 深链：#proj=<项目id>&req=REQ-018&tab=items|tests|timeline|aside（加载时读取；
+  // 选中/切换/换页签时 replaceState 写回；tab 缺省/非法=items，现有 proj/req 语义不变）
+  function readHash() {
+    const out = { proj: '', req: '', tab: '' };
+    const h = String(location.hash || '').replace(/^#/, '');
+    if (!h) return out;
+    h.split('&').forEach(kv => {
+      const i = kv.indexOf('=');
+      if (i < 0) return;
+      const k = kv.slice(0, i);
+      let v = kv.slice(i + 1);
+      try { v = decodeURIComponent(v); } catch (e) { /* 非法转义按原样 */ }
+      if (k === 'proj') out.proj = v.trim().toLowerCase();
+      else if (k === 'req') out.req = v.trim().toUpperCase();
+      else if (k === 'tab') {
+        const t = v.trim().toLowerCase();
+        // hash 显式给了 tab 就优先于 localStorage；非法值按缺省 items
+        out.tab = VALID_TABS.indexOf(t) >= 0 ? t : 'items';
+      }
+    });
+    return out;
+  }
+  function writeHash() {
+    const parts = [];
+    if (currentId) parts.push('proj=' + enc(currentId));
+    if (selectedReq) parts.push('req=' + enc(selectedReq));
+    if (activeTab !== 'items') parts.push('tab=' + enc(activeTab));
+    const h = parts.length ? '#' + parts.join('&') : '';
+    try { history.replaceState(null, '', location.pathname + location.search + h); } catch (e) { /* file:// 等场景忽略 */ }
+  }
+
+  function storedTab() {
+    try {
+      const v = localStorage.getItem(TAB_KEY);
+      return VALID_TABS.indexOf(v) >= 0 ? v : '';
+    } catch (e) { return ''; }
+  }
+  // 切页签：只切换 hidden 属性与 tab 态（无动画/无 rAF）；persist=写入 localStorage 与 hash
+  function setTab(name, persist) {
+    if (VALID_TABS.indexOf(name) < 0) name = 'items';
+    activeTab = name;
+    if (tabsEl) {
+      tabsEl.querySelectorAll('button[data-lgtab]').forEach(b => {
+        const on = b.getAttribute('data-lgtab') === name;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+    }
+    if (mainEl) mainEl.hidden = name !== 'items';
+    if (testsSecEl) testsSecEl.hidden = name !== 'tests';
+    if (timelineSecEl) timelineSecEl.hidden = name !== 'timeline';
+    if (asideEl) asideEl.hidden = name !== 'aside';
+    if (persist) {
+      try { localStorage.setItem(TAB_KEY, name); } catch (e) { /* 持久化失败不影响当次 */ }
+      writeHash();
+    }
+    // 主表从隐藏态恢复可见时容器宽度才有效，重算轮次窗口 N
+    if (name === 'items' && trace && currentId) renderMain();
+  }
+  function setTabCount(el, n, warn, showZero) {
+    if (!el) return;
+    const v = (n === null || n === undefined) ? NaN : Number(n);
+    if (!Number.isFinite(v) || (!showZero && v <= 0)) {
+      el.textContent = '';
+      el.hidden = true;
+      el.classList.remove('warn');
+      return;
+    }
+    el.hidden = false;
+    el.textContent = String(v);
+    el.classList.toggle('warn', !!warn && v > 0);
+  }
+  function renderTabCounts() {
+    const c = (trace && !trace.error && trace.counts) || {};
+    const testsN = trace
+      ? (Number.isFinite(Number(c.tests)) ? Number(c.tests) : ((trace.tests || []).length))
+      : null;
+    setTabCount(testsCntEl, testsN, false, true);
+    let asideN = null;
+    if (pendingCount !== null) asideN = pendingCount;
+    else if (Number.isFinite(Number(c.intakes_open))) asideN = Number(c.intakes_open);
+    setTabCount(asideCntEl, asideN, true, false);
+  }
+
+  // 主表轮次窗口宽度计算（与 theme.css 列宽 clamp 同口径）
+  function remPx() {
+    const v = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    return Number.isFinite(v) && v > 0 ? v : 16;
+  }
+  function clampRemPx(loRem, vw, hiRem) {
+    const r = remPx();
+    const v = window.innerWidth * vw / 100;
+    return Math.max(loRem * r, Math.min(v, hiRem * r));
+  }
+  // 剩余宽度 = 容器宽 - 功能点列 - 最近变化列 - 状态/用例/关联提交固定列；
+  // N = floor(剩余 ÷ 单轮列宽)，夹在 [MIN_ROUNDS, MAIN_ROUNDS]；放不下最少 2 轮横滚。
+  function roundWindowForWidth(availPx) {
+    const r = remPx();
+    if (!(availPx > 0)) return MIN_ROUNDS;
+    const itemW = clampRemPx(ITEM_COL_MIN_REM, ITEM_COL_VW, ITEM_COL_MAX_REM);
+    const changeW = clampRemPx(CHANGE_COL_MIN_REM, CHANGE_COL_VW, CHANGE_COL_MAX_REM);
+    const fixedW = FIXED_COLS_REM * r;
+    const roundW = ROUND_COL_REM * r;
+    const fit = Math.floor((availPx - itemW - changeW - fixedW) / roundW);
+    return Math.max(MIN_ROUNDS, Math.min(MAIN_ROUNDS, fit));
+  }
+
+  function eligibleProjects() {
+    // 有功能点/缺陷、有活动（最近事件时间非空）/有用例/有待处理用户点，或库损坏/未迁移（error 非空）
+    // 都要保留在切换条里，避免用户看不到坏库或自动新建的空库；空库无事件仍不显示
+    return projects.filter(p => (((Number(p.reqs_total) || 0) + (Number(p.bugs_total) || 0)) > 0)
+      || !!p.error || !!p.last_activity
+      || (Number(p.tests_total) || 0) > 0 || (Number(p.intakes_open) || 0) > 0);
+  }
+  function itemsList() {
+    if (!trace) return [];
+    return (trace.reqs || []).concat(trace.bugs || []);
+  }
+
+  // —— 最新续接点信息卡：时间+HEAD 短码+计划文件名+叙事首两非空行；无则「从未」。
+  function renderCheckpoint(cp, errMsg) {
+    if (errMsg) {
+      cpEl.innerHTML = '<div class="lg-error">' + ZB.esc('最新续接点读取失败：' + errMsg) + '</div>';
+      return;
+    }
     if (!cp) {
       cpEl.innerHTML = '<span class="sub">最新续接点：从未（zb ledger checkpoint 写入一条）</span>';
       return;
@@ -4794,25 +5053,23 @@ pages.projects = function () {
     if (cp.parsed && cp.narrative) {
       narr = String(cp.narrative).split(/\r?\n/).map(s => s.trim()).filter(Boolean).slice(0, 2).join(' / ');
     } else if (cp.parsed) {
-      // 自动续接点（stop/compact 等无叙事）：显示中文类型，不把原始 JSON 糊给用户
       narr = '自动续接点（' + (cp.kind || 'auto') + '）';
     } else if (cp.raw) {
       narr = String(cp.raw).slice(0, 120);
     }
-    const head = cp.git_head ? String(cp.git_head).slice(0, 8) : '';
+    const head = cp.git_head ? String(cp.git_head).slice(0, 8).toLowerCase() : '';
     const plan = cp.plan_path ? String(cp.plan_path).split(/[\\/]/).pop() : '';
     cpEl.innerHTML =
-      '<div class="lgcp-head"><span class="lbl">最新续接点</span>' +
-      '<span class="pill orange">' + ZB.esc(fmtTs(cp.ts) || '—') + '</span>' +
+      '<div class="lgcp-head"><span class="pill orange">' + ZB.esc(fmtLocal(cp.ts) || '—') + '</span>' +
       (head ? '<span class="mono lgcp-code" title="' + ZB.esc(cp.git_head) + '">' + ZB.esc(head) + '</span>' : '') +
       (plan ? '<span class="lgcp-plan" title="' + ZB.esc(cp.plan_path) + '"><span class="lg-ell">' + ZB.esc(plan) + '</span></span>' : '') +
       '</div>' +
       (narr ? '<div class="lgcp-narr" title="' + ZB.esc(narr) + '"><span class="lg-ell">' + ZB.esc(narr) + '</span></div>' : '');
   }
 
-  // —— 回归门状态条（REQ-016）：最近一次全量回归的结果+时间+提交+通过/失败数；
-  //     无记录=从未运行。门状态取 meta trace_gate（指纹绑定当时工作树）。
-  function renderGate(data) {
+  // —— 回归门状态条：最近一次全量回归的结果+时间+提交+通过/失败数；无记录=从未运行。
+  function renderGate() {
+    const data = trace;
     if (!data || data.error) { gateEl.innerHTML = ''; return; }
     const g = data.gate;
     if (!g) {
@@ -4821,11 +5078,11 @@ pages.projects = function () {
       return;
     }
     const ok = g.status === 'pass';
-    const head = g.commit ? String(g.commit).slice(0, 8) : '';
+    const head = g.commit ? String(g.commit).slice(0, 8).toLowerCase() : '';
     gateEl.innerHTML =
       '<div class="lgcp-head"><span class="lbl">回归门</span>' +
       '<span class="pill ' + (ok ? 'green' : 'red') + '">' + (ok ? '通过' : '未通过') + '</span>' +
-      '<span class="pill orange">' + ZB.esc(fmtTs(g.ts) || '—') + '</span>' +
+      '<span class="pill orange">' + ZB.esc(fmtLocal(g.ts) || '—') + '</span>' +
       '<span class="pill green">通过 ' + (Number(g.pass) || 0) + '</span>' +
       '<span class="pill ' + ((Number(g.fail) || 0) > 0 ? 'red' : 'gray') + '">失败 ' + (Number(g.fail) || 0) + '</span>' +
       (head ? '<span class="mono lgcp-code" title="' + ZB.esc(g.commit) + '">' + ZB.esc(head) + '</span>' : '') +
@@ -4833,49 +5090,64 @@ pages.projects = function () {
   }
 
   async function loadCheckpoint(id) {
-    const r = await ZB.api.get('/api/ledger/projects/' + encodeURIComponent(id) + '/checkpoint');
-    const cp = (r.ok && r.data && r.data.checkpoint) || null;
+    const r = await ZB.api.get('/api/ledger/projects/' + enc(id) + '/checkpoint')
+      .catch(e => ({ ok: false, code: 0, data: { error: String(e) } }));
     if (currentId !== id) return; // 已切走：丢弃过期响应
-    renderCheckpoint(cp);
+    if (!r.ok) { renderCheckpoint(null, (r.data && r.data.error) || ('HTTP ' + r.code)); return; }
+    const cp = (r.data && r.data.checkpoint) || null;
+    renderCheckpoint(cp, '');
   }
 
-  // —— 顶汇总卡（v19）：复用全站 statCard 模板——数值项带 data-count 走
-  //    ZB.anim.countAll（同步直写终值，countUp 无 rAF 依赖，IAB 节流态恒
-  //    可读）；日期文本走 html 态（不经 countUp 的先例）。卡不带 .enter：
-  //    动态 innerHTML 插入的卡禁入场动画（theme.css .card.enter 注释不变量
-  //    ——动画随重建反复排队会停低透明态；usage 页 render() 同场景先例）。
-  function renderStats(list) {
-    const okList = list.filter(p => !p.error);
-    const reqOpen = okList.reduce((a, p) => a + (Number(p.reqs_open) || 0), 0);
-    const bugOpen = okList.reduce((a, p) => a + (Number(p.bugs_open) || 0), 0);
-    const testFail = okList.reduce((a, p) => a + (Number(p.tests_fail) || 0), 0);
-    const testTotal = okList.reduce((a, p) => a + (Number(p.tests_total) || 0), 0);
-    const intakeOpen = okList.reduce((a, p) => a + (Number(p.intakes_open) || 0), 0);
-    let last = '';
-    for (const p of okList) {
-      if (p.last_activity && p.last_activity > last) last = p.last_activity;
+  // —— 汇总卡五枚（走 statCard 模板：data-count + ZB.anim.countAll 同步直写终值；
+  //    动态 innerHTML 插入的卡不带 .enter）。
+  function renderStats() {
+    const t = trace || {};
+    const c = t.counts || {};
+    const reqs = t.reqs || [];
+    const bugs = t.bugs || [];
+    const tests = t.tests || [];
+    const runs = t.runs || [];
+    const openReqs = reqs.filter(x => OPEN_STATUS.indexOf(x.status) >= 0).length;
+    const passTests = tests.filter(x => x.status === 'pass').length;
+    const failTests = tests.filter(x => x.status === 'fail').length;
+    const lastRun = runs.length ? runs[runs.length - 1] : null;
+    const rounds = Number(c.rounds) || runs.length;
+    let roundExtra = '还没有测试轮次';
+    if (lastRun) {
+      const lrPass = Number(lastRun.pass) || 0;
+      const lrFail = Number(lastRun.fail) || 0;
+      const lrTotal = Number(lastRun.total) || 0;
+      const lrExec = lrPass + lrFail;
+      roundExtra = (lrExec === 0)
+        ? ('最近一轮 ' + lrTotal + ' 个用例待人工验证')
+        : ('最近一轮通过 ' + lrPass + '/' + lrExec);
     }
     statsEl.innerHTML =
-      statCard({ label: '项目', value: okList.length,
-        extra: ZB.esc(okList.some(p => p.orphan) ? '含孤儿库（路径不存在）' : '') }) +
-      statCard({ label: '未决需求', value: reqOpen, extra: ZB.esc('todo/doing/fixing') }) +
-      statCard({ label: '未决缺陷', value: bugOpen, extra: ZB.esc('P0→P3 见右栏聚合') }) +
-      statCard({ label: '用例失败', value: testFail, extra: ZB.esc('共 ' + testTotal + ' 条用例') }) +
-      statCard({ label: '待处理用户点', value: intakeOpen, extra: ZB.esc('会话结束会提醒落实') }) +
-      statCard({ label: '最近活动', html: ZB.esc(last ? fmtShortTs(last) : '—') });
-    ZB.anim.countAll(statsEl); // 与 usage 页 render() 同款入口（同步直写终值）
+      statCard({ label: '功能点', value: Number(c.reqs) || reqs.length,
+        extra: ZB.esc('进行中 ' + openReqs + ' · 缺陷 ' + (Number(c.bugs) || bugs.length)) }) +
+      statCard({ label: '用例', value: Number(c.tests) || tests.length,
+        extra: ZB.esc('通过 ' + passTests + ' · 失败 ' + failTests) }) +
+      statCard({ label: '测试轮次', value: rounds,
+        extra: ZB.esc(roundExtra) }) +
+      statCard({ label: '关联提交', value: Number(c.commits) || 0,
+        tip: '标题里带功能点/缺陷记号的去重提交数（按 git 历史补全，含合并提交）',
+        extra: ZB.esc('按提交标题里的 REQ/BUG 记号') }) +
+      statCard({ label: '未处理用户点', value: Number(c.intakes_open) || 0,
+        extra: ZB.esc('会话结束会提醒落实') });
+    ZB.anim.countAll(statsEl); // 同步直写终值（无 rAF 依赖）
   }
 
   function renderChips() {
-    if (!projects.length) {
-      chipsEl.innerHTML = '<div class="empty">' + emptySVG('doc') +
-        '<p>数据根下暂无台账库<br>zb ledger add-req / add-bug 或 migrate 建库后此区自动填充</p></div>';
+    const list = eligibleProjects();
+    if (!list.length) {
+      chipsEl.innerHTML = '<span class="sub">还没有台账数据</span>';
       return;
     }
-    chipsEl.innerHTML = projects.map(p => {
+    chipsEl.innerHTML = list.map(p => {
       const cls = 'lg-chip' + (p.id === currentId ? ' active' : '');
+      const total = (Number(p.reqs_total) || 0) + (Number(p.bugs_total) || 0);
       const badge = p.error ? '<span class="pill gray">错误</span>'
-        : '<span class="pill orange" title="未决需求/未决缺陷">' + (Number(p.reqs_open) || 0) + '/' + (Number(p.bugs_open) || 0) + '</span>' +
+        : '<span class="pill cyan" title="功能点 + 缺陷">' + total + '</span>' +
           ((Number(p.tests_fail) || 0) > 0 ? '<span class="pill red" title="失败用例数">✗' + (Number(p.tests_fail) || 0) + '</span>' : '') +
           ((Number(p.intakes_open) || 0) > 0 ? '<span class="pill orange" title="待处理用户点">点' + (Number(p.intakes_open) || 0) + '</span>' : '');
       return '<button type="button" class="' + cls + '" data-id="' + ZB.esc(p.id) + '" title="' + ZB.esc(p.root || p.id) + '">' +
@@ -4883,124 +5155,625 @@ pages.projects = function () {
     }).join('');
   }
 
-  function tableHTML(data) {
-    if (data && data.error) {
-      return '<div class="empty">' + emptySVG('search') +
-        '<p>库读取失败：' + ZB.esc(data.error) + '</p></div>';
+  // —— 主表「功能点 × 测试轮次」 ——
+  function resultIndex() {
+    const idx = {};
+    const results = (trace && trace.results) || [];
+    for (const r of results) {
+      const k = r.round + '|' + r.req_id;
+      if (!idx[k]) idx[k] = { total: 0, pass: 0, fail: 0 };
+      idx[k].total++;
+      if (r.status === 'pass') idx[k].pass++;
+      else if (r.status === 'fail') idx[k].fail++;
     }
-    if (!data) return '<div class="skeleton" style="height:200px"></div>'; // 加载态=全站 skeleton 契约（首屏同款），非空态
-    if (tab === 'reqs') {
-      const reqs = data.reqs || [];
-      if (!reqs.length) return '<div class="empty">' + emptySVG('doc') +
-        '<p>暂无需求<br>zb ledger add-req 开项后此表自动填充</p></div>';
-      return '<div class="tablewrap"><table class="lgtable"><thead><tr><th class="w-id">ID</th><th>需求</th><th class="w-status">状态</th><th class="w-deliv">验收/交付物</th></tr></thead><tbody>' +
-        reqs.map(r => '<tr><td class="mono">' + ZB.esc(r.id) + '</td>' +
-          '<td title="' + ZB.esc(r.title) + '"><span class="lg-ell">' + ZB.esc(r.title) + '</span></td>' +
-          '<td>' + pill(r.status) + '</td>' +
-          '<td title="' + ZB.esc(r.deliverable) + '"><span class="lg-ell">' + ZB.esc(r.deliverable) + '</span></td></tr>').join('') +
-        '</tbody></table></div>';
+    return idx;
+  }
+  function dotHTML(stat, roundNo) {
+    if (!stat) {
+      return '<span class="lg-roundcell" title="第 ' + roundNo + ' 轮：该轮未执行此功能点"><span class="lg-dot none"></span><span class="lg-dotnum lg-muted">—</span></span>';
     }
-    if (tab === 'bugs') {
-      const bugs = data.bugs || [];
-      if (!bugs.length) return '<div class="empty">' + emptySVG('doc') +
-        '<p>暂无缺陷<br>zb ledger add-bug 开项后此表自动填充</p></div>';
-      return '<div class="tablewrap"><table class="lgtable"><thead><tr><th class="w-id">ID</th><th>缺陷</th><th class="w-sev">级别</th><th class="w-status">状态</th></tr></thead><tbody>' +
-        bugs.map(b => '<tr><td class="mono">' + ZB.esc(b.id) + '</td>' +
-          '<td title="' + ZB.esc(b.title) + '"><span class="lg-ell">' + ZB.esc(b.title) + '</span></td>' +
-          '<td class="mono">' + ZB.esc(b.severity) + '</td>' +
-          '<td>' + pill(b.status) + '</td></tr>').join('') +
-        '</tbody></table></div>';
-    }
-    if (tab === 'tests') {
-      const tests = data.tests || [];
-      if (!tests.length) return '<div class="empty">' + emptySVG('doc') +
-        '<p>暂无用例<br>zb trace add-test 建用例后此表自动填充</p></div>';
-      return '<div class="tablewrap"><table class="lgtable"><thead><tr><th class="w-tid">ID</th><th class="w-req">需求</th><th>用例</th><th class="w-kind2">方式</th><th class="w-status">状态</th><th class="w-run">最近运行</th><th class="w-commit">最近提交</th></tr></thead><tbody>' +
-        tests.map(t => {
-          const tip = [t.cmd ? '命令：' + t.cmd : '', t.expect ? '期望：' + t.expect : ''].filter(Boolean).join('\n');
-          return '<tr><td class="mono">' + ZB.esc(t.id) + '</td>' +
-            '<td class="mono">' + ZB.esc(t.req_id || '—') + '</td>' +
-            '<td title="' + ZB.esc(t.title + (tip ? '\n' + tip : '')) + '"><span class="lg-ell">' + ZB.esc(t.title) + '</span></td>' +
-            '<td>' + ZB.esc(TEST_KIND[t.kind] || t.kind || '—') + '</td>' +
-            '<td>' + pill(t.status) + '</td>' +
-            '<td class="mono">' + ZB.esc(fmtTs(t.last_run) || '—') + '</td>' +
-            '<td class="mono" title="' + ZB.esc(t.last_commit || '') + '">' + ZB.esc(t.last_commit ? String(t.last_commit).slice(0, 8) : '—') + '</td></tr>';
-        }).join('') +
-        '</tbody></table></div>';
-    }
-    if (tab === 'intakes') {
-      const intakes = data.intakes || [];
-      if (!intakes.length) return '<div class="empty">' + emptySVG('doc') +
-        '<p>暂无用户点<br>你在会话里提出的点会自动登记在此</p></div>';
-      return '<div class="tablewrap"><table class="lgtable"><thead><tr><th class="w-ts">时间</th><th class="w-status">状态</th><th class="w-req">关联需求</th><th>用户原话</th><th class="w-sess">会话</th></tr></thead><tbody>' +
-        intakes.map(it => '<tr><td class="mono">' + ZB.esc(fmtTs(it.ts)) + '</td>' +
-          '<td>' + pill(it.status) + '</td>' +
-          '<td class="mono">' + ZB.esc(it.req_id || '—') + '</td>' +
-          '<td title="' + ZB.esc(it.prompt) + '"><span class="lg-ell">' + ZB.esc(it.prompt) + '</span></td>' +
-          '<td class="mono" title="' + ZB.esc(it.session_id) + '"><span class="lg-ell">' + ZB.esc(it.session_id ? String(it.session_id).slice(0, 8) : '—') + '</span></td></tr>').join('') +
-        '</tbody></table></div>';
-    }
-    if (tab === 'snapshots') {
-      const snaps = data.snapshots || [];
-      if (!snaps.length) return '<div class="empty">' + emptySVG('doc') +
-        '<p>暂无提交快照<br>每次 git commit 自动记录需求/用例状态</p></div>';
-      return '<div class="tablewrap"><table class="lgtable"><thead><tr><th class="w-ts">时间</th><th class="w-commit">提交</th><th class="w-item">需求</th><th class="w-item">用例</th><th>覆盖</th></tr></thead><tbody>' +
-        snaps.map(sn => {
-          const c = sn.counts || {};
-          return '<tr><td class="mono">' + ZB.esc(fmtTs(sn.ts)) + '</td>' +
-            '<td class="mono" title="' + ZB.esc(sn.commit_sha) + '">' + ZB.esc(String(sn.commit_sha || '').slice(0, 8)) + '</td>' +
-            '<td class="mono">' + (Number(c.reqs) || 0) + ' 项</td>' +
-            '<td class="mono">' + (Number(c.pass) || 0) + ' 过 / ' + (Number(c.fail) || 0) + ' 败 / ' + (Number(c.tests) || 0) + ' 总</td>' +
-            '<td class="mono">' + (Number(c.covered) || 0) + ' / ' + (Number(c.reqs) || 0) + '</td></tr>';
-        }).join('') +
-        '</tbody></table></div>';
-    }
-    const evs = data.events || [];
-    if (!evs.length) return '<div class="empty">' + emptySVG('doc') +
-      '<p>暂无事件<br>项目动态（开项/提交/部署/状态流转）在此汇总</p></div>';
-    return '<div class="tablewrap"><table class="lgtable"><thead><tr><th class="w-ts">时间</th><th class="w-kind">类别</th><th class="w-item">条目</th><th>说明</th></tr></thead><tbody>' +
-      evs.map(e => {
-        let brief = e.payload || '';
-        try { const o = JSON.parse(e.payload); brief = o.title || o.subject || o.text || o.event || (o.from ? (o.from + '→' + o.to) : e.payload); } catch (err) { /* 非 JSON 原样 */ }
-        return '<tr><td class="mono">' + ZB.esc(fmtTs(e.ts)) + '</td>' +
-          '<td>' + ZB.esc(KIND_LABEL[e.kind] || e.kind) + '</td>' +
-          '<td class="mono">' + ZB.esc(e.item_id || e.ref || '—') + '</td>' +
-          '<td title="' + ZB.esc(brief) + '"><span class="lg-ell">' + ZB.esc(brief) + '</span></td></tr>';
-      }).join('') +
-      '</tbody></table></div>';
+    const fail = stat.total - stat.pass;
+    const exec = stat.pass + stat.fail;
+    let cls = 'ok', label = '全部通过';
+    if (fail > 0 && stat.pass > 0) { cls = 'part'; label = '部分失败'; }
+    else if (fail > 0) { cls = 'bad'; label = '全部失败'; }
+    return '<span class="lg-roundcell" title="第 ' + roundNo + ' 轮 ' + label + '：通过 ' + stat.pass + '/' + exec + '">' +
+      '<span class="lg-dot ' + cls + '"></span><span class="lg-dotnum">' + stat.pass + '/' + exec + '</span></span>';
   }
 
-  function renderProject() {
-    if (!currentId) {
-      projEl.textContent = '项目';
-      projSubEl.textContent = '';
-      gateEl.innerHTML = '';
-      cpEl.innerHTML = '';
-      tableEl.innerHTML = '<div class="empty">' + emptySVG('search') +
-        '<p>选择上方项目查看台账详情</p></div>';
+  function renderRoundBar(allRuns, runs, start, end, win) {
+    if (!allRuns.length) { roundBarEl.innerHTML = ''; return; }
+    const canOlder = start > 0;
+    const canNewer = roundBack > 0;
+    const info = !runs.length ? ('当前筛选下没有轮次 · 共 ' + allRuns.length + ' 轮')
+      : (win.length ? ('第 ' + win[0].round + '–' + win[win.length - 1].round + ' 轮 · 共 ' + runs.length + ' 轮') : '');
+    roundBarEl.innerHTML = '<div class="lg-roundctl">' +
+      '<span class="lg-roundinfo">' + ZB.esc(info) + '</span>' +
+      '<button type="button" class="btn ghost sm" data-act="older"' + (canOlder ? '' : ' disabled') + ' title="查看更早轮次">‹ 更早</button>' +
+      '<button type="button" class="btn ghost sm" data-act="newer"' + (canNewer ? '' : ' disabled') + ' title="回到更新轮次">更新 ›</button>' +
+      '<button type="button" class="btn ghost sm lg-toggle' + (onlyFull ? ' active' : '') + '" data-act="onlyfull" aria-pressed="' + (onlyFull ? 'true' : 'false') + '" title="历史推算的轮次范围未知，不计入全量">只看全量轮次</button>' +
+      '</div>';
+  }
+
+  function renderMain() {
+    renderGate();
+    if (!currentId) return;
+    if (!trace) {
+      roundBarEl.innerHTML = '';
+      mainTableEl.innerHTML = '<div class="skeleton" style="height:220px"></div>';
       return;
     }
-    const p = projects.find(x => x.id === currentId) || {};
-    projEl.textContent = shortRoot(p.root) || currentId;
-    projSubEl.textContent = p.root || '';
-    renderGate(currentData);
-    tableEl.innerHTML = tableHTML(currentData);
+    const items = itemsList();
+    if (trace.error) {
+      roundBarEl.innerHTML = '';
+      mainTableEl.innerHTML = '<div class="empty">' + emptySVG('search') +
+        '<p>台账读取失败：' + ZB.esc(trace.error) + '</p></div>';
+      return;
+    }
+    if (!items.length) {
+      roundBarEl.innerHTML = '';
+      mainTableEl.innerHTML = '<div class="empty">' + emptySVG('doc') +
+        '<p>这个项目还没有功能点<br>zb ledger add-req 开项后此表自动填充</p></div>';
+      return;
+    }
+    const allRuns = trace.runs || [];
+    const runs = onlyFull ? allRuns.filter(r => r.scope === 'full') : allRuns;
+    if (roundBack > 0 && roundBack > runs.length - 1) roundBack = Math.max(0, runs.length - 1);
+    const end = Math.max(0, runs.length - roundBack);
+    const idx = resultIndex();
+    const noRounds = !allRuns.length
+      ? '<div class="lg-norounds">还没有测试轮次（zb trace run 执行后此表自动填充）</div>'
+      : (!runs.length ? '<div class="lg-norounds">只看全量轮次下没有轮次（取消勾选可看全部）</div>' : '');
+
+    function paint(win) {
+      // 表头两行：第一行「第 N 轮 + 短提交号」、第二行时间 + 触发来源单字标记。
+      // 时间与提交号放同一行在轮次列里放不下（实测需 153px），相邻列会叠字。
+      const roundHead = win.map(r => {
+        const mark = TRIG_MARK[r.trigger] || '';
+        const trigTip = r.trigger_label || r.trigger || '';
+        const ts = fmtLocal(r.ts);
+        return '<th class="lgc-round"><div class="lg-rh1">第 ' + (Number(r.round) || 0) + ' 轮' +
+          '<span class="lg-rhsha" title="' + ZB.esc(r.commit || '') + '">' + ZB.esc(runShort(r.commit)) + '</span></div>' +
+          '<div class="lg-rh2" title="' + ZB.esc(ts + (trigTip ? ' · ' + trigTip : '')) + '">' + ZB.esc(ts) +
+          (mark ? '<span class="lg-rhtrig" title="' + ZB.esc(trigTip) + '">' + mark + '</span>' : '') +
+          '</div></th>';
+      }).join('');
+      const thead = '<thead><tr>' +
+        '<th class="lgc-item">功能点</th><th class="lgc-status">状态</th><th class="lgc-tests">用例</th>' +
+        '<th class="lgc-commit">关联提交</th><th class="lgc-change">最近变化</th>' + roundHead +
+        '</tr></thead>';
+      const rows = items.map(it => {
+        const t = it.tests || {};
+        const tTotal = Number(t.total) || 0, tPass = Number(t.pass) || 0;
+        const lc = it.last_commit;
+        const lch = it.last_change;
+        const sel = it.id === selectedReq;
+        const chTitle = lch ? (fmtLocal(lch.ts) + ' ' + (lch.text || '')) : '';
+        const commitCell = lc
+          ? '<span class="mono" title="' + ZB.esc((lc.sha || '') + ' ' + (lc.subject || '')) + '">' + ZB.esc(runShort(lc.short || lc.sha)) + '</span>' +
+            '<span class="lg-subcnt"> · ' + (Number(it.commit_count) || 0) + '</span>'
+          : '<span class="lg-muted">—</span>';
+        const changeCell = lch
+          ? '<div class="lg-chgcell"><span class="mono lg-chg-ts">' + ZB.esc(fmtLocal(lch.ts)) + '</span>' +
+            '<span class="lg-ell">' + ZB.esc(lch.text || '') + '</span></div>'
+          : '<span class="lg-muted">—</span>';
+        const roundCells = win.map(r => '<td class="lgc-round">' + dotHTML(idx[r.round + '|' + it.id], r.round) + '</td>').join('');
+        return '<tr class="lg-mainrow' + (sel ? ' sel' : '') + '" tabindex="-1" data-req="' + ZB.esc(it.id) + '">' +
+          '<td class="lgc-item"><div class="lg-itemcell"><span class="mono lg-reqid">' + ZB.esc(it.id) + '</span>' +
+          '<span class="lg-ell" title="' + ZB.esc(it.title || '') + '">' + ZB.esc(it.title || '') + '</span></div></td>' +
+          '<td class="lgc-status">' + pillOf(it) + '</td>' +
+          '<td class="lgc-tests mono" title="' + ZB.esc(testsCellTitle(it.id, tPass, tTotal)) + '">' + tPass + '/' + tTotal + '</td>' +
+          '<td class="lgc-commit">' + commitCell + '</td>' +
+          '<td class="lgc-change" title="' + ZB.esc(chTitle) + '">' + changeCell + '</td>' +
+          roundCells + '</tr>';
+      }).join('');
+      const tableCls = 'lgtable lgmaintable' + (win.length ? ' lg-hasrounds' : '');
+      mainTableEl.innerHTML = noRounds +
+        '<div class="lg-tscroll"><table class="' + tableCls + '">' + thead + '<tbody>' + rows + '</tbody></table></div>';
+    }
+
+    // 窗口自适应（REQ-019 分组改造）：N = 容器宽度里放得下的轮次数（扣五列余宽 ÷
+    // 单轮列宽，向下取整，最少 MIN_ROUNDS）；放不下才横滚（首列吸左），更早用「‹ 更早」翻。
+    const avail = mainTableEl.clientWidth;
+    const n = roundWindowForWidth(avail);
+    const start = Math.max(0, end - n);
+    const win = runs.slice(start, end);
+    paint(win);
+    lgAlignRounds(mainTableEl);
+    renderRoundBar(allRuns, runs, start, end, win);
   }
 
-  async function loadProject(id) {
-    currentId = id;
-    currentData = null;
-    renderChips();
-    renderProject();
-    const r = await ZB.api.get('/api/ledger/projects/' + encodeURIComponent(id));
-    if (r.ok) currentData = r.data;
-    if (currentId === id) renderProject();
-    loadCheckpoint(id);
+  // —— 详情卡：变化记录 + 用例 × 轮次矩阵 ——
+  // 说明行：详情/交付物/来源/用例数（只列非空项；接口二 req 缺字段时整行不显示）
+  function detailDescHTML() {
+    const rq = detail && !detail.error && detail.req;
+    if (!rq) return '';
+    const parts = [];
+    if (rq.detail) parts.push('详情：' + rq.detail);
+    if (rq.deliverable) parts.push('交付物：' + rq.deliverable);
+    if (rq.source) parts.push('来源：' + rq.source);
+    const tt = rq.tests || {};
+    const total = Number(tt.total) || 0;
+    if (total > 0) parts.push('用例 ' + (Number(tt.pass) || 0) + '/' + total + '（自动 ' + (Number(tt.auto) || 0) + ' · 人工 ' + (Number(tt.manual) || 0) + '）');
+    if (!parts.length) return '';
+    const full = parts.join(' · ');
+    const spans = parts.map(p =>
+      '<span class="lg-dhead-descitem" title="' + ZB.esc(p) + '">' + ZB.esc(p) + '</span>').join('');
+    return '<div class="lg-dhead-desc" title="' + ZB.esc(full) + '">' + spans + '</div>';
   }
 
+  function renderDetail() {
+    if (!selectedReq) { detailEl.hidden = true; return; }
+    detailEl.hidden = false;
+    const it = itemsList().find(x => x.id === selectedReq) || { id: selectedReq, title: '', status: '' };
+    detailHeadEl.innerHTML =
+      '<div class="lg-dhead-left">' +
+      '<div class="lg-dhead-top">' +
+      '<span class="mono lg-detail-id">' + ZB.esc(it.id) + '</span>' +
+      '<h2 class="lg-detail-title" title="' + ZB.esc(it.title || '') + '">' + ZB.esc(it.title || '') + '</h2>' +
+      (it.status ? pillOf(it) : '') +
+      '</div>' +
+      detailDescHTML() +
+      '</div>' +
+      '<button type="button" class="btn ghost sm" data-copy="' + ZB.esc(it.id) + '">复制编号</button>';
+    if (!detail) {
+      changesEl.innerHTML = '<div class="skeleton" style="height:160px"></div>';
+      matrixEl.innerHTML = '<div class="skeleton" style="height:160px"></div>';
+      matrixOutEl.innerHTML = '';
+      commitListEl.innerHTML = '<div class="skeleton" style="height:120px"></div>';
+      return;
+    }
+    if (detail.error) {
+      const msg = '<div class="lg-error">' + ZB.esc('读取功能点详情失败：' + detail.error) + '</div>';
+      changesEl.innerHTML = msg;
+      matrixEl.innerHTML = '';
+      matrixOutEl.innerHTML = '';
+      commitListEl.innerHTML = '';
+      return;
+    }
+    renderChanges(detail.changes || []);
+    renderMatrix(detail.tests || [], detail.rounds || []);
+    renderCommits(detail.commits || []);
+  }
+
+  // —— 关联提交表（通栏）：时间/提交/标题/当时状态/用例通过/改动文件 ——
+  function renderCommits(commits) {
+    const list = (commits || []).slice().sort((a, b) => {
+      const ta = String(a.ts || ''), tb = String(b.ts || '');
+      return ta < tb ? 1 : (ta > tb ? -1 : 0);
+    });
+    if (!list.length) {
+      commitListEl.innerHTML = '<div class="empty"><p>还没有关联提交（提交标题里带上 REQ/BUG 记号会自动关联）</p></div>';
+      return;
+    }
+    const rows = list.map(c => {
+      const files = Array.isArray(c.files) ? c.files : [];
+      const statusAt = c.via === 'git' ? '' : String(c.status_at || '');
+      const stLabel = statusAt ? ((ST[statusAt] && ST[statusAt][0]) || statusAt) : '—';
+      const tp = Number(c.tests_pass), tt = Number(c.tests_total);
+      const passLabel = tp >= 0 ? (tp + ' / ' + (tt >= 0 ? tt : 0)) : '—';
+      const filesLabel = files.length ? (files.length + ' 个') : '—';
+      const short = c.short || runShort(c.sha);
+      return '<tr>' +
+        '<td class="mono lgcm-time">' + ZB.esc(fmtLocal(c.ts)) + '</td>' +
+        '<td class="mono lgcm-sha" title="' + ZB.esc(c.sha || '') + '">' + ZB.esc(runShort(short)) + '</td>' +
+        '<td class="lgcm-subj" title="' + ZB.esc(c.subject || '') + '"><span class="lg-ell">' + ZB.esc(c.subject || '—') + '</span></td>' +
+        '<td class="lgcm-status">' + ZB.esc(stLabel) + '</td>' +
+        '<td class="mono lgcm-tests">' + ZB.esc(passLabel) + '</td>' +
+        '<td class="lgcm-files" title="' + ZB.esc(files.join('\n')) + '">' + ZB.esc(filesLabel) + '</td>' +
+        '</tr>';
+    }).join('');
+    commitListEl.innerHTML = '<table class="lgtable lgcommittable"><thead><tr>' +
+      '<th class="lgcm-time">时间</th><th class="lgcm-sha">提交</th><th class="lgcm-subj">标题</th>' +
+      '<th class="lgcm-status">当时状态</th><th class="lgcm-tests">用例通过</th><th class="lgcm-files">改动文件</th>' +
+      '</tr></thead><tbody>' + rows + '</tbody></table>';
+  }
+
+  function renderChanges(changes) {
+    if (!changes.length) {
+      changesEl.innerHTML = '<div class="empty"><p>还没有变化记录</p></div>';
+      return;
+    }
+    changesEl.innerHTML = '<table class="lgtable lgchangetable"><thead><tr>' +
+      '<th class="lgcc-time">时间</th><th class="lgcc-kind">类型</th><th class="lgcc-round">轮次</th>' +
+      '<th class="lgcc-commit">提交</th><th>变化</th></tr></thead><tbody>' +
+      changes.map(c => {
+        const ct = stripKindLabel(c.label || c.kind, c.text);
+        return '<tr>' +
+          '<td class="mono">' + ZB.esc(fmtLocal(c.ts)) + '</td>' +
+          '<td title="' + ZB.esc(c.label || c.kind || '') + '"><span class="lg-ell">' + ZB.esc(c.label || c.kind || '') + '</span></td>' +
+          '<td class="mono">' + (Number(c.round) > 0 ? ('第 ' + c.round + ' 轮') : '—') + '</td>' +
+          '<td class="mono" title="' + ZB.esc(c.commit || '') + '">' + ZB.esc(c.commit ? runShort(c.commit) : '—') + '</td>' +
+          '<td title="' + ZB.esc(ct) + '"><span class="lg-ell">' + ZB.esc(ct) + '</span></td></tr>';
+      }).join('') +
+      '</tbody></table>';
+  }
+
+  // 类型列已写明「提交/新建用例/续接点…」，正文开头若重复同一类型词则去掉
+  // （「提交 提交 a42f179…」「续接点 续接点：…」读起来啰嗦）。仅当类型词后面紧跟
+  // 空格或冒号才剪（「提交人自测通过」这类正文以类型词开头的不能剪）；去完为空保留原文。
+  function stripKindLabel(label, text) {
+    const t = String(text || ''), l = String(label || '').trim();
+    if (!l || !t.startsWith(l)) return t;
+    const rest = t.slice(l.length);
+    if (!/^[\s:：]/.test(rest)) return t;
+    const stripped = rest.replace(/^[\s:：]+/, '');
+    return stripped || t;
+  }
+
+  function mcellHTML(res) {
+    if (!res) return '<span class="lg-mcell none" title="未执行">—</span>';
+    const map = { pass: ['✓', 'ok', '通过'], fail: ['✗', 'bad', '失败'], blocked: ['!', 'warn', '阻塞'] };
+    const m = map[res.status] || ['?', 'warn', res.status || '未知'];
+    return '<span class="lg-mcell ' + m[1] + '" title="' + ZB.esc(m[2]) + '">' + m[0] + '</span>';
+  }
+
+  function renderMatrix(tests, rounds) {
+    if (!tests.length) {
+      matrixEl.innerHTML = '<div class="empty"><p>这个功能点还没有用例</p></div>';
+      matrixOutEl.innerHTML = '';
+      return;
+    }
+    if (!rounds.length) {
+      matrixEl.innerHTML = '<div class="empty"><p>还没有测试轮次</p></div>';
+      matrixOutEl.innerHTML = '';
+      return;
+    }
+    const shown = rounds.slice(-matrixCols);
+    const hidden = rounds.length - shown.length;
+    const head = '<thead><tr><th class="lgm-test">用例</th>' + shown.map(r =>
+      '<th class="lgm-round"><div class="lg-rh1">第 ' + (Number(r.round) || 0) + ' 轮</div>' +
+      '<div class="lg-rh2" title="' + ZB.esc(fmtLocal(r.ts) + ' · ' + (r.trigger_label || '')) + '">' + ZB.esc(fmtLocal(r.ts)) + '</div></th>').join('') +
+      '</tr></thead>';
+    const body = tests.map(t => {
+      const cells = shown.map(r => {
+        const res = (r.results || []).find(x => x.test_id === t.id);
+        const selCls = (cellSel && cellSel.testId === t.id && cellSel.roundId === r.id) ? ' sel' : '';
+        const tip = '第 ' + (Number(r.round) || 0) + ' 轮 ' + t.id + '：' + (res ? (res.status || '') : '未执行');
+        return '<td class="lgm-cell' + selCls + '" data-mt="' + ZB.esc(t.id + '|' + r.id) + '" title="' + ZB.esc(tip) + '">' +
+          mcellHTML(res) + '</td>';
+      }).join('');
+      return '<tr><td class="lgm-test"><div class="lg-mtcellwrap"><span class="mono lg-reqid">' + ZB.esc(t.id) + '</span>' +
+        '<span class="lg-ell" title="' + ZB.esc(t.title || '') + '">' + ZB.esc(t.title || '') + '</span></div>' +
+        '<div class="lg-mt-pill">' + pillRaw(t.status) + '</div></td>' + cells + '</tr>';
+    }).join('');
+    let more = '';
+    if (hidden > 0) {
+      more = '<button type="button" class="btn ghost sm" data-mact="more">展开更早轮次（还有 ' + hidden + ' 轮）</button>';
+    }
+    if (matrixCols > MATRIX_COLS) {
+      more += '<button type="button" class="btn ghost sm" data-mact="collapse">收起</button>';
+    }
+    matrixEl.innerHTML = '<div class="lg-tscroll"><table class="lgtable lgmatrix">' + head + '<tbody>' + body + '</tbody></table></div>' +
+      (more ? '<div class="lg-matrix-more">' + more + '</div>' : '');
+    lgAlignRounds(matrixEl);
+    renderMatrixOut(rounds);
+  }
+
+  function renderMatrixOut(rounds) {
+    if (!cellSel) {
+      matrixOutEl.innerHTML = '<div class="lg-mout-hint">点击上方格子查看该次测试输出</div>';
+      return;
+    }
+    const r = rounds.find(x => x.id === cellSel.roundId);
+    const res = r && (r.results || []).find(x => x.test_id === cellSel.testId);
+    if (!r || !res) {
+      matrixOutEl.innerHTML = '<div class="lg-mout-head"><span class="lg-muted">该轮未执行此用例</span></div>';
+      return;
+    }
+    matrixOutEl.innerHTML =
+      '<div class="lg-mout-head"><span class="mono">' + ZB.esc(res.test_id) + '</span>' +
+      pillRaw(res.status) +
+      '<span class="lg-mout-meta">第 ' + (Number(r.round) || 0) + ' 轮 · ' + ZB.esc(fmtLocal(r.ts)) +
+      ' · ' + ZB.esc(r.trigger_label || '') + ' · ' + (Number(res.duration_ms) || 0) + ' ms · rc=' + (Number(res.rc) || 0) + '</span></div>' +
+      '<pre class="lg-mout-pre">' + ZB.esc(res.output || '（无输出）') + '</pre>';
+  }
+
+  // —— 用例清单（REQ-019 增量）：每个用例验证哪个功能点、判定标准、最近结果 ——
+  // 排序键：REQ 在前 BUG 在后，各自按编号升序；再按用例编号升序。
+  function itemSortKey(id) {
+    const m = /^([A-Za-z]+)-(\d+)$/.exec(String(id || ''));
+    return { grp: m && m[1].toUpperCase() === 'REQ' ? 0 : 1, num: m ? Number(m[2]) : 0, raw: String(id || '') };
+  }
+  function testSortNum(id) {
+    const m = /-(\d+)$/.exec(String(id || ''));
+    return m ? Number(m[1]) : 0;
+  }
+  function testsOfReq(reqId) {
+    return ((trace && trace.tests) || []).filter(t => t.req_id === reqId).slice().sort((a, b) => {
+      const na = testSortNum(a.id), nb = testSortNum(b.id);
+      if (na !== nb) return na - nb;
+      return String(a.id || '') < String(b.id || '') ? -1 : (String(a.id || '') > String(b.id || '') ? 1 : 0);
+    });
+  }
+  // 主表「用例」列 title：首行通过/总数，随后每行一个「TC-xxx 标题」
+  function testsCellTitle(reqId, tPass, tTotal) {
+    const lines = ['通过 ' + tPass + ' / 共 ' + tTotal];
+    testsOfReq(reqId).forEach(t => lines.push(String(t.id || '') + ' ' + String(t.title || '')));
+    return lines.join('\n');
+  }
+
+  function renderTestFilter() {
+    const tests = (trace && trace.tests) || [];
+    if (!tests.length) { testsFilterEl.innerHTML = ''; return; }
+    let fail = 0, pending = 0, manual = 0;
+    tests.forEach(t => {
+      if (t.status === 'fail') fail++;
+      if (t.status !== 'pass' && t.status !== 'fail') pending++;
+      if (t.kind === 'manual') manual++;
+    });
+    const defs = [
+      ['all', '全部', tests.length],
+      ['fail', '未通过', fail],
+      ['pending', '待验证', pending],
+      ['manual', '仅人工', manual]
+    ];
+    testsFilterEl.innerHTML = defs.map(d =>
+      '<button type="button" class="lg-tlfbtn' + (testFilter === d[0] ? ' active' : '') +
+      '" data-testfilter="' + d[0] + '">' + d[1] + '<span class="cnt">' + d[2] + '</span></button>').join('');
+  }
+
+  function renderTestList() {
+    renderTestFilter();
+    if (!currentId) {
+      testListEl.innerHTML = '<div class="empty">' + emptySVG('doc') +
+        '<p>还没有台账数据</p></div>';
+      return;
+    }
+    if (!trace) {
+      testListEl.innerHTML = '<div class="skeleton" style="height:180px"></div>';
+      return;
+    }
+    if (trace.error) {
+      testListEl.innerHTML = '<div class="empty">' + emptySVG('search') +
+        '<p>台账读取失败：' + ZB.esc(trace.error) + '</p></div>';
+      return;
+    }
+    const all = (trace.tests || []).slice();
+    if (!all.length) {
+      testListEl.innerHTML = '<div class="empty">' + emptySVG('doc') +
+        '<p>还没有用例<br>zb trace add-test 登记后此表自动填充</p></div>';
+      return;
+    }
+    let list = all;
+    if (testFilter === 'fail') list = list.filter(t => t.status === 'fail');
+    else if (testFilter === 'pending') list = list.filter(t => t.status !== 'pass' && t.status !== 'fail');
+    else if (testFilter === 'manual') list = list.filter(t => t.kind === 'manual');
+    if (!list.length) {
+      testListEl.innerHTML = '<div class="empty"><p>当前筛选下没有用例</p></div>';
+      return;
+    }
+    const titleOf = {};
+    itemsList().forEach(it => { titleOf[it.id] = it.title || ''; });
+    list.sort((a, b) => {
+      const ia = itemSortKey(a.req_id), ib = itemSortKey(b.req_id);
+      if (ia.grp !== ib.grp) return ia.grp - ib.grp;
+      if (ia.num !== ib.num) return ia.num - ib.num;
+      if (ia.raw !== ib.raw) return ia.raw < ib.raw ? -1 : 1;
+      const na = testSortNum(a.id), nb = testSortNum(b.id);
+      if (na !== nb) return na - nb;
+      return String(a.id || '') < String(b.id || '') ? -1 : (String(a.id || '') > String(b.id || '') ? 1 : 0);
+    });
+    const thead = '<thead><tr>' +
+      '<th class="lgt-tc">用例</th><th class="lgt-req">所属功能点</th><th class="lgt-title">验证什么</th>' +
+      '<th class="lgt-expect">判定标准</th><th class="lgt-kind">类型</th><th class="lgt-status">最近结果</th>' +
+      '<th class="lgt-round">最近轮次</th><th class="lgt-commit">最近提交</th><th class="lgt-run">最近执行</th>' +
+      '</tr></thead>';
+    const rows = list.map(t => {
+      const rid = t.req_id || '';
+      const reqLink = rid
+        ? '<button type="button" class="lg-reqlink mono" data-tl-req="' + ZB.esc(rid) + '" title="查看 ' + ZB.esc(rid) + '">' + ZB.esc(rid) + '</button>'
+        : '<span class="lg-muted">—</span>';
+      const reqTitle = rid ? (titleOf[rid] || '') : '';
+      const titleTip = String(t.title || '') + (t.cmd ? '\n' + String(t.cmd) : '');
+      const kindLabel = t.kind === 'auto' ? '自动' : (t.kind === 'manual' ? '人工' : (t.kind || '—'));
+      const roundNo = Number(t.last_round) || 0;
+      const commit = t.last_commit || '';
+      return '<tr>' +
+        '<td class="mono lgt-tc">' + ZB.esc(t.id || '—') + '</td>' +
+        '<td class="lgt-req"><div class="lgtestreqcell">' + reqLink +
+          '<span class="lg-ell" title="' + ZB.esc(reqTitle) + '">' + ZB.esc(reqTitle || '—') + '</span></div></td>' +
+        '<td class="lgt-title" title="' + ZB.esc(titleTip) + '"><span class="lg-ell">' + ZB.esc(t.title || '—') + '</span></td>' +
+        '<td class="mono lgt-expect" title="' + ZB.esc(t.expect || '') + '"><span class="lg-ell">' + ZB.esc(t.expect || '—') + '</span></td>' +
+        '<td class="lgt-kind">' + ZB.esc(kindLabel) + '</td>' +
+        '<td class="lgt-status">' + pillRaw(t.status || 'pending') + '</td>' +
+        '<td class="mono lgt-round">' + (roundNo > 0 ? ('第 ' + roundNo + ' 轮') : '—') + '</td>' +
+        '<td class="mono lgt-commit" title="' + ZB.esc(commit) + '">' + ZB.esc(commit ? runShort(commit) : '—') + '</td>' +
+        '<td class="mono lgt-run">' + ZB.esc(fmtLocal(t.last_run)) + '</td>' +
+        '</tr>';
+    }).join('');
+    testListEl.innerHTML = '<table class="lgtable lgtesttable">' + thead + '<tbody>' + rows + '</tbody></table>';
+  }
+
+  function selectReq(reqId, opener) {
+    if (!reqId) return;
+    if (!itemsList().some(x => x.id === reqId)) return;
+    selectedReq = reqId;
+    detail = null;
+    matrixCols = MATRIX_COLS;
+    cellSel = null;
+    openerEl = opener || null;
+    lastFocusReq = reqId;
+    writeHash();
+    renderMain();
+    openDetail();
+    loadDetail();
+  }
+
+  // 详情弹窗：打开=显示固定层（无动画），关闭后焦点回到触发行/按钮
+  function openDetail() {
+    if (!selectedReq || !modalEl) return;
+    modalEl.hidden = false;
+    renderDetail();
+    const closeBtn = document.getElementById('lg-modal-close');
+    if (closeBtn) closeBtn.focus({ preventScroll: true });
+  }
+  function closeDetail() {
+    if (!modalEl || modalEl.hidden) return;
+    const req = selectedReq || lastFocusReq;
+    selectedReq = null;
+    detail = null;
+    modalEl.hidden = true;
+    writeHash();
+    renderMain();
+    renderDetail();
+    const op = openerEl;
+    openerEl = null;
+    if (op && op.isConnected && op.offsetParent !== null) {
+      op.focus({ preventScroll: true });
+      return;
+    }
+    const rows = mainTableEl.querySelectorAll('tr.lg-mainrow');
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i].getAttribute('data-req') === req) {
+        rows[i].focus({ preventScroll: true });
+        return;
+      }
+    }
+  }
+
+  async function loadDetail() {
+    if (!currentId || !selectedReq) return;
+    const id = currentId, req = selectedReq;
+    const my = ++detailSeq;
+    const r = await ZB.api.get('/api/ledger/projects/' + enc(id) + '/trace/reqs/' + enc(req))
+      .catch(e => ({ ok: false, code: 0, data: { error: String(e) } }));
+    if (my !== detailSeq || currentId !== id || selectedReq !== req) return; // 过期响应丢弃
+    if (!r.ok) {
+      detail = { error: (r.data && r.data.error) || ('HTTP ' + r.code) };
+    } else {
+      detail = r.data || { error: '空响应' };
+    }
+    renderDetail();
+  }
+
+  // —— 项目时间线 ——
+  function renderTimelineFilter() {
+    const kinds = (trace && trace.kinds) || [];
+    if (!kinds.length) { tlFilterEl.innerHTML = ''; return; }
+    const total = kinds.reduce((a, k) => a + (Number(k.count) || 0), 0);
+    const allBtn = '<button type="button" class="lg-tlfbtn' + (!tlKinds.length ? ' active' : '') + '" data-tlkind="">全部<span class="cnt">' + total + '</span></button>';
+    tlFilterEl.innerHTML = allBtn + kinds.map(k => {
+      const active = tlKinds.length === 1 && tlKinds[0] === k.kind;
+      const tip = TL_KIND_TIP[k.kind] || '';
+      return '<button type="button" class="lg-tlfbtn' + (active ? ' active' : '') + '" data-tlkind="' + ZB.esc(k.kind) + '"' +
+        (tip ? ' title="' + ZB.esc(tip) + '"' : '') + '>' +
+        ZB.esc(k.label || k.kind) + '<span class="cnt">' + (Number(k.count) || 0) + '</span></button>';
+    }).join('');
+  }
+
+  function tlItemHTML(it) {
+    const color = TL_COLOR[it.kind] || 'gray';
+    const rawIds = (Array.isArray(it.item_ids) && it.item_ids.length) ? it.item_ids : (it.item_id ? [it.item_id] : []);
+    // 只给当前项目功能点/缺陷清单里真实存在的编号渲染可点胶囊（防 TC-xxx/英文短名死链接）
+    const knownIds = new Set(itemsList().map(x => x && x.id).filter(Boolean));
+    const ids = rawIds.filter(x => knownIds.has(x));
+    const seqKey = String(it.seq != null ? it.seq : '');
+    const expanded = tlExpanded.has(seqKey);
+    const shownIds = (expanded || ids.length <= 3) ? ids : ids.slice(0, 3);
+    const links = shownIds.map(x => '<button type="button" class="lg-reqlink mono" data-tl-req="' + ZB.esc(x) + '" title="查看 ' + ZB.esc(x) + '">' + ZB.esc(x) + '</button>').join('');
+    const moreN = ids.length - shownIds.length;
+    const moreChip = moreN > 0
+      ? '<button type="button" class="lg-reqlink lg-reqmore mono" data-tl-expand="' + ZB.esc(seqKey) + '" title="' + ZB.esc(ids.join(' ')) + '">+' + moreN + '</button>'
+      : '';
+    const roundChip = Number(it.round) > 0 ? '<span class="pill cyan lg-tl-round">第 ' + it.round + ' 轮</span>' : '';
+    const commitChip = it.commit ? '<span class="mono lg-tl-commit" title="' + ZB.esc(it.commit) + '">' + ZB.esc(runShort(it.commit)) + '</span>' : '';
+    const text = stripKindLabel(it.label || it.kind, it.text);
+    return '<li class="lg-tl-item">' +
+      '<span class="lg-tl-dot c-' + color + '"></span>' +
+      '<span class="lg-tl-time mono">' + ZB.esc(fmtLocal(it.ts)) + '</span>' +
+      '<span class="lg-tl-kind">' + ZB.esc(it.label || it.kind || '') + '</span>' +
+      '<span class="lg-tl-text lg-ell" title="' + ZB.esc(text) + '">' + ZB.esc(text) + '</span>' +
+      '<span class="lg-tl-meta">' + roundChip + commitChip + links + moreChip + '</span>' +
+      '</li>';
+  }
+
+  function renderTimeline() {
+    if (tlLoading && !tlItems.length) {
+      tlListEl.innerHTML = '<div class="skeleton" style="height:180px"></div>';
+    } else if (!tlItems.length) {
+      tlListEl.innerHTML = '<div class="empty">' + emptySVG('doc') +
+        '<p>' + (currentId ? '这个项目还没有时间线记录' : '还没有台账数据') + '</p></div>';
+    } else {
+      tlListEl.innerHTML = '<ul class="lg-tllist">' + tlItems.map(tlItemHTML).join('') + '</ul>';
+    }
+    if (tlMore) {
+      tlMoreEl.innerHTML = '<button type="button" class="btn ghost sm" data-tlmore="1"' + (tlLoading ? ' disabled' : '') + '>' +
+        (tlLoading ? '加载中…' : '加载更多') + '</button>';
+    } else if (tlItems.length) {
+      tlMoreEl.innerHTML = '<span class="sub">已显示全部 ' + tlItems.length + ' 条</span>';
+    } else {
+      tlMoreEl.innerHTML = '';
+    }
+  }
+
+  async function loadTimeline(reset) {
+    if (!currentId) { tlItems = []; tlMore = false; renderTimeline(); return; }
+    const id = currentId;
+    const my = ++tlSeq;
+    if (reset) { tlItems = []; tlMore = false; tlCursorTs = ''; tlCursorSeq = 0; }
+    tlLoading = true;
+    renderTimeline();
+    let url = '/api/ledger/projects/' + enc(id) + '/trace/timeline?limit=' + TL_LIMIT;
+    if (tlKinds.length) url += '&kinds=' + enc(tlKinds.join(','));
+    const lastSeq = (!reset && tlItems.length) ? (Number(tlItems[tlItems.length - 1].seq) || 0) : 0;
+    // 加载更多优先用上页响应给的时间游标（接口按 ts 倒序，补记提交入库晚但时间早，
+    // 不能拿条目 seq 自己推游标）；响应没给游标（旧后端/旧 mock）时退回现行 before_seq。
+    if (!reset) {
+      if (tlCursorTs) url += '&before_ts=' + enc(tlCursorTs);
+      if (tlCursorSeq > 0) url += '&before_seq=' + tlCursorSeq;
+      else if (!tlCursorTs && lastSeq > 0) url += '&before_seq=' + lastSeq;
+    }
+    const r = await ZB.api.get(url).catch(e => ({ ok: false, code: 0, data: { error: String(e) } }));
+    if (my !== tlSeq || currentId !== id) return; // 过期响应丢弃
+    tlLoading = false;
+    if (!r.ok) {
+      apiFail('时间线读取失败', r);
+      tlErrShown = true;
+      tlMore = false;
+      renderTimeline();
+      return;
+    }
+    const data = r.data || {};
+    if (data.error) {
+      apiFail('时间线读取失败', { data: data });
+      tlErrShown = true;
+    } else if (tlErrShown) {
+      setError('');
+      tlErrShown = false;
+    }
+    const items = data.items || [];
+    tlItems = reset ? items : tlItems.concat(items);
+    const tail = tlItems.length ? (Number(tlItems[tlItems.length - 1].seq) || 0) : 0;
+    const hasTs = typeof data.next_before_ts === 'string' && data.next_before_ts !== '';
+    const hasSeq = Number(data.next_before_seq) > 0;
+    if (hasTs || hasSeq) {
+      // 新后端：游标取响应的 next_before_ts / next_before_seq（条目本身不再参与推算）
+      tlCursorTs = hasTs ? data.next_before_ts : '';
+      tlCursorSeq = hasSeq ? Number(data.next_before_seq) : 0;
+      tlMore = !!data.more && (hasTs || hasSeq);
+    } else {
+      // 旧后端/mock 未给游标字段：退回从最后一条自己推 seq（末条 seq<=0 视为到底）
+      tlCursorTs = '';
+      tlCursorSeq = 0;
+      tlMore = !!data.more && tail > 0;
+    }
+    renderTimeline();
+  }
+
+  // —— 跨项目未决聚合（沿用现有渲染，点行跳转对应项目） ——
   async function loadPending() {
-    const r = await ZB.api.get('/api/ledger/pending');
-    const items = (r.ok && r.data && r.data.pending) || [];
+    const r = await ZB.api.get('/api/ledger/pending')
+      .catch(e => ({ ok: false, code: 0, data: { error: String(e) } }));
+    if (!r.ok) {
+      pendingCount = null;
+      pendingEl.innerHTML = '<div class="lg-error">' + ZB.esc('跨项目未决读取失败：' + ((r.data && r.data.error) || ('HTTP ' + r.code))) + '</div>';
+      renderTabCounts();
+      return;
+    }
+    const items = (r.data && r.data.pending) || [];
+    pendingCount = items.length;
+    renderTabCounts();
     if (!items.length) {
       pendingEl.innerHTML = '<div class="empty">' + emptySVG('doc') +
         '<p>无未决项<br>各项目需求/缺陷均已闭环</p></div>';
@@ -5013,38 +5786,262 @@ pages.projects = function () {
         '<td class="mono wp-id">' + ZB.esc(it.id) + '</td>' +
         '<td title="' + ZB.esc(it.title) + '"><span class="lg-ell">' + ZB.esc(it.title) + '</span></td></tr>';
     }).join('') + '</tbody></table></div>';
-    pendingEl.querySelectorAll('.lg-pendrow').forEach(tr => {
-      tr.addEventListener('click', () => {
-        const id = tr.getAttribute('data-id');
-        if (id && projects.some(p => p.id === id)) loadProject(id);
-      });
-    });
+  }
+
+  // —— 复制编号：clipboard API 优先，execCommand 兜底；按钮文案可见反馈（无原生弹窗） ——
+  function copyText(btn, text) {
+    const restore = good => {
+      if (!btn.isConnected) return;
+      btn.textContent = good ? '已复制' : '复制失败';
+      setTimeout(() => { if (btn.isConnected) btn.textContent = '复制编号'; }, COPY_FEEDBACK_MS);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(() => restore(true), () => restore(false));
+      return;
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    let good = false;
+    try { good = document.execCommand('copy'); } catch (e) { good = false; }
+    document.body.removeChild(ta);
+    restore(good);
+  }
+
+  function renderEmptyAll() {
+    projEl.textContent = '项目';
+    projSubEl.textContent = '';
+    roundBarEl.innerHTML = '';
+    gateEl.innerHTML = '';
+    detailEl.hidden = true;
+    if (modalEl) modalEl.hidden = true;
+    mainTableEl.innerHTML = '<div class="empty">' + emptySVG('doc') +
+      '<p>还没有台账数据<br>zb ledger add-req / add-bug 或 migrate 建库后此页自动填充</p></div>';
+    tlFilterEl.innerHTML = '';
+    tlItems = [];
+    tlMore = false;
+    tlCursorTs = '';
+    tlCursorSeq = 0;
+    renderTimeline();
+    testFilter = 'all';
+    renderTestList();
+    renderTabCounts();
+  }
+
+  async function loadProject(id, reqToSelect) {
+    const sameProject = id === currentId;
+    const keepOnlyFull = sameProject ? onlyFull : false;
+    const keepTlKinds = sameProject ? tlKinds.slice() : [];
+    currentId = id;
+    trace = null;
+    selectedReq = reqToSelect || null;
+    detail = null;
+    roundBack = 0;
+    roundPaged = false;
+    openerEl = null;
+    if (modalEl) modalEl.hidden = true;
+    onlyFull = keepOnlyFull;
+    matrixCols = MATRIX_COLS;
+    cellSel = null;
+    tlKinds = keepTlKinds;
+    tlItems = [];
+    tlMore = false;
+    tlCursorTs = '';
+    tlCursorSeq = 0;
+    tlErrShown = false;
+    tlExpanded.clear();
+    tlSeq++;
+    testFilter = 'all';
+    writeHash();
+    renderChips();
+    const p = projects.find(x => x.id === id) || {};
+    projEl.textContent = shortRoot(p.root) || id;
+    projSubEl.textContent = p.root || '';
+    renderMain();
+    renderDetail();
+    renderTimelineFilter();
+    renderTimeline();
+    renderTestList();
+    loadCheckpoint(id);
+
+    const r = await ZB.api.get('/api/ledger/projects/' + enc(id) + '/trace')
+      .catch(e => ({ ok: false, code: 0, data: { error: String(e) } }));
+    if (currentId !== id) return; // 已切走：丢弃过期响应
+    if (!r.ok) {
+      const msg = (r.data && r.data.error) || p.error || ('HTTP ' + r.code);
+      setError('台账读取失败：' + msg);
+      trace = { error: msg, reqs: [], bugs: [], runs: [], results: [], tests: [], kinds: [], counts: {} };
+    } else {
+      trace = r.data || { error: '空响应', reqs: [], bugs: [], runs: [], results: [], tests: [], kinds: [], counts: {} };
+      const terr = trace.error || p.error || '';
+      if (terr) {
+        trace.error = terr;
+        setError('台账读取失败：' + terr);
+      } else {
+        setError('');
+      }
+    }
+    renderStats();
+    renderMain();
+    renderTabCounts();
+    renderTimelineFilter();
+    renderTestList();
+    // 深链 req 不存在于本项目时清掉选中态，避免详情请求无效编号
+    if (selectedReq && !itemsList().some(x => x.id === selectedReq)) {
+      selectedReq = null;
+      detail = null;
+      writeHash();
+    }
+    renderDetail();
+    if (selectedReq) { openDetail(); loadDetail(); }
+    loadTimeline(true);
   }
 
   async function loadAll() {
-    const r = await ZB.api.get('/api/ledger/projects');
+    const h = readHash();
+    setError('');
+    const r = await ZB.api.get('/api/ledger/projects')
+      .catch(e => ({ ok: false, code: 0, data: { error: String(e) } }));
+    if (!r.ok) apiFail('读取项目列表失败', r);
     projects = (r.ok && r.data && r.data.projects) || [];
-    renderStats(projects);
     renderChips();
-    loadPending();
-    if (projects.length) loadProject(projects[0].id);
-    else renderProject();
+    const eligible = eligibleProjects();
+    if (!eligible.length) {
+      currentId = null;
+      trace = null;
+      selectedReq = null;
+      detail = null;
+      if (modalEl) modalEl.hidden = true;
+      setTab(h.tab || storedTab() || 'items', false);
+      renderStats();
+      renderEmptyAll();
+      writeHash();
+      return;
+    }
+    let target = '';
+    if (h.proj && eligible.some(p => p.id === h.proj)) target = h.proj;
+    else if (currentId && eligible.some(p => p.id === currentId)) target = currentId;
+    else target = eligible[0].id;
+    const req = (h.req && (!h.proj || target === h.proj)) ? h.req : '';
+    // 读回 hash 时 tab 优先于 localStorage；带 req 的深链强制切到「功能点与轮次」
+    // 并打开该功能点弹窗（loadProject 内主表渲染完后执行）
+    setTab(req ? 'items' : (h.tab || storedTab() || 'items'), false);
+    await loadProject(target, req);
   }
 
-  tabsEl.addEventListener('click', ev => {
-    const btn = ev.target.closest('button[data-tab]');
-    if (!btn) return;
-    tab = btn.getAttribute('data-tab');
-    tabsEl.querySelectorAll('button').forEach(b => b.classList.toggle('active', b === btn));
-    renderProject();
-  });
   chipsEl.addEventListener('click', ev => {
     const chip = ev.target.closest('.lg-chip[data-id]');
-    if (chip) loadProject(chip.getAttribute('data-id'));
+    if (chip) loadProject(chip.getAttribute('data-id'), '');
+  });
+  refreshEl.addEventListener('click', () => {
+    loadPending();
+    loadAll();
+  });
+  roundBarEl.addEventListener('click', ev => {
+    const btn = ev.target.closest('button[data-act]');
+    if (!btn || btn.disabled) return;
+    const act = btn.getAttribute('data-act');
+    if (act === 'older') { roundBack++; roundPaged = true; }
+    else if (act === 'newer') { roundBack = Math.max(0, roundBack - 1); roundPaged = true; }
+    else if (act === 'onlyfull') { onlyFull = !onlyFull; roundBack = 0; roundPaged = false; }
+    renderMain();
+  });
+  mainTableEl.addEventListener('click', ev => {
+    const tr = ev.target.closest('tr.lg-mainrow[data-req]');
+    if (tr) selectReq(tr.getAttribute('data-req'), tr);
+  });
+  detailHeadEl.addEventListener('click', ev => {
+    const btn = ev.target.closest('button[data-copy]');
+    if (btn) { copyText(btn, btn.getAttribute('data-copy') || ''); return; }
+    if (ev.target.closest('[data-lgclose]')) closeDetail();
+  });
+  if (modalEl) {
+    modalEl.addEventListener('click', ev => {
+      if (ev.target.closest('[data-lgclose]')) closeDetail();
+    });
+  }
+  document.addEventListener('keydown', ev => {
+    if (ev.key === 'Escape' && modalEl && !modalEl.hidden) {
+      ev.preventDefault();
+      closeDetail();
+    }
+  });
+  if (tabsEl) {
+    tabsEl.addEventListener('click', ev => {
+      const btn = ev.target.closest('button[data-lgtab]');
+      if (!btn) return;
+      setTab(btn.getAttribute('data-lgtab') || 'items', true);
+    });
+  }
+  // resize 重算轮次窗口：用户手动翻过页就不打扰；主表隐藏时等切回页签再算
+  lgResizeHook = function () {
+    if (activeTab !== 'items' || !currentId || !trace || roundPaged) return;
+    renderMain();
+  };
+  matrixEl.addEventListener('click', ev => {
+    const cell = ev.target.closest('td[data-mt]');
+    if (cell) {
+      const raw = cell.getAttribute('data-mt') || '';
+      const i = raw.indexOf('|');
+      if (i > 0) {
+        cellSel = { testId: raw.slice(0, i), roundId: raw.slice(i + 1) };
+        if (detail && !detail.error) renderMatrix(detail.tests || [], detail.rounds || []);
+      }
+      return;
+    }
+    const actBtn = ev.target.closest('button[data-mact]');
+    if (actBtn && detail && !detail.error) {
+      const act = actBtn.getAttribute('data-mact');
+      if (act === 'more') matrixCols += MATRIX_STEP;
+      else if (act === 'collapse') matrixCols = MATRIX_COLS;
+      renderMatrix(detail.tests || [], detail.rounds || []);
+    }
+  });
+  tlFilterEl.addEventListener('click', ev => {
+    const btn = ev.target.closest('button[data-tlkind]');
+    if (!btn) return;
+    const k = btn.getAttribute('data-tlkind') || '';
+    tlKinds = k ? [k] : [];
+    renderTimelineFilter();
+    loadTimeline(true);
+  });
+  tlMoreEl.addEventListener('click', ev => {
+    if (!ev.target.closest('button[data-tlmore]') || tlLoading) return;
+    loadTimeline(false);
+  });
+  tlListEl.addEventListener('click', ev => {
+    const exp = ev.target.closest('button[data-tl-expand]');
+    if (exp) {
+      tlExpanded.add(exp.getAttribute('data-tl-expand') || '');
+      renderTimeline();
+      return;
+    }
+    const btn = ev.target.closest('button[data-tl-req]');
+    if (btn) selectReq(btn.getAttribute('data-tl-req'), btn);
+  });
+  testsFilterEl.addEventListener('click', ev => {
+    const btn = ev.target.closest('button[data-testfilter]');
+    if (!btn) return;
+    testFilter = btn.getAttribute('data-testfilter') || 'all';
+    renderTestList();
+  });
+  testListEl.addEventListener('click', ev => {
+    const btn = ev.target.closest('button[data-tl-req]');
+    if (btn) selectReq(btn.getAttribute('data-tl-req'), btn);
+  });
+  pendingEl.addEventListener('click', ev => {
+    const tr = ev.target.closest('.lg-pendrow');
+    if (!tr) return;
+    const id = tr.getAttribute('data-id');
+    if (id && eligibleProjects().some(p => p.id === id)) loadProject(id, '');
   });
 
+  loadPending();
   loadAll();
 };
+
 
 // ------------------------- statusbar（状态条页·安装态与只读预览） -------------------------
 // 2026-11-29 M4：样式五组/侧栏打开方式/模型上下文上限表单已迁 settings.js

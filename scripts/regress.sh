@@ -20,4 +20,14 @@ if [ -z "$ZB_BIN" ]; then
   fi
 fi
 
-exec "$ZB_BIN" trace run --dir "$PWD" "$@"
+# 兼容旧版 zb：不认识 --trigger 时用法错 exit 2，会打穿 set -e；探测帮助文本再决定
+help_out=$("$ZB_BIN" trace run -h 2>&1 || true)
+case "$help_out" in
+  *--trigger*)
+    exec "$ZB_BIN" trace run --dir "$PWD" --trigger regress "$@"
+    ;;
+  *)
+    echo "[regress] 已安装的 zb 不支持 --trigger，本轮按手动来源记录；部署新版后自动带上" >&2
+    exec "$ZB_BIN" trace run --dir "$PWD" "$@"
+    ;;
+esac

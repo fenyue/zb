@@ -117,14 +117,14 @@ func TestTaskVerifyTraceGate(t *testing.T) {
 	oldRun := taskVerifyRun
 	taskVerifyRun = func(c *exec.Cmd, timeout time.Duration) expExecResult { return expExecResult{ExitCode: 0} }
 	oldExec := traceExecFn
-	traceExecFn = func(_ string, cmd string, _ time.Duration) (int, string) {
+	traceExecFn = func(_ string, cmd string, _ time.Duration) (int, string, bool) {
 		switch cmd {
 		case "echo ok":
-			return 0, "ok\n"
+			return 0, "ok\n", false
 		case "false":
-			return 1, ""
+			return 1, "", false
 		}
-		return 127, ""
+		return 127, "", false
 	}
 	t.Cleanup(func() { taskVerifyRun = oldRun; traceExecFn = oldExec })
 
