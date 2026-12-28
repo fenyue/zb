@@ -765,16 +765,17 @@
   // ---------- 失败请求徽标与浮层（2026-12-08） ----------
   // summary 只带标量 fail_count/fail_last_at（0=无失败）；点击「⚠ N」开独立
   // 浮层，打开期间每 tick 拉 /api/statusbar/failures?sid= 取列表。口径与
-  // 服务端同源：当前会话＋直接子会话、status='error'、排除闲时哨兵与取消。
+  // 服务端同源：当前会话＋直接子会话、模型请求失败/重试前失败尝试/工具调用
+  // 失败、排除闲时哨兵与取消；kind 区分 model/tool（工具行显示「工具 <名>」）。
   // 不变量：
-  //   ① error_message 来自第三方 provider，是**不可信文本**——一律
-  //      createElement+textContent 渲染，本段禁用 innerHTML（XSS 红线，结构
-  //      断言见 statusbarjs_test.go）；
+  //   ① error_message 来自第三方 provider（工具错误文本同走此路径），是
+  //      **不可信文本**——一律 createElement+textContent 渲染，本段禁用
+  //      innerHTML（XSS 红线，结构断言见 statusbarjs_test.go）；
   //   ② 徽标 N=0 整段（含前置分隔点）隐藏；徽标点击 stopPropagation，不触
   //      发整条 bar 的详情浮层；
   //   ③ 仅浮层打开时拉列表（无合法 sid 视为空列表），拉取失败显示
   //      「(状态条服务未响应)」，空列表显示「无失败记录」；
-  //   ④ 同 (agent,error_type,message) 聚合为一行「×N」：服务端按
+  //   ④ 同 (kind, agent, error_type, message) 聚合为一行「×N」：服务端按
   //      started_at DESC 下发，故组内首次出现的时刻即最新（末次）时间；
   //   ⑤ 面板 position:fixed 不参与流布局、无入场动画（终值同步直写不变量）；
   //   ⑥ dispose/徽标消失即收浮层；在途响应按序号丢弃（防旧列表覆盖新列表）。
@@ -842,7 +843,7 @@
       refs.fail = mkSpan(bar, '');
       refs.fail.className = 'zb-sb-fail';
       refs.fail.style.cursor = 'pointer';
-      refs.fail.setAttribute('title', '失败请求详情（点击查看）');
+      refs.fail.setAttribute('title', '失败详情（点击查看）');
       refs.fail.addEventListener('click', onFailClick);
     }
     var n = failN(j);
@@ -851,7 +852,7 @@
     // 悬停即能判断「是不是刚才这波」；0=无失败不追加）。
     var last = (j && typeof j.fail_last_at === 'number' && isFinite(j.fail_last_at))
       ? j.fail_last_at : 0;
-    refs.fail.title = '失败请求详情（点击查看）' +
+    refs.fail.title = '失败详情（点击查看）' +
       (last > 0 ? ' · 最近失败 ' + failHHMM(last) : '');
     var on = n > 0;
     refs.fail.style.color = offPeakColor(); // 琥珀警示色（主题自适应）
@@ -885,7 +886,7 @@
   // failGroupText 是单组失败的可复制纯文本（与浮层显示同构：头行＋全文，
   // 组间空行分隔）。复制是给用户拿去搜索/反馈的，内容与界面逐字一致。
   function failGroupText(g) {
-    var parts = [failHHMM(g.at), g.agent];
+    var parts = [failHHMM(g.at), g.kind === 'tool' ? '工具 ' + g.agent : g.agent];
     if (g.type) parts.push(g.type);
     if (g.n > 1) parts.push('×' + g.n);
     return parts.join(' · ') + '\n' + (failTrunc(g.msg) || '（无错误信息）');
@@ -944,20 +945,22 @@
     return b;
   }
 
-  // failGroup 按 (agent,error_type,message) 聚合（服务端新在前：组内首个
-  // 出现的 started_at 即末次时刻）。
+  // failGroup 按 (kind,agent,error_type,message) 聚合（服务端新在前：组内首个
+  // 出现的 started_at 即末次时刻）。kind 取 "tool"/"model"（缺省按 model 兼容
+  // 旧响应）；聚合键带 kind 前缀，防模型失败与工具失败同文案跨来源误合并。
   function failGroup(list) {
     var out = [], idx = Object.create(null);
     for (var i = 0; i < list.length; i++) {
       var r = list[i];
       if (!r || typeof r !== 'object') continue; // 畸形行静默跳过
+      var kind = (r.kind === 'tool') ? 'tool' : 'model';
       var agent = failAgent(r.agent);
       var type = (typeof r.error_type === 'string') ? r.error_type : '';
       var msg = (typeof r.error_message === 'string') ? r.error_message : '';
-      var key = agent + '\u0000' + type + '\u0000' + msg;
+      var key = kind + '\u0000' + agent + '\u0000' + type + '\u0000' + msg;
       var g = idx[key];
       if (!g) {
-        g = idx[key] = { at: r.started_at, agent: agent, type: type, msg: msg, n: 0 };
+        g = idx[key] = { at: r.started_at, kind: kind, agent: agent, type: type, msg: msg, n: 0 };
         out.push(g);
       }
       g.n++;
@@ -980,7 +983,7 @@
     row.className = 'zb-sb-fail-row';
     var head = document.createElement('div');
     head.className = 'zb-sb-fail-head';
-    var parts = [failHHMM(g.at), g.agent];
+    var parts = [failHHMM(g.at), g.kind === 'tool' ? '工具 ' + g.agent : g.agent];
     if (g.type) parts.push(g.type);
     if (g.n > 1) parts.push('×' + g.n); // 时刻只印一次（行首＝组内最新一次）
     var headText = document.createElement('span');
@@ -1004,8 +1007,8 @@
     var gs = failGroup(failRows);
     var s = 'list\u0001' + failTotal + '\u0001' + failRows.length;
     for (var i = 0; i < gs.length; i++) {
-      s += '\u0001' + gs[i].at + '\u0002' + gs[i].agent + '\u0002' + gs[i].type
-        + '\u0002' + gs[i].msg + '\u0002' + gs[i].n;
+      s += '\u0001' + gs[i].at + '\u0002' + gs[i].kind + '\u0002' + gs[i].agent
+        + '\u0002' + gs[i].type + '\u0002' + gs[i].msg + '\u0002' + gs[i].n;
     }
     return s;
   }
@@ -1023,7 +1026,7 @@
     top.className = 'zb-sb-fail-top';
     var topNote = document.createElement('span');
     topNote.className = 'zb-sb-fail-note';
-    topNote.textContent = 'zb 状态条 · 失败请求（当前会话＋子代理）';
+    topNote.textContent = 'zb 状态条 · 失败详情（当前会话＋子代理）';
     top.appendChild(topNote);
     if (!failErr && failRows && failGroup(failRows).length) {
       top.appendChild(failCopyBtn(failGroupsText)); // 无内容不显示（避免点了必失败）

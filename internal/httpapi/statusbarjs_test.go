@@ -663,6 +663,10 @@ func TestStatusbarJSServeFailMarkers(t *testing.T) {
 		"'×' + g.n",
 		"无失败记录",
 		"(状态条服务未响应)",
+		// 2026-12-28 口径扩展：kind 区分模型/工具失败（缺省 model 兼容旧响应），
+		// 工具行头显示「工具 <工具名>」
+		"r.kind",
+		"'工具 '",
 		// 浮层头计数取 summary 全量 fail_count（列表只有最近 50 条）
 		"显示最近 ",
 		`（共 ' + total + ' 条）`,
@@ -961,6 +965,47 @@ const statusbarFailHarnessScenarios = `// ===== 失败徽标行为场景 =====
   ok('内容变化才重建并恢复 scrollTop',
     popEl().children[2] !== domBefore && popEl().scrollTop === 120,
     'sameNode=' + (popEl().children[2] === domBefore) + ' top=' + popEl().scrollTop);
+
+  // 7.5 kind 区分来源（2026-12-28）：工具行头显示「工具 <工具名>」；同文案的
+  //     model 行与 tool 行分两组不合并（聚合键带 kind）；同来源同文案仍聚合
+  //     ×N；缺省 kind 按 model 兼容旧响应；复制文本同构。
+  var kindList = [
+    { started_at: 1700000005000, agent: 'Bash', error_type: 'tool_execution_failed', error_message: 'same-msg', kind: 'tool' },
+    { started_at: 1700000004000, agent: 'Bash', error_type: 'tool_execution_failed', error_message: 'same-msg', kind: 'tool' },
+    { started_at: 1700000003000, agent: 'Bash', error_type: 'tool_execution_failed', error_message: 'same-msg', kind: 'model' },
+    { started_at: 1700000002000, agent: 'zcode-agent', error_type: 'timeout', error_message: 'no-kind' }
+  ];
+  renderFail({ fail_count: 4, fail_last_at: 1700000005000 });
+  fetchNext.push({ ok: true, list: kindList });
+  failTick('sess_A');
+  await flush();
+  var krs = popRows();
+  ok('kind 区分：同文案 model 与 tool 分两组', krs.length === 3, krs.length);
+  var khead0 = krs[0].querySelector('.zb-sb-fail-head-text').textContent;
+  ok('工具行头显示 工具 Bash 且聚合 ×2',
+    khead0.indexOf('工具 Bash') >= 0 && khead0.indexOf('×2') >= 0, khead0);
+  var khead1 = krs[1].querySelector('.zb-sb-fail-head-text').textContent;
+  ok('model 行不加工具前缀', khead1.indexOf('工具 ') < 0 && khead1.indexOf('Bash') >= 0, khead1);
+  var khead2 = krs[2].querySelector('.zb-sb-fail-head-text').textContent;
+  ok('缺省 kind 按 model 兼容旧响应',
+    khead2.indexOf('工具 ') < 0 && khead2.indexOf('agent') >= 0, khead2);
+  lastCopied = null;
+  krs[0].querySelector('.zb-sb-fail-copy').fire('click', ev());
+  ok('工具行复制文本含 工具 Bash', lastCopied !== null &&
+    lastCopied.indexOf('工具 Bash') >= 0 && lastCopied.indexOf('same-msg') >= 0, lastCopied);
+
+  // 7.6 工具名含 HTML 也只进 textContent（XSS 红线：不新增 innerHTML）。
+  fetchNext.push({ ok: true, list: [
+    { started_at: 1700000006000, agent: '<img src=x onerror=alert(1)>',
+      error_type: 'tool_execution_failed', error_message: 'm', kind: 'tool' }
+  ]});
+  failTick('sess_A');
+  await flush();
+  ok('工具名 HTML 不生成节点', popEl().querySelectorAll('img').length === 0);
+  ok('工具名按原文进 textContent',
+    popEl().querySelector('.zb-sb-fail-head-text').textContent
+      .indexOf('工具 <img src=x onerror=alert(1)>') >= 0,
+    popEl().querySelector('.zb-sb-fail-head-text').textContent);
 
   // 8. 乱序响应只认最新 seq：新请求先到、旧请求后到，旧响应必须被丢弃。
   fetchNext.push({ hold: true, ok: true, list: [

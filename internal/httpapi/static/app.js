@@ -4742,7 +4742,7 @@ pages.review = function () {
 
 // ------------------------- projects（进度台账·2026-12-25 REQ-019 重做） -------------------------
 // 只读三新端点（/trace、/trace/reqs/{REQ}、/trace/timeline）+ 既有项目列表/
-// 续接点/跨项目未决；功能点 × 测试轮次主表 + 选中功能点详情（变化记录/用例
+// 续接点/各项目待办；功能点 × 测试轮次主表 + 选中功能点详情（变化记录/用例
 // 矩阵）+ 项目时间线。无图表不触 rAF 面（app.js 全文 rAF 仍只 animOK 两处）；
 // 无 confirm/alert/prompt；汇总卡走 statCard；标题列 span.lg-ell + title。
 // 契约 mock=?mock=1（mock.js 镜像三个新接口）。
@@ -4812,6 +4812,11 @@ pages.projects = function () {
   const modalEl = document.getElementById('lg-modal');
   const testsCntEl = document.getElementById('lg-tab-tests');
   const asideCntEl = document.getElementById('lg-tab-aside');
+  const filterEl = document.getElementById('lg-filter');
+  const qEl = document.getElementById('lg-q');
+  const fchipsEl = document.getElementById('lg-fchips');
+  const fcountEl = document.getElementById('lg-fcount');
+  const fclearEl = document.getElementById('lg-fclear');
 
   // 条数与阈值具名（禁魔法数字）
   const MAIN_ROUNDS = 6;     // 主表最多显示的最近轮次数（放不下时自适应减少）
@@ -4875,9 +4880,15 @@ pages.projects = function () {
   let tlErrShown = false;   // 当前错误条是否来自时间线加载失败（后续成功时清除）
   const tlExpanded = new Set(); // 时间线条目已展开全部功能点胶囊的 seq 集合
   let testFilter = 'all';  // 用例清单筛选：all|fail|pending|manual
+  // 功能清单筛选（三组单选 + 关键字；写进 URL hash：q= st= tt= ty=）
+  const FS_ST = ['doing', 'delivered', 'accepted', 'shelved'];   // 状态档（all=不过滤）
+  const FS_TT = ['fail', 'untested'];                            // 测试情况档
+  const FS_TY = ['req', 'bug'];                                  // 类型档
+  let fState = { q: '', st: 'all', tt: 'all', ty: 'all' };
+  let fActive = false;     // 当前是否有生效的筛选（决定「清除筛选」按钮显示）
   let activeTab = 'items'; // 当前页签：items|tests|timeline|aside
   let roundPaged = false;  // 用户手动点过「更早/更新」：resize 不再自动重算轮次窗口
-  let pendingCount = null; // 跨项目未决条数（null=尚未拿到，不显示数字）
+  let pendingCount = null; // 各项目待办条数（null=尚未拿到，不显示数字）
   let openerEl = null;     // 打开弹窗的触发元素（关闭后焦点回位）
   let lastFocusReq = '';   // 最近打开弹窗的功能点编号（焦点回退行定位）
 
@@ -4923,7 +4934,7 @@ pages.projects = function () {
   // 深链：#proj=<项目id>&req=REQ-018&tab=items|tests|timeline|aside（加载时读取；
   // 选中/切换/换页签时 replaceState 写回；tab 缺省/非法=items，现有 proj/req 语义不变）
   function readHash() {
-    const out = { proj: '', req: '', tab: '' };
+    const out = { proj: '', req: '', tab: '', q: '', st: 'all', tt: 'all', ty: 'all' };
     const h = String(location.hash || '').replace(/^#/, '');
     if (!h) return out;
     h.split('&').forEach(kv => {
@@ -4934,6 +4945,10 @@ pages.projects = function () {
       try { v = decodeURIComponent(v); } catch (e) { /* 非法转义按原样 */ }
       if (k === 'proj') out.proj = v.trim().toLowerCase();
       else if (k === 'req') out.req = v.trim().toUpperCase();
+      else if (k === 'q') out.q = v.trim().slice(0, 80);
+      else if (k === 'st' && FS_ST.indexOf(v) >= 0) out.st = v;
+      else if (k === 'tt' && FS_TT.indexOf(v) >= 0) out.tt = v;
+      else if (k === 'ty' && FS_TY.indexOf(v) >= 0) out.ty = v;
       else if (k === 'tab') {
         const t = v.trim().toLowerCase();
         // hash 显式给了 tab 就优先于 localStorage；非法值按缺省 items
@@ -4947,6 +4962,11 @@ pages.projects = function () {
     if (currentId) parts.push('proj=' + enc(currentId));
     if (selectedReq) parts.push('req=' + enc(selectedReq));
     if (activeTab !== 'items') parts.push('tab=' + enc(activeTab));
+    // 筛选条件只在非默认时写入（网址保持干净；筛选条件可分享、刷新后还原）
+    if (fState.q) parts.push('q=' + enc(fState.q));
+    if (fState.st !== 'all') parts.push('st=' + enc(fState.st));
+    if (fState.tt !== 'all') parts.push('tt=' + enc(fState.tt));
+    if (fState.ty !== 'all') parts.push('ty=' + enc(fState.ty));
     const h = parts.length ? '#' + parts.join('&') : '';
     try { history.replaceState(null, '', location.pathname + location.search + h); } catch (e) { /* file:// 等场景忽略 */ }
   }
@@ -4972,6 +4992,8 @@ pages.projects = function () {
     if (testsSecEl) testsSecEl.hidden = name !== 'tests';
     if (timelineSecEl) timelineSecEl.hidden = name !== 'timeline';
     if (asideEl) asideEl.hidden = name !== 'aside';
+    // 筛选条只服务于功能清单与测试用例两个页签
+    if (filterEl) filterEl.hidden = !(name === 'items' || name === 'tests');
     if (persist) {
       try { localStorage.setItem(TAB_KEY, name); } catch (e) { /* 持久化失败不影响当次 */ }
       writeHash();
@@ -5036,17 +5058,100 @@ pages.projects = function () {
   }
   function itemsList() {
     if (!trace) return [];
-    return (trace.reqs || []).concat(trace.bugs || []);
+    const reqs = trace.reqs || [];
+    const bugs = trace.bugs || [];
+    // 类型标签（需求/缺陷）：筛选与计数用，不参与渲染
+    reqs.forEach(x => { x._ty = 'req'; });
+    bugs.forEach(x => { x._ty = 'bug'; });
+    return reqs.concat(bugs);
   }
 
-  // —— 最新续接点信息卡：时间+HEAD 短码+计划文件名+叙事首两非空行；无则「从未」。
+  // —— 功能清单筛选 ——
+  // 功能清单主表实际显示的行：关键字 + 状态 + 测试情况 + 类型 逐层叠加
+  function filteredItems() {
+    const all = itemsList();
+    const q = fState.q.toLowerCase();
+    return all.filter(it => {
+      if (q && (String(it.id || '') + ' ' + String(it.title || '')).toLowerCase().indexOf(q) < 0) return false;
+      const t = it.tests || {};
+      if (fState.st === 'doing' && OPEN_STATUS.indexOf(it.status) < 0) return false;
+      if (fState.st === 'delivered' && it.status !== 'delivered') return false;
+      if (fState.st === 'accepted' && it.status !== 'accepted') return false;
+      if (fState.st === 'shelved' && it.status !== 'shelved' && it.status !== 'void') return false;
+      if (fState.tt === 'fail' && !(Number(t.fail) > 0)) return false;
+      if (fState.tt === 'untested' && (Number(t.total) || 0) > 0) return false;
+      if (fState.ty !== 'all' && it._ty !== fState.ty) return false;
+      return true;
+    });
+  }
+  function fsGroupHTML(label, attr, current, defs) {
+    return '<span class="lg-fgroup"><span class="lg-fglabel">' + label + '</span>' + defs.map(d =>
+      '<button type="button" class="lg-tlfbtn' + (current === d[0] ? ' active' : '') + '" data-' + attr + '="' + d[0] + '">' +
+      d[1] + '<span class="cnt">' + d[2] + '</span></button>').join('') + '</span>';
+  }
+  // 胶囊组与结果条数按数据刷新；搜索框是静态节点，这里只同步它的值
+  function renderFilter() {
+    if (!fchipsEl) return;
+    const all = (trace && !trace.error && itemsList()) || [];
+    if (!all.length) {
+      fchipsEl.innerHTML = '';
+      fcountEl.textContent = '';
+      fActive = false;
+      if (fclearEl) fclearEl.hidden = true;
+      return;
+    }
+    const cnt = pred => all.filter(pred).length;
+    const shown = filteredItems().length;
+    fActive = !!(fState.q || fState.st !== 'all' || fState.tt !== 'all' || fState.ty !== 'all');
+    fchipsEl.innerHTML =
+      fsGroupHTML('状态', 'lgst', fState.st, [
+        ['all', '全部', all.length],
+        ['doing', '进行中', cnt(it => OPEN_STATUS.indexOf(it.status) >= 0)],
+        ['delivered', '已交付', cnt(it => it.status === 'delivered')],
+        ['accepted', '已验收', cnt(it => it.status === 'accepted')],
+        ['shelved', '搁置', cnt(it => it.status === 'shelved' || it.status === 'void')]
+      ]) +
+      fsGroupHTML('测试', 'lgtt', fState.tt, [
+        ['all', '不限', all.length],
+        ['fail', '有失败', cnt(it => Number((it.tests || {}).fail) > 0)],
+        ['untested', '没测过', cnt(it => !(Number((it.tests || {}).total) > 0))]
+      ]) +
+      fsGroupHTML('类型', 'lgty', fState.ty, [
+        ['all', '全部', all.length],
+        ['req', '需求', cnt(it => it._ty === 'req')],
+        ['bug', '缺陷', cnt(it => it._ty === 'bug')]
+      ]);
+    fcountEl.textContent = fActive ? ('筛出 ' + shown + ' / ' + all.length + ' 项') : ('共 ' + all.length + ' 项');
+    if (fclearEl) fclearEl.hidden = !fActive;
+  }
+  function clearFilters() {
+    fState = { q: '', st: 'all', tt: 'all', ty: 'all' };
+    if (qEl) qEl.value = '';
+    renderMain();
+    renderTestList();
+    writeHash();
+  }
+  // 筛选变化后：只重绘当前页签的那一块，并把条件写回网址
+  function applyFilter() {
+    if (activeTab === 'tests') renderTestList();
+    else renderMain();
+    writeHash();
+  }
+  // 用例清单共用关键字：编号/标题/所属功能点编号任一命中
+  function testMatchesQ(t) {
+    if (!fState.q) return true;
+    const q = fState.q.toLowerCase();
+    return (String(t.id || '') + ' ' + String(t.title || '') + ' ' + String(t.req_id || '')).toLowerCase().indexOf(q) >= 0;
+  }
+
+  // —— 上次进度信息卡：时间+HEAD 短码+计划文件名+叙事首两非空行；无则「从未」。
   function renderCheckpoint(cp, errMsg) {
     if (errMsg) {
-      cpEl.innerHTML = '<div class="lg-error">' + ZB.esc('最新续接点读取失败：' + errMsg) + '</div>';
+      cpEl.innerHTML = '<div class="lg-error">' + ZB.esc('上次进度读取失败：' + errMsg) + '</div>';
       return;
     }
     if (!cp) {
-      cpEl.innerHTML = '<span class="sub">最新续接点：从未（zb ledger checkpoint 写入一条）</span>';
+      cpEl.innerHTML = '<span class="sub">上次进度：还没有记录（zb ledger checkpoint 写入一条）</span>';
       return;
     }
     let narr = '';
@@ -5067,20 +5172,20 @@ pages.projects = function () {
       (narr ? '<div class="lgcp-narr" title="' + ZB.esc(narr) + '"><span class="lg-ell">' + ZB.esc(narr) + '</span></div>' : '');
   }
 
-  // —— 回归门状态条：最近一次全量回归的结果+时间+提交+通过/失败数；无记录=从未运行。
+  // —— 提交前检查状态条：最近一次全量回归的结果+时间+提交+通过/失败数；无记录=从未运行。
   function renderGate() {
     const data = trace;
     if (!data || data.error) { gateEl.innerHTML = ''; return; }
     const g = data.gate;
     if (!g) {
-      gateEl.innerHTML = '<div class="lgcp-head"><span class="lbl">回归门</span>' +
-        '<span class="pill gray">从未运行</span></div>';
+      gateEl.innerHTML = '<div class="lgcp-head"><span class="lbl">提交前检查</span>' +
+        '<span class="pill gray">还没跑过</span></div>';
       return;
     }
     const ok = g.status === 'pass';
     const head = g.commit ? String(g.commit).slice(0, 8).toLowerCase() : '';
     gateEl.innerHTML =
-      '<div class="lgcp-head"><span class="lbl">回归门</span>' +
+      '<div class="lgcp-head"><span class="lbl">提交前检查</span>' +
       '<span class="pill ' + (ok ? 'green' : 'red') + '">' + (ok ? '通过' : '未通过') + '</span>' +
       '<span class="pill orange">' + ZB.esc(fmtLocal(g.ts) || '—') + '</span>' +
       '<span class="pill green">通过 ' + (Number(g.pass) || 0) + '</span>' +
@@ -5125,14 +5230,15 @@ pages.projects = function () {
     statsEl.innerHTML =
       statCard({ label: '功能点', value: Number(c.reqs) || reqs.length,
         extra: ZB.esc('进行中 ' + openReqs + ' · 缺陷 ' + (Number(c.bugs) || bugs.length)) }) +
-      statCard({ label: '用例', value: Number(c.tests) || tests.length,
+      statCard({ label: '测试用例', value: Number(c.tests) || tests.length,
         extra: ZB.esc('通过 ' + passTests + ' · 失败 ' + failTests) }) +
       statCard({ label: '测试轮次', value: rounds,
         extra: ZB.esc(roundExtra) }) +
       statCard({ label: '关联提交', value: Number(c.commits) || 0,
         tip: '标题里带功能点/缺陷记号的去重提交数（按 git 历史补全，含合并提交）',
-        extra: ZB.esc('按提交标题里的 REQ/BUG 记号') }) +
-      statCard({ label: '未处理用户点', value: Number(c.intakes_open) || 0,
+        extra: ZB.esc('提交标题里带 REQ/BUG 记号的') }) +
+      statCard({ label: '待处理留言', value: Number(c.intakes_open) || 0,
+        tip: '你在对话里提的、还没落实成需求或用例的点',
         extra: ZB.esc('会话结束会提醒落实') });
     ZB.anim.countAll(statsEl); // 同步直写终值（无 rAF 依赖）
   }
@@ -5197,23 +5303,32 @@ pages.projects = function () {
 
   function renderMain() {
     renderGate();
+    renderFilter();
     if (!currentId) return;
     if (!trace) {
       roundBarEl.innerHTML = '';
       mainTableEl.innerHTML = '<div class="skeleton" style="height:220px"></div>';
       return;
     }
-    const items = itemsList();
+    const items = filteredItems();
     if (trace.error) {
       roundBarEl.innerHTML = '';
       mainTableEl.innerHTML = '<div class="empty">' + emptySVG('search') +
         '<p>台账读取失败：' + ZB.esc(trace.error) + '</p></div>';
       return;
     }
-    if (!items.length) {
+    if (!itemsList().length) {
       roundBarEl.innerHTML = '';
       mainTableEl.innerHTML = '<div class="empty">' + emptySVG('doc') +
         '<p>这个项目还没有功能点<br>zb ledger add-req 开项后此表自动填充</p></div>';
+      return;
+    }
+    if (!items.length) {
+      // 有数据但筛选后为空：给出路（清除按钮走页面内按钮，不用原生弹窗）
+      roundBarEl.innerHTML = '';
+      mainTableEl.innerHTML = '<div class="empty">' + emptySVG('search') +
+        '<p>没有符合筛选条件的功能点</p>' +
+        '<button type="button" class="btn sm" data-lgclear="1">清除筛选</button></div>';
       return;
     }
     const allRuns = trace.runs || [];
@@ -5515,6 +5630,7 @@ pages.projects = function () {
 
   function renderTestList() {
     renderTestFilter();
+    renderFilter();
     if (!currentId) {
       testListEl.innerHTML = '<div class="empty">' + emptySVG('doc') +
         '<p>还没有台账数据</p></div>';
@@ -5535,7 +5651,7 @@ pages.projects = function () {
         '<p>还没有用例<br>zb trace add-test 登记后此表自动填充</p></div>';
       return;
     }
-    let list = all;
+    let list = all.filter(testMatchesQ);
     if (testFilter === 'fail') list = list.filter(t => t.status === 'fail');
     else if (testFilter === 'pending') list = list.filter(t => t.status !== 'pass' && t.status !== 'fail');
     else if (testFilter === 'manual') list = list.filter(t => t.kind === 'manual');
@@ -5761,13 +5877,13 @@ pages.projects = function () {
     renderTimeline();
   }
 
-  // —— 跨项目未决聚合（沿用现有渲染，点行跳转对应项目） ——
+  // —— 各项目待办聚合（沿用现有渲染，点行跳转对应项目） ——
   async function loadPending() {
     const r = await ZB.api.get('/api/ledger/pending')
       .catch(e => ({ ok: false, code: 0, data: { error: String(e) } }));
     if (!r.ok) {
       pendingCount = null;
-      pendingEl.innerHTML = '<div class="lg-error">' + ZB.esc('跨项目未决读取失败：' + ((r.data && r.data.error) || ('HTTP ' + r.code))) + '</div>';
+      pendingEl.innerHTML = '<div class="lg-error">' + ZB.esc('各项目待办读取失败：' + ((r.data && r.data.error) || ('HTTP ' + r.code))) + '</div>';
       renderTabCounts();
       return;
     }
@@ -5901,6 +6017,9 @@ pages.projects = function () {
 
   async function loadAll() {
     const h = readHash();
+    // 网址里带的筛选条件优先（刷新/分享链接后还原），并同步到搜索框
+    fState = { q: h.q, st: h.st, tt: h.tt, ty: h.ty };
+    if (qEl) qEl.value = fState.q;
     setError('');
     const r = await ZB.api.get('/api/ledger/projects')
       .catch(e => ({ ok: false, code: 0, data: { error: String(e) } }));
@@ -5925,7 +6044,7 @@ pages.projects = function () {
     else if (currentId && eligible.some(p => p.id === currentId)) target = currentId;
     else target = eligible[0].id;
     const req = (h.req && (!h.proj || target === h.proj)) ? h.req : '';
-    // 读回 hash 时 tab 优先于 localStorage；带 req 的深链强制切到「功能点与轮次」
+    // 读回 hash 时 tab 优先于 localStorage；带 req 的深链强制切到「功能清单」
     // 并打开该功能点弹窗（loadProject 内主表渲染完后执行）
     setTab(req ? 'items' : (h.tab || storedTab() || 'items'), false);
     await loadProject(target, req);
@@ -5949,6 +6068,7 @@ pages.projects = function () {
     renderMain();
   });
   mainTableEl.addEventListener('click', ev => {
+    if (ev.target.closest('[data-lgclear]')) { clearFilters(); return; }
     const tr = ev.target.closest('tr.lg-mainrow[data-req]');
     if (tr) selectReq(tr.getAttribute('data-req'), tr);
   });
@@ -6027,6 +6147,38 @@ pages.projects = function () {
     testFilter = btn.getAttribute('data-testfilter') || 'all';
     renderTestList();
   });
+  // 筛选条：胶囊单选 / 清除 / 搜索（输入即筛；搜索框不重建，焦点不丢）
+  if (filterEl) {
+    filterEl.addEventListener('click', ev => {
+      if (ev.target.closest('[data-lgclear]')) { clearFilters(); return; }
+      const btn = ev.target.closest('button[data-lgst],button[data-lgtt],button[data-lgty]');
+      if (!btn) return;
+      const pick = (attr, valid) => {
+        const v = btn.getAttribute(attr);
+        return (v === 'all' || valid.indexOf(v) >= 0) ? v : null;
+      };
+      const st = pick('data-lgst', FS_ST), tt = pick('data-lgtt', FS_TT), ty = pick('data-lgty', FS_TY);
+      if (st) fState.st = st;
+      if (tt) fState.tt = tt;
+      if (ty) fState.ty = ty;
+      applyFilter();
+    });
+    if (qEl) {
+      qEl.addEventListener('input', () => {
+        fState.q = qEl.value.trim().slice(0, 80);
+        applyFilter();
+      });
+      qEl.addEventListener('keydown', ev => {
+        // 搜索框里按 Esc 只清空搜索（不冒泡到弹窗的 Esc 关闭）
+        if (ev.key === 'Escape' && qEl.value) {
+          ev.stopPropagation();
+          qEl.value = '';
+          fState.q = '';
+          applyFilter();
+        }
+      });
+    }
+  }
   testListEl.addEventListener('click', ev => {
     const btn = ev.target.closest('button[data-tl-req]');
     if (btn) selectReq(btn.getAttribute('data-tl-req'), btn);

@@ -2739,6 +2739,23 @@ body[data-page="projects"] .topbar-inner { max-width: 96rem; }
 .lg-tlfbtn:hover { color: var(--cyan-b); border-color: var(--card-border-hover); }
 .lg-tlfbtn.active { color: var(--active-ink); border-color: rgba(var(--cyan-rgb), .55); background: rgba(var(--cyan-rgb), .14); }
 .lg-tlfbtn .cnt { color: var(--ink-dim); font-family: var(--mono); }
+/* 筛选条：搜索框 + 三组胶囊 + 结果条数 + 清除；窄屏自动换行 */
+.lg-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; margin: 0 0 0.75rem; }
+.lg-filter[hidden] { display: none; }
+.lg-q {
+  flex: 0 1 16rem; min-width: 10rem;
+  font-family: inherit; font-size: 0.8125rem; color: var(--ink);
+  background: var(--card-bg); border: 1px solid var(--card-border);
+  border-radius: 0.5rem; padding: 0.35rem 0.7rem; outline: none;
+  transition: border-color 160ms;
+}
+.lg-q:focus { border-color: rgba(var(--cyan-rgb), .55); }
+.lg-q::placeholder { color: var(--ink-dim); }
+.lg-fchips { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.9rem; flex: 1 1 24rem; min-width: 0; }
+.lg-fgroup { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; }
+.lg-fglabel { font-size: 0.75rem; color: var(--ink-dim); margin-right: 0.1rem; }
+.lg-fcount { font-size: 0.75rem; color: var(--ink-dim); font-family: var(--mono); white-space: nowrap; }
+.lg-legend { margin: -0.15rem 0 0.5rem; font-size: 0.75rem; }
 .lg-tllist { position: relative; margin: 0; padding: 0; list-style: none; }
 .lg-tl-item {
   position: relative; display: grid; grid-template-columns: 6.5rem 5.5rem minmax(0, 1fr) auto;

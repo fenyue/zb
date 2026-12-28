@@ -21,19 +21,19 @@ try{var zt=localStorage.getItem('zb-theme');if(['night','forest','plum','day','p
   <div class="pagehead">
     <div>
       <h1>进度台账</h1>
-      <div class="sub">项目台账 · 功能点 × 测试轮次 · 变化记录 · 项目时间线 · 只读展示（写走 zb 命令）</div>
+      <div class="sub">项目台账 · 每个功能做到哪了、测过没有、最近改了什么 · 只读展示（写走 zb 命令）</div>
     </div>
     <div class="lg-headact">
       <button type="button" class="btn ghost sm" id="lg-refresh">刷新</button>
     </div>
   </div>
   <div id="content">
-    <!-- 顶栏：项目切换条（单行横向滚动，只列有功能点/缺陷的项目）+ 回归门状态条 -->
+    <!-- 顶栏：项目切换条（单行横向滚动，只列有功能点/缺陷的项目）+ 提交前检查状态条 -->
     <div class="lg-topbar">
       <div class="lgchips" id="lg-chips"><span class="skeleton lg-chip-skel"></span></div>
       <div class="lgcp lggate" id="lg-gate"></div>
     </div>
-    <!-- 汇总卡五枚（功能点/用例/测试轮次/关联提交/未处理用户点），数据到达后
+    <!-- 汇总卡五枚（功能点/用例/测试轮次/关联提交/待处理留言），数据到达后
          整区重建（本页无图表，不触 rAF 面与 #content 外容器不变量） -->
     <div class="grid statgrid" id="lg-stats">
       <div class="card stat"><div class="skeleton" style="height:84px"></div></div>
@@ -44,12 +44,20 @@ try{var zt=localStorage.getItem('zb-theme');if(['night','forest','plum','day','p
     </div>
     <!-- 页面内错误条（琥珀色）：接口 error 非空或请求失败时显示，不用原生弹窗 -->
     <div class="lg-error" id="lg-error" hidden></div>
+    <!-- 筛选条：对「功能清单」与「测试用例」两个页签生效（时间线/待处理页签下隐藏）。
+         搜索框是静态节点（输入时不重建，避免丢焦点）；胶囊组与结果条数由 JS 按数据刷新 -->
+    <div class="lg-filter" id="lg-filter">
+      <input type="search" class="lg-q" id="lg-q" placeholder="搜编号或标题，如 REQ-021 或 台账" autocomplete="off" spellcheck="false" aria-label="搜索功能点或用例">
+      <div class="lg-fchips" id="lg-fchips"></div>
+      <span class="lg-fcount" id="lg-fcount"></span>
+      <button type="button" class="btn ghost sm" id="lg-fclear" data-lgclear="1" hidden>清除筛选</button>
+    </div>
     <!-- 页签分组：同一时刻只显示当前页签的一块（hidden 切换，无位移动画） -->
     <div class="tabs lgtabs" id="lg-tabs" role="tablist" aria-label="台账内容分组">
-      <button type="button" role="tab" data-lgtab="items" aria-selected="true" class="active">功能点与轮次</button>
-      <button type="button" role="tab" data-lgtab="tests" aria-selected="false">用例清单<span class="cnt" id="lg-tab-tests" hidden></span></button>
+      <button type="button" role="tab" data-lgtab="items" aria-selected="true" class="active">功能清单</button>
+      <button type="button" role="tab" data-lgtab="tests" aria-selected="false">测试用例<span class="cnt" id="lg-tab-tests" hidden></span></button>
       <button type="button" role="tab" data-lgtab="timeline" aria-selected="false">项目时间线</button>
-      <button type="button" role="tab" data-lgtab="aside" aria-selected="false">未决与续接<span class="cnt" id="lg-tab-aside" hidden></span></button>
+      <button type="button" role="tab" data-lgtab="aside" aria-selected="false">待处理<span class="cnt" id="lg-tab-aside" hidden></span></button>
     </div>
     <!-- 页签一（默认）：主表「功能点 × 测试轮次」 -->
     <section class="card lgmain" id="lg-main">
@@ -58,13 +66,15 @@ try{var zt=localStorage.getItem('zb-theme');if(['night','forest','plum','day','p
         <div class="sub lg-projsub" id="lg-projsub"></div>
       </div>
       <div class="lg-roundbar" id="lg-roundbar"></div>
+      <!-- 看表提示：圆点含义一句话说清（悬停圆点有每次的通过数） -->
+      <div class="sub lg-legend">每列是一次测试：绿点=全部通过 · 黄点=部分失败 · 红点=全部失败 · —=这次没测</div>
       <div id="lg-maintable"><div class="skeleton" style="height:220px"></div></div>
     </section>
     <!-- 页签二：用例清单（每个用例验证哪个功能点、判定标准是什么、最近一次结果） -->
     <section class="card lgtests" id="lg-tests" hidden>
       <div class="card-head">
-        <h2>用例清单</h2>
-        <div class="sub">每个用例验证哪个功能点、判定标准是什么、最近一次结果</div>
+        <h2>测试用例</h2>
+        <div class="sub">每个用例验证哪个功能点、怎样算通过、最近一次结果</div>
       </div>
       <div class="lg-tlfilter" id="lg-tests-filter"></div>
       <div class="lg-tscroll lg-testscroll" id="lg-testlist"><div class="skeleton" style="height:180px"></div></div>
@@ -79,16 +89,16 @@ try{var zt=localStorage.getItem('zb-theme');if(['night','forest','plum','day','p
       <div class="lg-tllist" id="lg-tl-list"><div class="skeleton" style="height:180px"></div></div>
       <div class="lg-tlmore" id="lg-tl-more"></div>
     </section>
-    <!-- 页签四：跨项目未决聚合 + 最新续接点（两卡并排；窄于 1100px 上下排） -->
+    <!-- 页签四：各项目待办聚合 + 上次进度（两卡并排；窄于 1100px 上下排） -->
     <section id="lg-aside" class="lg-aside-panel" hidden>
       <div class="lglayout lg-bottom">
         <aside class="card lgaside">
-          <div class="card-head"><h2>跨项目未决</h2></div>
+          <div class="card-head"><h2>各项目待办</h2></div>
           <div class="sub">bug 按 P0→P3，需求随后；按更新时间倒序</div>
           <div id="lg-pending"><div class="skeleton" style="height:120px"></div></div>
         </aside>
         <section class="card lgaside">
-          <div class="card-head"><h2>最新续接点</h2></div>
+          <div class="card-head"><h2>上次进度</h2></div>
           <div class="lgcp" id="lg-cp"><span class="skeleton" style="height:52px;display:block"></span></div>
         </section>
       </div>

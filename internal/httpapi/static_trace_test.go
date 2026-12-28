@@ -42,14 +42,25 @@ func TestStaticTracePage(t *testing.T) {
 			"lg-changes", "lg-matrix", "lg-matrix-out", "lg-commits", "lg-commitlist",
 			"lg-tests", "lg-tests-filter", "lg-testlist",
 			"lg-timeline", "lg-tl-filter", "lg-tl-list", "lg-tl-more", "lg-pending", "lg-cp",
+			// 筛选条（2026-12-27 通俗化与筛选）
+			"lg-filter", "lg-q", "lg-fchips", "lg-fcount", "lg-fclear",
 		} {
 			if !strings.Contains(html, `id="`+id+`"`) {
 				t.Errorf("projects.html 缺 data 钩子 id=%q", id)
 			}
 		}
-		for _, want := range []string{"进度台账", "项目台账", "功能点", "变化记录", "用例 × 轮次", "关联提交", "用例清单", "判定标准", "项目时间线", "跨项目未决", "最新续接点", "功能点与轮次", "未决与续接", "关闭"} {
+		for _, want := range []string{"进度台账", "项目台账", "功能点", "变化记录", "关联提交", "项目时间线", "关闭",
+			// 通俗化文案
+			"功能清单", "测试用例", "待处理", "各项目待办", "上次进度", "清除筛选", "每个功能做到哪了",
+		} {
 			if !strings.Contains(html, want) {
 				t.Errorf("projects.html 缺中文文案 %q", want)
+			}
+		}
+		// 旧晦涩文案不得回潮
+		for _, bad := range []string{"功能点与轮次", "未决与续接", "跨项目未决", "最新续接点", "回归门", "未处理用户点"} {
+			if strings.Contains(html, bad) {
+				t.Errorf("projects.html 仍有晦涩文案 %q", bad)
 			}
 		}
 		// 页签分组结构：role=tablist + 4 个 role=tab + aria-selected + hidden 显隐
@@ -116,9 +127,19 @@ func TestStaticTracePage(t *testing.T) {
 			// 页签分组/弹窗/列宽自适应接线
 			"zb-lg-tab", "data-lgtab", "aria-selected", "lg-modal", "data-lgclose",
 			"roundWindowForWidth", "tab=", "lg-tab-tests", "lg-tab-aside",
+			// 筛选条接线：过滤函数 / 三组胶囊钩子 / 结果条数 / 清除 / 网址记忆四键
+			"filteredItems", "renderFilter", "applyFilter", "clearFilters",
+			"data-lgst", "data-lgtt", "data-lgty", "data-lgclear", "筛出 ",
+			"'q='", "'st='", "'tt='", "'ty='", "提交前检查", "待处理留言", "上次进度",
 		} {
 			if !strings.Contains(sec, w) {
 				t.Errorf("pages.projects 段缺页面结构接线 %q", w)
+			}
+		}
+		// 通俗化后 JS 段不得再出现晦涩说法（页面文案统一走日常话）
+		for _, bad := range []string{"回归门", "未处理用户点", "最新续接点", "跨项目未决"} {
+			if strings.Contains(sec, bad) {
+				t.Errorf("pages.projects 段仍有晦涩文案 %q", bad)
 			}
 		}
 	})
