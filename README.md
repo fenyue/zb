@@ -1,81 +1,120 @@
-# zb — 本地知识库 / 错误集服务
+# zb — Status Bar, Knowledge Base & Safety Guard for ZCode
 
-[English](#english) | 简体中文
+[简体中文](README.zh-CN.md) | English
 
-把 agent 会话中反复踩的坑、验证过的方案，沉淀成一个**本地、零 token、可检索**的知识库：
-会话启动自动注入 top 教训，按需全文检索（FTS trigram，中文友好），MCP 工具直接查询，
-浏览器里人审入库，每日用量与错误聚类分析。单 Go exe，纯 Go SQLite（零 cgo），
-数据双库 + git 友好的 changelog，双机可同步。
+**zb is a local-first, single-binary enhancement suite for ZCode on Windows, macOS and Linux.**
+It hooks into ZCode's hook and MCP interfaces and adds the operational layer ZCode does not ship with:
+a live status bar with copyable failure details, an injected lessons & knowledge base, a file-write guard,
+token-usage analytics, session export, task/progress tracking, and deterministic daily housekeeping.
 
-> 设计前提：知识库是**本地数据**，不是云服务。没有遥测，没有上传，没有隐藏的
-> 外部调用；所有数据都在你自己的数据根里，可随时 `rebuild` 或整目录备份。
+Everything runs on your own machine — one static Go binary, no runtime, no telemetry, no token cost.
 
-## 特性
+Works with **ZCode on Windows x64, macOS (Apple Silicon & Intel) and Linux x64**.
 
-- **会话注入**：SessionStart hook 注入「top 教训 + 近 7 天新增 + 环境速查」，
-  预算内截断；上下文压缩后只注入续接点指针，不重复灌知识。
-- **按需检索**：MCP 三查询工具（lessons / knowledge / env）+ 本地 `grep`/`glob`，
-  子代理也能用；FTS5 trigram 对中文子串友好。
-- **写入单入口**：CLI / MCP 提交 → changelog（event-sourcing）→ 双库；任何崩溃
-  可用 changelog 全量重建，写路径单事务。
-- **Web UI**：`/kb` 知识库人审、`/usage` 用量与错误趋势、`/sessions` 会话、`/review`
-  定时整理、`/settings` 统一设置；亮色科幻风，`?mock=1` 脱机预览。
-- **Token 速度状态条**：ZCode 输入框下方的实时条——输出速率（tok/s）、当前会话
-  用量、缓存命中率，可选五键样式；`zb statusbar install/remove/check` 注入宿主
-  渲染层，样式与上下文设置在 `/settings#statusbar`（见下方截图）。
-- **围栏（guard）**：PreToolUse hook 按内置 + 用户规则判 allow / ask / deny，
-  项目外写入默认拦截、密钥内容写非 `secret/` 拒绝、命中留痕可审计。
-- **每日整理**：纯 Go 确定性引擎（零模型、零 key）做 candidate 去重、错误聚类、
-  规则建议；可选模型辅助审核/采纳，未配置 key 时自动跳过。
-- **双机同步**：changelog 是文本事件日志，走 git 中转；`sync-push` / `sync-pull`
-  按 entry 对账，冲突 fail-closed。
+**Keywords**: ZCode status bar, ZCode plugin, ZCode extension, ZCode MCP server, ZCode hooks,
+ZCode knowledge base, ZCode usage analytics, ZCode guard, cross-platform developer tool.
 
-## 架构（三入口一进程）
+---
 
-```
-ZCode 会话 ──SessionStart hook──> zb inject     独立短进程，fail-open，stdout 单行 JSON
-ZCode MCP  ──stdio──────────────> zb serve ─┬─ MCP 工具（查询/检索/提交/执行）
-                                            ├─ HTTP UI / API（127.0.0.1:7900）
-                                            └─ scheduler（每日 analyze + ops 整理）
-浏览器 ──────HTTP────────────────> zb ui     打开 Web UI（serve 未活则临时拉起）
-```
+## Problems zb solves
 
-- `zb inject`：会话启动注入；`zb hint` / `zb posttool` / `zb steer` / `zb hook-stop`
-  是其余 hook 入口。
-- `zb serve`：MCP stdio + HTTP 同进程；`--tools=<逗号白名单>` 可按实例裁剪工具面。
-- `zb ui`：浏览器入口（端口文件与写接口 token 在 `~/.zcode/` 下）。
+| Painful moment in ZCode | What zb gives you |
+| --- | --- |
+| An error tooltip flashes and disappears before you can read it, and failures vanish from the chat | **Status-bar failure badge**: `⚠ N` sits under the composer. Click it for a failure-detail panel covering **model failures, tool-call failures and failed attempts before an automatic retry**. Errors are grouped (`×2`, `×3`, …), the full text is selectable, and every row has a **Copy** button (plus **Copy all**). See [screenshot](#screenshots). |
+| The model repeats the same mistakes session after session | **Lessons & knowledge base**: the `SessionStart` hook injects the top lessons, recent additions and environment notes within a budget; MCP tools and FTS5 full-text search (CJK friendly) let the agent look up the rest on demand; new lessons land in a review queue (`lessons_submit` → candidate → human review in `/kb`). |
+| You do not know where tokens go, which model is slow, or how much cache is hit | **Usage & speed dashboard**: the status bar shows live `tok/s`, context usage, cache hit rate and turns/requests; the `/usage` page adds per-day / per-model / per-project breakdowns, cache ratio, cost estimates and error trends. |
+| The agent edits files outside the project, or writes secrets to the wrong place | **Guard (PreToolUse hook)**: built-in + user rules return `allow` / `ask` / `deny`; writes outside the project are denied by default, secrets written outside `secret/` are refused, and every hit is logged for audit. |
+| Long tasks stop halfway: empty responses after a stream drop, unapproved choices, leaving subagents running | **Stop-hook guards**: continuation on empty responses, delivery guard, unresolved-subagent guard, approval-stop wording detection; plus `wait` / `log` / `batch` MCP tools for long-running work. |
+| Shell quoting and escaping break on Windows/MSYS and silently corrupt code | **Structured execution**: `run_script` (python/go source passed as JSON, no shell), `run_exec` (argv passed verbatim), `net_fetch` (direct → proxy → mirror fallback with a transparent `tried` list). |
+| Session and task progress is lost between turns, sessions or machines | **Ledger, checkpoints & trace**: per-project ledger with one-command `resume`, commitment-backed progress entries, requirement ↔ test-case tracking with a regression gate, and `task check` / `task verify` for plan files. |
+| Daily knowledge cleanup and candidate triage are manual | **Deterministic ops engine**: scheduled `integrate` (candidate dedup, tmp cleanup) and `tune` (rule suggestions) run with zero model calls and zero API keys; an optional model review path only runs if you configure a key. |
 
-## 快速开始
+---
 
-### 下载即用（推荐）
+## Screenshots
 
-1. 到 [Releases](https://github.com/fenyue/zb/releases/latest) 下载对应平台文件：
+> Web UI screenshots use demo data (`?mock=1`); the status-bar failure panel is the real `statusbar.js`
+> rendered with demo data; `statusbar-live` is a real capture from a ZCode session.
+> No real session content or personal information is shown.
 
-   | 平台 | 文件 |
+**Status bar failure details** — click `⚠ N` to open the panel: model, tool and retry failures, grouped, copyable:
+
+![Status bar failure details](docs/screenshots/statusbar-failures.png)
+
+**Live status bar inside ZCode** — `⚡ tok/s · context (K + %) · cache hit · turns/requests`:
+
+![Live status bar](docs/screenshots/statusbar-live.png)
+
+**Usage analytics (`/usage`)** — token usage, cache hit ratio, per-model breakdown, peak and cost windows:
+
+![Usage analytics](docs/screenshots/usage.png)
+
+**Knowledge base (`/kb`)** — candidates / lessons / knowledge / environment, with FTS search and human review:
+
+![Knowledge base](docs/screenshots/kb.png)
+
+**Status bar settings** — style presets, context limits and live preview (`/settings#statusbar`):
+
+![Status bar settings](docs/screenshots/statusbar.png)
+
+---
+
+## Highlights
+
+- **Built for ZCode, cross-platform**: one binary for Windows, macOS and Linux. Registers ZCode hooks,
+  an MCP stdio server, an optional status-bar injection (asar patch) and a local Web UI.
+- **Single binary, zero dependencies**: pure Go + pure-Go SQLite (`modernc.org/sqlite`), `CGO_ENABLED=0`.
+  No Node, Python or runtime needed.
+- **Local-first and private**: knowledge, lessons, usage stats and sessions stay in your local data root.
+  No telemetry, no cloud sync, no hidden external calls.
+- **Zero-token by design**: injection, search, usage analytics, guard and daily ops are deterministic code.
+  Only optional features (applying suggestions, semantic candidate review) call a model — and only after
+  you configure a `base_url` and key.
+- **Crash-safe and auditable**: event-sourced `changelog.jsonl` with single-transaction writes;
+  `zb rebuild` replays everything, `zb verify` reconciles counts and bytes, guard hits are logged.
+- **Multi-machine sync**: the changelog is plain text and git-friendly; `sync-push` / `sync-pull`
+  reconcile entries fail-closed.
+- **Free and open source** (MIT).
+
+---
+
+## Install
+
+### Download
+
+1. Download the file for your platform from [Releases](https://github.com/fenyue/zb/releases/latest):
+
+   | Platform | File |
    | --- | --- |
    | Windows x64 | `zb.exe` |
    | macOS Apple Silicon | `zb-darwin-arm64` |
    | macOS Intel | `zb-darwin-amd64` |
    | Linux x64 | `zb-linux-amd64` |
 
-2. 放到任意目录；macOS / Linux 先 `chmod +x`。
-3. 注册 hook + MCP 到 ZCode（读改写合并，幂等），然后体检：
+2. Put it anywhere on your `PATH` (on macOS/Linux run `chmod +x`).
+3. Register hooks + MCP into ZCode (idempotent read-modify-write), then run a health check:
 
    ```bash
    ./zb install
    ./zb doctor
    ```
 
-   重启 ZCode 生效。`zb statusbar install` 可再装上输入框下方的速度状态条
-   （需管理员权限写 ZCode 资源，见下方截图）。
-4. 可选：导入已有的 md 知识库 / 教训库：
+4. Restart ZCode to pick up the hooks and MCP server.
+5. Optional — install the status bar under the ZCode composer:
 
    ```bash
-   ./zb import-lessons   --src <lessons目录>   --data <数据根>/db
-   ./zb import-knowledge --src <knowledge目录> --data <数据根>/db
+   ./zb statusbar install   # Windows: UAC prompt; macOS: grant App Management in Terminal
+   ./zb statusbar check     # injected / clean / needs_reinstall
+   ./zb statusbar remove
    ```
 
-### 从源码构建（开发者）
+`zb install` only touches its own hook/MCP entries in `~/.zcode/cli/config.json`; `zb uninstall`
+removes only entries pointing at this binary. Full cross-platform instructions (dual-machine sync,
+data migration, rollback) are in [docs/SETUP.md](docs/SETUP.md).
+
+### Build from source
+
+Requirements: Go 1.26+ (see `go.mod`).
 
 ```bash
 git clone https://github.com/fenyue/zb.git && cd zb
@@ -83,200 +122,250 @@ bash scripts/build.sh          # Windows: scripts\build.cmd
 ./dist/zb install && ./dist/zb doctor
 ```
 
-`install` 默认改写 `~/.zcode/cli/config.json`（可用 `--home` 指到临时目录做演练）；
-`uninstall` 只移除本 exe 的注册，不影响其他工具；指向本 exe 的桥接条目会先
-还原为原 http 条目。跨平台装机、双机同步、数据迁移
-与卸载回滚的完整步骤见 [docs/SETUP.md](docs/SETUP.md)。
+Build outputs land in `dist/` (gitignored staging). The binary can live anywhere; hook/MCP registrations
+point to its absolute path, so after moving it just run `install` again.
 
-### 数据根
+### Data root
 
-数据与二进制分离。`--data` 缺省解析：
+Data and binary are separate. Default data root:
 
-- Windows：按字母序扫描 `D:`…`Z:`，取第一个存在 `<盘>:\.zcode_data`（数据根）的盘，
-  取 `<盘>:\.zcode_data\db`；全不存在则 `~/.zcode_data/db`。
-- macOS / Linux：`~/.zcode_data/db`。
+- **Windows**: scans `D:`…`Z:` in order and uses the first drive that has `<drive>:\.zcode_data`,
+  taking `<drive>:\.zcode_data\db`; if none exists, `~/.zcode_data/db`.
+- **macOS / Linux**: `~/.zcode_data/db`.
 
-数据根下除 `db/` 外还有 `backup/`（rebuild 留档）、`ledger/`（项目台账）、
-`exec-stats.jsonl`（执行统计）等。首次使用自动创建。
+The data root also contains `backup/` (rebuild archives), `ledger/` (per-project ledgers),
+`exec-stats.jsonl` (execution stats) and more. It is created on first use.
 
-### 构建产物
+---
 
-`scripts/build.sh` 产物在 `dist/`（gitignore，仅暂存）。exe 可放在任意位置，
-但 hook/MCP 注册指向其绝对路径——换位置后重跑 `install` 即可，`install` 会清理
-指向其他 `zb.exe` 路径的旧注册（防双注入）。
+## What's inside
 
-## CLI 速查
+### 1. Status bar (ZCode injection)
 
-### 知识库
+`zb statusbar install` injects a small loader into ZCode's rendered `app.asar` (same-length patch,
+backup preserved). The script itself is pulled live from the local `zb serve`, so style and logic
+updates need no asar touch.
 
-| 命令 | 作用 |
+- **Metrics**: `⚡ tok/s`, context usage `303.9K (67.5%)`, cache hit `97.3%`, `17轮 320次` (turns/requests).
+  Click the bar for a details popover: generation speed, TTFT, session start, last turn, data time.
+- **Failure details**: `⚠ N` badge counts failures in the current session and its direct sub-sessions:
+  - model failures (`status='error'`) and failed attempts of a later-successful retry (`status='completed'` with an error message),
+  - tool-call failures (`tool_usage.status='error'`),
+  - user cancellations and idle-mode sentinels are excluded.
+  Clicking opens a panel grouped by `(kind, agent, error type, message)` with `×N` counts; tool rows show
+  「工具 <tool name>」. Every row has a **Copy** button and the panel has **Copy all**; text is selectable.
+- **Config**: five style knobs (color, font, size, gap, letter spacing), context window and sidebar entry
+  in `/settings#statusbar`; changes apply within ~10 s.
+- **Resilient**: hidden while `zb serve` is unreachable; auto-recovers; hot-reloads script updates.
+
+### 2. Lessons & knowledge base
+
+- **Automatic injection**: `SessionStart` hook (`zb inject`) writes a bounded summary of top lessons,
+  recent additions and environment notes. After context compaction it injects only a checkpoint pointer.
+- **On-demand retrieval**: MCP `lessons_query`, `knowledge_query`, `env_query`, plus `grep` / `glob`
+  (wrapping ripgrep). FTS5 trigram indexing is friendly to Chinese/Japanese substring queries.
+- **Write path**: one transactional entry (`PutEntry`): index + content DB → append `changelog.jsonl`.
+  New knowledge/lessons submitted over MCP go to a candidate queue; humans approve in `/kb` or CLI.
+- **Crash recovery**: `zb rebuild` validates the changelog and replays everything into fresh DBs;
+  `zb verify` checks counts, hashes and byte-for-byte round trips.
+
+### 3. Guard (PreToolUse hook)
+
+`zb guard` reads the tool-call JSON and returns `allow` / `ask` / `deny`:
+
+- `deny`: writes outside the project, secrets written outside `secret/`, unknown `/dev/*` targets;
+- `ask`: deletes outside the project, statically unverifiable writes (ZCode shows an approval dialog);
+- `allow`: whitelisted paths and in-project operations.
+
+Hits are appended to `<data root>/guard-hits.jsonl`. Manage rules and path whitelists with `zb rule`.
+
+### 4. Usage analytics & Web UI
+
+`zb serve` hosts the MCP stdio server, the HTTP API and the Web UI on `127.0.0.1:7900` (port file `~/.zcode/zb.port`).
+`zb ui` opens the browser; `?mock=1` renders an offline preview with demo data.
+
+Pages: `/kb` (knowledge & candidates), `/usage` (usage / cache / model / project / error trends),
+`/sessions` (session list and export), `/projects` (per-project ledgers), `/review` (daily ops reports
+and settings), `/statusbar` (status bar install state and preview), `/settings` (one place for scheduled
+tasks, agent keys, search keys, status bar, guard, UI, subagents).
+
+Token accounting rule: each row is one request and `input_tokens` already includes `cache_read`;
+live context = `MAX(input)`, real new tokens = `SUM(input − cache_read)`.
+
+### 5. Sessions, projects & traceability
+
+- **Session export**: `zb export-session <ref> [-o out.md] [--pdf]` exports a whole ZCode session to
+  Markdown or PDF; the same is available from `/sessions` and `GET /api/sessions/{id}/export?fmt=md`.
+- **Project ledger**: one SQLite database per project under `<data root>/ledger/`, holding requirements,
+  bugs and events. `zb ledger checkpoint` / `zb ledger resume` give a one-command continuation summary.
+- **Progress**: `zb progress add/list/show/sync` records progress entries; `done` requires a real commit
+  hash; `zb progress sync` renders a progress block into `AGENTS.md` (or any marked block).
+- **Traceability**: `zb trace add-req / add-test / update-test / run / status / timeline / at / export`
+  tracks requirements ↔ test cases ↔ commit snapshots with a regression gate.
+- **Task files**: `zb task check <file>` validates plan files (`task/*.md`); `zb task verify <file>`
+  re-runs the automated acceptance entries and reports each expected vs actual result.
+
+### 6. Structured execution tools
+
+| Tool | What it does |
 | --- | --- |
-| `zb add <shard> <date> <摘要> <根因> <正确模式>` | 新增 lesson（自动编号） |
-| `zb query --kind lesson\|knowledge --q "词" [--full]` | 全文检索 |
-| `zb bump <handle>` | lesson 命中计数 +1 |
-| `zb edit --kind lesson\|knowledge ...` | 更新条目字段（走单写入口） |
-| `zb remove --kind lesson\|knowledge <id> [--yes]` | 删除（changelog 留全量快照可恢复） |
-| `zb knowledge add ...` / `knowledge approve <id>` | 新增 / 终审 knowledge 候选 |
-| `zb candidate list\|promote\|reject` | candidate 待审队列 |
-| `zb rebuild --data <D>` | 从 changelog 全量重建（崩溃恢复） |
-| `zb verify --data <D> [--lessons-src D] [--knowledge-src D]` | 五项对账 |
+| `run_script` | Runs a python/go single-file script passed as JSON (no shell escaping); go results are cached by content hash (~19 ms warm). |
+| `run_exec` | Runs any executable with argv passed verbatim (spaces, quotes, backslashes and `/PID /T` switches survive). |
+| `net_fetch` | HTTP(S) fetch with direct → local proxy → mirror fallback chain and transparent `tried` list; `save_to` writes binary-safe files. |
+| `wait` | Waits on a condition: file exists / contains / changed, port, process, HTTP, or a command; replaces blind sleeps. |
+| `log` | Tail/read log files with regex filter, count mode and offset continuation. |
+| `batch` | Runs several independent commands concurrently (jobs default 4, max 8); one failure does not abort the rest. |
 
-### Hook / 注入
+All execution tools enforce absolute `cwd`, timeouts that kill the whole process tree, output truncation,
+and deterministic JSON results.
 
-| 命令 | 作用 |
+### 7. Daily ops & housekeeping
+
+`zb serve` (leader instance on the default port) runs two optional scheduled tasks, **off by default**,
+controlled from `/review`:
+
+- `integrate` (07:30 by default): deterministic candidate dedup against existing lessons/candidates
+  (rejects duplicates with a recorded reason; never auto-promotes), tmp cleanup, task archive.
+- `tune` (21:30 by default): rule-engine suggestions based on statistics (only writes suggestion files,
+  never edits your agents/skills/global files directly) and optional semantic candidate review.
+
+Zero Node, zero model, zero API key by default. Optional "apply suggestion" uses a model endpoint only
+if you configure one.
+
+### 8. Other useful commands
+
+| Command | Purpose |
 | --- | --- |
-| `zb inject` | SessionStart 注入（stdout 严格单行 JSON） |
-| `zb guard` | PreToolUse 围栏（deny = exit 2） |
-| `zb hint` | PostToolUse 报错时恰时注入教训 |
-| `zb posttool` / `zb steer` / `zb hook-stop` | 其余 hook 入口（见 `zb help`） |
-| `zb rule` | 围栏规则与路径白名单管理 |
-| `zb opensync check` / `zb opensync push` | 把一个对外发布的仓库推到远端前做脱敏检查（密钥形态、词表、自定义模式；扫工作区与暂存区），再跑测试、提交已跟踪改动、按直连 / 代理 / ssh 换路推送并核对远端提交号；永不 force。配置见 `zb opensync` 用法说明，凭据只由程序加载 |
-| `zb install` / `zb uninstall` / `zb doctor` | 注册 / 注销（指向本 exe 的桥接条目先还原） / 体检 |
+| `zb memory compact` | Deterministic cleanup of `MEMORY.md` (dedup, retire, archive oversized entries) |
+| `zb template list\|show\|init <name>` | Built-in scaffolds: plan / probe / knowledge / memory |
+| `zb agent list\|clone\|sync` | Manage model-pinned copies of subagent definitions under `~/.zcode/agents` |
+| `zb exp ...` | Experiment loop (mechanical metrics → keep/discard) |
+| `zb audit stuck` | Read-only probe for sessions that stopped mid-task |
+| `zb lint-assert` / `zb mutate` | Test-quality gates: constant-assertion lint and mutation sampling |
+| `zb sensitive check` | Verify `.zb/sensitive-paths.txt` entries exist and are well formed |
+| `zb obs-report` | Observation report: read-first execution rate, deny rate, plan-vs-code deviation |
+| `zb bridge adopt\|detach\|status` | stdio bridge for http MCP servers (retry + cached initialize/tools) |
+| `zb opensync check\|sync\|push` | Push an internal repo to a public one with secret-pattern scanning, tests and remote verification |
+| `zb sync-push` / `sync-pull` / `sync-apply` | Sync the knowledge changelog across machines via git |
+| `zb import-lessons` / `import-knowledge` / `verify` / `rebuild` / `migrate-data` | Import, verify, rebuild and migrate data roots |
+| `zb install` / `uninstall` / `doctor` | Register / unregister hooks + MCP / health check |
 
-### 服务 / UI
+---
 
-| 命令 | 作用 |
+## MCP tools (13)
+
+`zb serve` exposes 13 tools (narrow the surface with `--tools=a,b`; empty or `all` = full):
+
+- **Query**: `lessons_query`, `knowledge_query`, `env_query`
+- **Search**: `grep`, `glob` (wrap ripgrep; set `ZB_RG` if `rg` is not on PATH)
+- **Submit**: `lessons_submit` (lands in the candidate queue for review)
+- **Execute**: `run_script`, `run_exec`, `net_fetch`
+- **Control**: `wait`, `log`, `batch`
+- **Meta**: `list_tags` (controlled tag vocabulary)
+
+---
+
+## CLI quick reference
+
+### Knowledge base
+
+| Command | Purpose |
 | --- | --- |
-| `zb serve [--data D] [--port N] [--tools=a,b]` | MCP stdio + HTTP UI/API |
-| `zb bridge [adopt\|detach <name> \| status]` | http MCP 的 stdio 桥接（连接重试 + 本地缓存回放；adopt 切换 / detach 还原） |
-| `zb ui [--data D]` | 打开浏览器 UI |
-| `zb analyze [--since D] [--until D] [--backfill]` | 用量聚合 + 错误聚类 + 会话体检 |
-| `zb obs-report ...` | 观测报告（四指标 + 注入字节） |
-| `zb export-session <ref> [-o out.md] [--pdf]` | 整会话导出 Markdown/PDF |
-| `zb ledger checkpoint\|resume` | 项目续接点写 / 读 |
-| `zb sync-push` / `zb sync-pull` / `sync-apply` | 双机 changelog 同步 |
-| `zb migrate-data --from D --to D` | 数据根迁移（对账后拷贝） |
-| `zb exp ...` | 实验循环（机械指标 → keep/discard） |
-| `zb template list\|show\|init <name>` | 内置模板（plan / probe / knowledge / memory） |
-| `zb agent list\|clone\|sync` | 子代理定义副本管理 |
-| `zb memory compact` | 记忆索引确定性压缩 |
+| `zb add <shard> <date> <summary> <root-cause> <fix>` | Add a lesson (auto-numbered; `--pending` for review queue) |
+| `zb query --kind lesson\|knowledge --q "words" [--full]` | Full-text search |
+| `zb bump <handle>` | Increment a lesson hit counter |
+| `zb edit --kind lesson\|knowledge ...` | Edit an entry through the single write path |
+| `zb remove --kind lesson\|knowledge <id> [--yes]` | Delete (snapshot kept in changelog for recovery) |
+| `zb knowledge add ...` / `knowledge approve <id>` | Add / approve knowledge entries |
+| `zb candidate list\|promote\|reject` | Candidate review queue |
+| `zb rebuild --data <D>` / `zb verify --data <D>` | Rebuild from changelog / five-point reconciliation |
 
-完整命令与参数：`zb help <command>`。
+### Hooks / injection
 
-## MCP 工具
+| Command | Purpose |
+| --- | --- |
+| `zb inject` | SessionStart hook: inject knowledge (single-line JSON stdout) |
+| `zb guard` | PreToolUse hook: guard rules (`deny` = exit 2) |
+| `zb hint` | PostToolUse hook: inject relevant lesson on tool errors |
+| `zb posttool` / `zb steer` / `zb hook-stop` | Other hook entry points (see `zb help`) |
+| `zb rule` | Manage guard rules and path whitelists |
+| `zb statusbar install\|check\|remove` | Inject / verify / remove the ZCode status bar |
 
-`zb serve` 暴露 9 个工具：
+### Service / UI
 
-- 查询：`lessons_query`、`knowledge_query`、`env_query`
-- 检索：`grep`、`glob`（包装 ripgrep；rg 缺失可设 `ZB_RG`）
-- 提交：`lessons_submit`（落 candidate 待审，不直接入库）
-- 执行：`run_script`（python/go 单文件探针，零 shell 转义）、`run_exec`（argv 直传）、
-  `net_fetch`（直连→代理→镜像回退链）
+| Command | Purpose |
+| --- | --- |
+| `zb serve [--data D] [--port N] [--tools=a,b]` | MCP stdio + HTTP UI/API + scheduler in one process |
+| `zb ui [--data D]` | Open the Web UI (starts a temporary serve if needed) |
+| `zb analyze [--since D] [--until D] [--backfill]` | Usage aggregation, error clustering, session checks |
+| `zb export-session <ref> [-o out.md] [--pdf]` | Export a session to Markdown / PDF |
+| `zb ledger checkpoint\|resume` | Write / read a project continuation point |
+| `zb trace ...` / `zb progress ...` | Requirement–test tracking / progress ledger |
+| `zb opensync check\|sync\|push` | Secret scan + sync + push for a public repository |
 
-`--tools=lessons_query,run_script` 可只暴露白名单；空值或 `all` = 全量。
+Run `zb help <command>` for full flags.
 
-## Web UI
+---
 
-`zb ui` 打开 `http://127.0.0.1:7900`：
+## Architecture
 
-- `/kb`：知识库浏览、检索、候选审核（promote / reject / dismiss）
-- `/usage`：token 用量、缓存命中、按模型/项目分布、异常趋势
-- `/sessions`：会话列表、耗时明细、导出
-- `/review`：定时整理报告、建议采纳、设置浮窗
-- `/settings`：定时任务 / Agent 密钥 / 搜索 Key / 状态条 / 围栏 / 界面 / 子代理
+```
+ZCode session ──SessionStart/PreToolUse/PostToolUse──> zb hook entry points (inject/guard/hint/...)
+ZCode MCP     ──stdio───────────────────────────────> zb serve ─┬─ MCP tools (query / exec / wait / batch ...)
+                                                                ├─ HTTP UI & API (127.0.0.1:7900)
+                                                                └─ scheduler (daily analyze + ops)
+Browser       ──http://127.0.0.1:7900───────────────> zb ui
 
-写接口按 `~/.zcode/zb.token` 校验；`?mock=1` 为纯前端脱机预览，不访问后端。
+Data: zkb-index.db (summary + FTS + counters)  zkb-content.db (bodies)  changelog.jsonl (event log)
+Writes: CLI/UI → PutEntry transaction (index + content → append changelog)
+```
 
-### 界面预览（用量 / 知识库为 `?mock=1` 演示数据；状态条为本机真实安装态）
+---
 
-**用量统计**（`/usage`）：按日/模型/项目分段的 token 用量、缓存占比、单日峰值、
-窗口折算成本、闲时任务消耗——口径为「每行一次请求、input 已含 cache_read」，
-真实增量按 `input − cache_read` 计：
+## Configuration
 
-![用量统计](docs/screenshots/usage.png)
+- Data root and port: CLI `--data` / `--port`; port file `~/.zcode/zb.port`; write token `~/.zcode/zb.token`.
+- Scheduled ops tasks: `/review` page or `<data root>/ops/config.json` (both tasks off by default).
+- Optional model (only for "apply suggestion" and semantic candidate review): configure in `/review`;
+  write-only, never echoed. Without a key those paths are skipped automatically.
+- Optional search keys (Exa / Tavily): `/review` → Search Keys; only a fingerprint is shown afterwards.
 
-**知识库**（`/kb`）：四分栏（待审候选 / 错误教训 / 知识方案 / 环境速查）+ 全文检索
-（FTS trigram，中文子串友好），候选在此人审入库：
+---
 
-![知识库](docs/screenshots/kb.png)
+## Privacy
 
-**Token 速度状态条**（ZCode 输入框下方，实拍）：实时显示输出速率、上下文占用
-（K + 百分比）、缓存命中率、本会话轮次与请求数；点击展开详情浮层——生成速度、
-首字延迟、会话开始 / 末轮会话（开始 - 结束，进行中显示开始 -）/ 数据时刻（见浮层）：
+- All knowledge, lessons, usage and session data stay in your local data root; no telemetry, no cloud sync.
+- Optional model calls happen only after you explicitly configure `base_url` and a key.
+- `net_fetch` and search keys are opt-in.
+- Repository `testdata/` contains only synthetic samples, no real user content.
 
-![状态条实拍](docs/screenshots/statusbar-live.png)
+---
 
-`zb statusbar install` 注入宿主渲染层（写 ZCode 的 app.asar，需管理员权限；
-`check` / `remove` 对应检查与卸载），样式与上下文设置在 `/settings#statusbar`：
-
-![状态条设置页](docs/screenshots/statusbar.png)
-
-## 围栏（guard）
-
-`zb guard` 读 PreToolUse 的工具调用 JSON，按内置规则 + 用户规则输出：
-
-- **deny**：项目外写入、密钥内容写非 `secret/`、未知 `/dev/*` 目标等；
-- **ask**：项目外删除、无法静态核验的写操作等（ZCode 弹批准窗，无超时）；
-- **allow**：白名单路径与会话内操作。
-
-命中留痕在数据根 `guard-hits.jsonl`。规则可用 `zb rule` 增删；白名单条目建议由
-用户本人添加（`zb rule allow add <path>`）。
-
-## 计划文件检查（task）
-
-`task/*.md` 计划文件可做机械对账，也可逐条重跑验收：
-
-- `zb task check <任务文件> [--strict]`：只读检查计划文件的需求点格式、条目覆盖与
-  常见副作用提示；退出码 0 无 FAIL，2 有 FAIL（加 `--strict` 时 WARN 也按 FAIL 计），
-  1 参数或读取错误。
-- `zb task verify <任务文件> [--only A1,A3] [--dir D] [--timeout 120s] [--tail 15]`：
-  逐条重跑计划中「功能验收」的 auto 条目并比对期望；manual 条目列出待人工确认。
-  退出码 0 无 FAIL/ERROR，2 有 FAIL/ERROR，1 用法错误、文件读不了、旧格式没有
-  「功能验收」节、没有可重跑的 auto 条目或 `--only` 编号不存在。
-
-## 配置
-
-- 数据根与端口：CLI `--data` / `--port`；端口文件 `~/.zcode/zb.port`。
-- ops 定时任务：`/review` 页或数据根 `ops/config.json`；两任务默认关闭。
-- 模型（可选，仅「采纳建议自动实现」与 candidate 语义审核需要）：`/review` 页配置，
-  只写不回显；未配置时相关路径自动跳过，确定性引擎照常工作。
-- 搜索 Key（可选）：`/review` 页配置 Exa / Tavily，只回显指纹。
-
-## 开发
+## Development
 
 ```bash
 go build ./...
-go test ./...                  # 离线测试，零真实用户环境
-bash scripts/test.sh           # 增量测试（改动包 + 反向依赖闭包）
-bash scripts/test.sh -a        # 全量
+go test ./...                  # offline tests, no real user environment needed
+bash scripts/test.sh           # incremental (changed packages + reverse deps)
+bash scripts/test.sh -a        # full run
 gofmt -l . && go vet ./...
 ```
 
-仓库布局：
+Layout:
 
 ```
-cmd/zb/          CLI 入口（子命令分发）
-internal/        20+ 内部包（parser/store/query/mcp/httpapi/guard/ops/...）
-internal/templates/assets/  内置模板（go:embed：plan/probe/knowledge/memory）
-testdata/        合成测试夹具（教训分片 + knowledge 条目，非真实数据）
-scripts/         构建 / 安装 / 测试脚本（.sh + .cmd）
-docs/            安装指南与功能说明
+cmd/zb/              CLI entry (subcommand dispatch)
+internal/            35+ internal packages (parser/store/query/mcp/httpapi/guard/ops/statusbar/...)
+internal/templates/assets/  built-in templates (go:embed: plan/probe/knowledge/memory)
+testdata/            synthetic fixtures (not real data)
+scripts/             build / deploy / init / test scripts (.sh + .cmd)
+docs/                setup guide and feature docs
 ```
 
-代码约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+See [CONTRIBUTING.md](CONTRIBUTING.md) for code conventions.
 
-## 隐私
-
-- 所有知识、教训、用量与会话数据都留在本机数据根；无遥测、无云端同步。
-- 可选的模型调用（candidate 审核 / 建议实现）只在你显式配置 `base_url` 与 key 后发生。
-- `net_fetch` / 搜索 Key 等网络能力默认关闭或按需使用。
-- 仓库内 `testdata/` 全部为合成的示例数据，不含任何真实用户内容。
+---
 
 ## License
 
 [MIT](LICENSE)
-
----
-
-## English
-
-zb is a local-first knowledge base and lessons service for agent sessions.
-It injects top lessons at session start, serves full-text search over MCP,
-records usage/error analytics, and provides a browser UI for human review —
-all backed by pure-Go SQLite with an event-sourced `changelog.jsonl` that can
-be synced across machines via git. No telemetry, no cloud, no external
-runtime: one static binary.
-
-Build with `bash scripts/build.sh` (or `scripts\build.cmd` on Windows),
-register with `zb install`, and check `zb doctor`. See the Chinese sections
-above for the full command reference.
