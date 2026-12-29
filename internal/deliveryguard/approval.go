@@ -37,6 +37,10 @@ var approvalMarkers = []string{
 	"等你一句话", "等你点头", "等你表态",
 	"等你确认后", "等你确认再", "请你确认是否", "请确认是否", "你确认后", "你确认再", "你确认要", "确认后我再", "确认了我再",
 	"建议下一步", "下一步建议", "我先不动",
+	// 2026-12-29 补漏：Win hidetest「需要继续的话可以按顺序从 T110 或 T112 开始」
+	// 未被拦。「待你定」（Mac build-all 漏拦原句）带「后跟位不算」特判，单一
+	// 来源见下方 approvalDingMarkers 精确循环，不再双写进本表。
+	"需要继续的话",
 }
 
 // approvalOfferMarkers 「要不要我直接做」类：被提议的动作本身就是风险点，
@@ -50,6 +54,13 @@ var approvalOfferMarkers = []string{
 // approvalWaitDing 「等你定」的精确形态：后面不是「位」（排除「等你定位」
 // 这类巧合，2026-12-25 由纯子串拆出）。
 const approvalWaitDing = "等你定"
+
+// approvalWaitDing2 「待你定」的精确形态：后面不是「位」（排除「待你定位」，
+// 2026-12-29 由纯子串拆出）。
+const approvalWaitDing2 = "待你定"
+
+// approvalDingMarkers 带「后跟位不算命中」特判的等待措辞（统一走下方精确循环）。
+var approvalDingMarkers = []string{approvalWaitDing, approvalWaitDing2}
 
 // approvalYaobuKeyCount 「要不要」至少连着出现这么多次=在向用户列是非题
 // （单个不算：可能是自述判断标准，如「决定要不要修产线代码」）。
@@ -270,18 +281,22 @@ func MatchApprovalMarker(finalText string) bool {
 			return true
 		}
 	}
-	// 「等你定」后面是「位」的不算（等你定位）
-	for i := 0; ; {
-		k := indexRunes(s.v.mark, []rune(approvalWaitDing), i)
-		if k < 0 {
-			return false
+	// 「等你定/待你定」后面是「位」的不算（等你定位/待你定位）
+	for _, dm := range approvalDingMarkers {
+		sub := []rune(dm)
+		for i := 0; ; {
+			k := indexRunes(s.v.mark, sub, i)
+			if k < 0 {
+				break
+			}
+			e := k + len(sub)
+			if !strings.HasPrefix(string(s.v.mark[e:]), "位") && !s.descriptive(e) && !s.legit(k, e, false) {
+				return true
+			}
+			i = e
 		}
-		e := k + len([]rune(approvalWaitDing))
-		if !strings.HasPrefix(string(s.v.mark[e:]), "位") && !s.descriptive(e) && !s.legit(k, e, false) {
-			return true
-		}
-		i = e
 	}
+	return false
 }
 
 // UserAskedNoImplement 用户本回合是否明确要求只出方案/不实施（例外）。
@@ -352,9 +367,14 @@ func RunApproval(dbPath, sessionID, stdinFinal string, stderr io.Writer) (blocke
 	return ShouldBlockApproval(userText, turnSegs(userText, segs))
 }
 
-// RunGates 是 Stop hook 主路径的取数+判定：一次取数依次过 双门 → 拍板守卫，
-// 命中则合并成一条 reason（任一先拦都会触发熔断，第二道就再没机会说）。
-// 返回空=放行；任何异常/panic fail-open。
+// RunGates 是 Stop hook 主路径的取数+判定：双门/拍板共用一次 queryTurnFn
+// 取数依次过 双门 → 拍板守卫；空响应守卫是独立的只读探测（2026-12-29，不
+// 复用 part 文本段——它看的是 message/part 原始结构），结果并列合并成一条
+// reason（任一先拦都会触发熔断，后面的就再没机会说）。queryTurnFn 失败时
+// 双门/拍板无结论：非锁错误（如缺 session_input）空响应独立探测照跑；库锁
+// 错误直接放行（锁住时空响应探测也读不到，再等一轮 busy_timeout 会越过
+// Stop 链 4.2s 内部预算逼近 5s 注册超时）。空响应探测自身失败/panic 只丢
+// 该段，不影响已命中的双门/拍板。返回空=放行；任何异常/panic fail-open。
 func RunGates(dbPath, sessionID, stdinFinal string, stderr io.Writer) (reason string) {
 	defer func() {
 		if recover() != nil {
@@ -367,7 +387,12 @@ func RunGates(dbPath, sessionID, stdinFinal string, stderr io.Writer) (reason st
 	}
 	userText, segs, err := queryTurnFn(dbPath, sessionID)
 	if err != nil {
-		return ""
+		if isLockError(err) {
+			return "" // 库被写锁占用：空响应探测跳过，保住 Stop 链预算
+		}
+		// 非锁错误（如缺 session_input / session_input 无行）：双门/拍板
+		// 无结论，但空响应只看 message/part，独立探测仍可命中。
+		return gateEmptyReply(dbPath, sessionID)
 	}
 	segs = turnSegs(userText, segs)
 	noteSegFinalMismatch(segs, stdinFinal, stderr)
@@ -379,5 +404,30 @@ func RunGates(dbPath, sessionID, stdinFinal string, stderr io.Writer) (reason st
 	if blocked, r := ShouldBlockApproval(userText, segs); blocked {
 		areason = r
 	}
-	return MergeReason(dreason, areason)
+	ereason := gateEmptyReply(dbPath, sessionID)
+	return MergeReason(dreason, areason, ereason)
+}
+
+// isLockError 判断取数错误是否为 SQLite 写锁占用（busy_timeout 已等满）。
+// 小写匹配两种驱动报错串；命中后 RunGates 不再为空响应探测二次等待。
+func isLockError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "database is locked") || strings.Contains(msg, "sqlite_busy")
+}
+
+// gateEmptyReply 空响应守卫的隔离调用壳：探测自身任何失败/panic 只归成空段
+// （不得打断已命中的双门/拍板 reason）。
+func gateEmptyReply(dbPath, sessionID string) (reason string) {
+	defer func() {
+		if recover() != nil {
+			reason = ""
+		}
+	}()
+	if blocked, r := runEmptyReplyFn(dbPath, sessionID); blocked {
+		return r
+	}
+	return ""
 }

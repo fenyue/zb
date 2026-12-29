@@ -212,6 +212,61 @@ func TestApprovalPureLogic(t *testing.T) {
 			final: "A14 暂时不通过是预期现象：那条警告要等你表态、改标来源后才会消掉。",
 			want:  true,
 		},
+		// ---- 2026-12-29 词表补漏：需要继续的话 / 待你定 ----
+		{
+			name:  "需要继续的话→拦（Win hidetest 漏拦原句）",
+			user:  "继续把测试跑完",
+			final: "测试已全部通过并提交。需要继续的话可以按顺序从 T110 或 T112 开始。",
+			want:  true,
+		},
+		{
+			name:  "待你定→拦（Mac build-all 漏拦原句）",
+			user:  "把这次的改进做完",
+			final: "**待你定**：缓存层要不要一并换成一行的写法，改一行即可。",
+			want:  true,
+		},
+		{
+			name:  "待你定位→放（后跟位不误伤）",
+			user:  "帮我修这个 bug",
+			final: "日志已抓完，待你定位后再继续。",
+			want:  false,
+		},
+		{
+			name:  "待你定下来→拦（待你定后跟非位仍命中）",
+			user:  "把迁移脚本做完",
+			final: "迁移脚本已经写好，待你定下来后我就执行。",
+			want:  true,
+		},
+		{
+			name:  "多处出现前处待你定位豁免后处待你定仍拦",
+			user:  "把迁移脚本做完",
+			final: "日志先待你定位根因，另外迁移脚本待你定。",
+			want:  true,
+		},
+		{
+			name:  "需要继续的话附近带对外线索→放",
+			user:  "继续把测试跑完",
+			final: "测试已全部通过。需要继续的话可以推送到 GitHub。",
+			want:  false,
+		},
+		{
+			name:  "需要继续的话附近带 sudo 重启线索→放",
+			user:  "继续把测试跑完",
+			final: "测试已全部通过。需要继续的话接下来用 sudo 重启服务即可生效。",
+			want:  false,
+		},
+		{
+			name:  "需要继续的话在引用与行内代码里→放",
+			user:  "帮我补拍板词表",
+			final: "已把“需要继续的话”和`待你定`两类收尾补进词表，测试全部通过。",
+			want:  false,
+		},
+		{
+			name:  "需要继续的话在代码块里→放",
+			user:  "帮我补拍板词表",
+			final: "新增用例：\n```go\nfinal := \"待你定：改一行即可\"\n```\n以上用例全部通过。",
+			want:  false,
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -304,11 +359,18 @@ func TestApprovalRun(t *testing.T) {
 	}
 }
 
-// TestRunGatesSingleFetch 主路径一次取数同时供 双门 与 拍板守卫；取数
-// 异常/panic 一律 fail-open。
+// TestRunGatesSingleFetch 双门/拍板共用一次 queryTurnFn 取数；空响应守卫
+// 是独立只读探测（2026-12-29），不走 queryTurnFn。取数异常/panic 一律
+// fail-open；空响应探测失败/panic 不得影响已命中的双门/拍板 reason。
 func TestRunGatesSingleFetch(t *testing.T) {
 	orig := queryTurnFn
-	t.Cleanup(func() { queryTurnFn = orig })
+	origEmpty := runEmptyReplyFn
+	t.Cleanup(func() {
+		queryTurnFn = orig
+		runEmptyReplyFn = origEmpty
+	})
+	// 既有用例不触真库：空响应段默认无结论。
+	runEmptyReplyFn = func(dbPath, sessionID string) (bool, string) { return false, "" }
 
 	calls := 0
 	queryTurnFn = func(dbPath, sessionID string) (string, []TextSeg, error) {
@@ -323,6 +385,63 @@ func TestRunGatesSingleFetch(t *testing.T) {
 		t.Fatalf("拍板守卫应命中: %q", reason)
 	}
 
+	// 空响应与拍板同回合命中：queryTurnFn 仍只调一次，两条提醒合并进一条 reason。
+	calls = 0
+	emptyCalls := 0
+	runEmptyReplyFn = func(dbPath, sessionID string) (bool, string) {
+		emptyCalls++
+		return true, EmptyReplyBlockReason
+	}
+	reason = RunGates("x.db", "sess-1", "", nil)
+	if calls != 1 || emptyCalls != 1 {
+		t.Fatalf("取数/空响应探测应各一次，得 queryTurn=%d emptyReply=%d", calls, emptyCalls)
+	}
+	if !strings.Contains(reason, "拍板") || !strings.Contains(reason, "空响应") {
+		t.Fatalf("拍板与空响应应合并进一条 reason: %q", reason)
+	}
+
+	// 仅空响应命中（无正文/无工具场景下拍板不可能命中）。
+	queryTurnFn = func(dbPath, sessionID string) (string, []TextSeg, error) {
+		return "帮我查清楚", nil, nil
+	}
+	if reason := RunGates("x.db", "sess-1", "", nil); !strings.Contains(reason, "空响应") {
+		t.Fatalf("空响应应命中: %q", reason)
+	}
+
+	// queryTurnFn 失败（如缺 session_input）：双门/拍板无结论，但空响应独立
+	// 探测仍必须运行并可命中。
+	queryTurnFn = func(dbPath, sessionID string) (string, []TextSeg, error) {
+		return "", nil, errors.New("no such table: session_input")
+	}
+	if reason := RunGates("x.db", "sess-1", "", nil); !strings.Contains(reason, "空响应") {
+		t.Fatalf("queryTurn 失败时空响应仍应命中: %q", reason)
+	}
+
+	// queryTurnFn 遇到库锁（SQLITE_BUSY / database is locked）：空响应独立探测
+	// 也会再等一轮 busy_timeout 越过 Stop 链预算，直接放行不探测。
+	for _, lockMsg := range []string{"database is locked", "SQLITE_BUSY: database is locked"} {
+		queryTurnFn = func(dbPath, sessionID string) (string, []TextSeg, error) {
+			return "", nil, errors.New(lockMsg)
+		}
+		if reason := RunGates("x.db", "sess-1", "", nil); reason != "" {
+			t.Fatalf("库锁应直接放行（不二次等待）%q: %q", lockMsg, reason)
+		}
+	}
+
+	// 空响应探测 panic：只丢空响应段，拍板提醒照常返回。
+	queryTurnFn = func(dbPath, sessionID string) (string, []TextSeg, error) {
+		return "帮我查清楚", []TextSeg{{Text: "查清了，等你拍板后我动手。", TimeMs: 1}}, nil
+	}
+	runEmptyReplyFn = func(dbPath, sessionID string) (bool, string) {
+		panic("空响应探测炸了")
+	}
+	reason = RunGates("x.db", "sess-1", "", nil)
+	if !strings.Contains(reason, "拍板") || strings.Contains(reason, "空响应") {
+		t.Fatalf("空响应探测 panic 不得覆盖拍板命中: %q", reason)
+	}
+
+	// 空响应探测失败（非法单行 JSON 时 fail-open 语义下只返回空段）。
+	runEmptyReplyFn = func(dbPath, sessionID string) (bool, string) { return false, "" }
 	queryTurnFn = func(dbPath, sessionID string) (string, []TextSeg, error) {
 		return "", nil, errors.New("库被锁")
 	}

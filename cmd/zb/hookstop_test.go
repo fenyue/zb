@@ -89,7 +89,7 @@ func newDeliveryDB(t *testing.T, userText, finalText string) string {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`CREATE TABLE part(id TEXT, message_id TEXT, session_id TEXT,
-		time_created INTEGER, data TEXT, sequence INTEGER)`); err != nil {
+		time_created INTEGER, time_updated INTEGER, data TEXT, sequence INTEGER)`); err != nil {
 		t.Fatal(err)
 	}
 	payload, err := json.Marshal(struct {
@@ -279,6 +279,166 @@ func TestHookStopDeliveryGate(t *testing.T) {
 			reason, _ := m["reason"].(string)
 			if !strings.Contains(reason, c.wantReason) {
 				t.Fatalf("reason 缺 %q: %v", c.wantReason, m["reason"])
+			}
+		})
+	}
+}
+
+// newHookEmptyReplyDB 空响应挂点 fixture：session_input（promoted 回合起点）
+// + part + message 三表。userText 落 promoted session_input（ms=1000），
+// 保证双门取数成功（queryTurn 报错会提前放行，空响应守卫就轮不到）；
+// message/part 行由 build 自行灌入。part/session_input DDL 抄 newDeliveryDB。
+func newHookEmptyReplyDB(t *testing.T, userText string, build func(db *sql.DB)) string {
+	t.Helper()
+	dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE session_input (
+		id text primary key,
+		session_id text not null,
+		kind text not null,
+		delivery text not null check(delivery in ('startNow', 'guide', 'queue')),
+		payload text not null,
+		admitted_sequence integer not null,
+		promoted_sequence integer,
+		promoted_message_id text,
+		status text not null check(status in ('admitted', 'promoted', 'cancelled', 'discarded', 'failed')),
+		status_reason text,
+		time_created integer not null,
+		time_updated integer not null
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE part(id TEXT, message_id TEXT, session_id TEXT,
+		time_created INTEGER, time_updated INTEGER, data TEXT, sequence INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE message(id TEXT, session_id TEXT,
+		time_created INTEGER, time_updated INTEGER, data TEXT, sequence INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(struct {
+		Text string `json:"text"`
+	}{userText})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO session_input
+		(id, session_id, kind, delivery, payload, admitted_sequence, status, time_created, time_updated)
+		VALUES ('u1', 'sess-dg', 'sendText', 'queue', ?, 1, 'promoted', 1000, 1000)`,
+		string(payload)); err != nil {
+		t.Fatal(err)
+	}
+	if build != nil {
+		build(db)
+	}
+	return dbPath
+}
+
+func insertHookMsg(t *testing.T, db *sql.DB, id, sessionID string, ms int64, data string) {
+	t.Helper()
+	if _, err := db.Exec(`INSERT INTO message (id, session_id, time_created, time_updated, data, sequence)
+		VALUES (?, ?, ?, ?, ?, ?)`, id, sessionID, ms, ms, data, ms); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func insertHookPart(t *testing.T, db *sql.DB, id, msgID, sessionID string, ms int64, data string) {
+	t.Helper()
+	if _, err := db.Exec(`INSERT INTO part (id, message_id, session_id, time_created, data, sequence)
+		VALUES (?, ?, ?, ?, ?, ?)`, id, msgID, sessionID, ms, data, ms); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestHookStopEmptyReply 空响应续跑挂点用例（2026-12-29）：最新 assistant 仅
+// reasoning/step-finish(stop) → block（单行两键 JSON、reason 含「空响应」及
+// 「继续」）；熔断优先零输出；有正文/有工具调用/无 message 表（旧 fixture）
+// → 零输出放行。
+func TestHookStopEmptyReply(t *testing.T) {
+	const sid = "sess-dg"
+	emptyDB := newHookEmptyReplyDB(t, "接着把测试跑完", func(db *sql.DB) {
+		insertHookMsg(t, db, "m1", sid, 2000, `{"role":"assistant","finish":"stop"}`)
+		insertHookPart(t, db, "p1", "m1", sid, 2001, `{"type":"step-start"}`)
+		insertHookPart(t, db, "p2", "m1", sid, 2002, `{"type":"reasoning","text":"thinking"}`)
+		insertHookPart(t, db, "p3", "m1", sid, 2003, `{"type":"step-finish","reason":"stop"}`)
+	})
+	textDB := newHookEmptyReplyDB(t, "接着把测试跑完", func(db *sql.DB) {
+		insertHookMsg(t, db, "m1", sid, 2000, `{"role":"assistant","finish":"stop"}`)
+		insertHookPart(t, db, "p1", "m1", sid, 2001, `{"type":"text","text":"已经全部做完并提交。"}`)
+	})
+	toolDB := newHookEmptyReplyDB(t, "接着把测试跑完", func(db *sql.DB) {
+		insertHookMsg(t, db, "m1", sid, 2000, `{"role":"assistant","finish":"stop"}`)
+		insertHookPart(t, db, "p1", "m1", sid, 2001, `{"type":"tool","tool":"bash"}`)
+	})
+	// 旧 fixture 无 message 表：空响应探测缺表必须 fail-open，不打断放行路径。
+	legacyDB := newDeliveryDB(t, "帮我修这个 bug", "已经修好并提交，测试全部通过。")
+	cases := []struct {
+		name      string
+		args      []string
+		stdin     string
+		wantBlock bool
+	}{
+		{
+			name:      "空响应→拦停续跑",
+			args:      []string{"--db", emptyDB},
+			stdin:     `{"cwd":"/plain","session_id":"sess-dg"}`,
+			wantBlock: true,
+		},
+		{
+			name:      "熔断优先于空响应→零输出",
+			args:      []string{"--db", emptyDB},
+			stdin:     `{"cwd":"/plain","session_id":"sess-dg","stop_hook_active":true}`,
+			wantBlock: false,
+		},
+		{
+			name:      "有正文→放行",
+			args:      []string{"--db", textDB},
+			stdin:     `{"cwd":"/plain","session_id":"sess-dg"}`,
+			wantBlock: false,
+		},
+		{
+			name:      "有工具调用→放行",
+			args:      []string{"--db", toolDB},
+			stdin:     `{"cwd":"/plain","session_id":"sess-dg"}`,
+			wantBlock: false,
+		},
+		{
+			name:      "旧 fixture 无 message 表→放行",
+			args:      []string{"--db", legacyDB},
+			stdin:     `{"cwd":"/plain","session_id":"sess-dg"}`,
+			wantBlock: false,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var out bytes.Buffer
+			code := hookStopRun(c.args, strings.NewReader(c.stdin), &out, nil)
+			if code != 0 {
+				t.Fatalf("恒 exit 0，得 %d", code)
+			}
+			if !c.wantBlock {
+				if out.Len() != 0 {
+					t.Fatalf("应放行零输出，得 %q", out.String())
+				}
+				return
+			}
+			if strings.Count(strings.TrimSpace(out.String()), "\n") != 0 {
+				t.Fatalf("stdout 须单行 JSON: %q", out.String())
+			}
+			var m map[string]any
+			if err := unmarshalStrict(strings.TrimSuffix(out.String(), "\n"), &m); err != nil {
+				t.Fatalf("stdout 非 JSON: %v（%q）", err, out.String())
+			}
+			if len(m) != 2 || m["decision"] != checkpoint.DecisionBlock {
+				t.Fatalf("严格两键 block JSON 不符: %v", m)
+			}
+			reason, _ := m["reason"].(string)
+			if !strings.Contains(reason, "空响应") || !strings.Contains(reason, "继续") {
+				t.Fatalf("reason 缺「空响应」或「继续」: %v", m["reason"])
 			}
 		})
 	}
