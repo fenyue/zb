@@ -684,6 +684,7 @@ func defaultSyncExclude() []string {
 		"MEMORY.md",
 		"ops/",
 		"data/",
+		"deliver/",
 		"secret/",
 		"tmp/",
 		".zcode/",

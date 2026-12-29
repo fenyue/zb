@@ -293,6 +293,8 @@
   var steerPending = Object.create(null); // drain 边沿确定的待清 id（上一 tick 起已标记才进）
   var steerLastDrain = null;              // 上一 tick 的 steer_drain_at；null=尚未取到基线
   var steerLastDrainSid = null;           // 该基线所属会话；切会话即重置基线，不跨会话比较
+  var steerLastTurn = null;               // 上一 tick 的 last_turn_at（回合真正完成时间）；null=尚无基线
+  var steerLastTurnSid = null;            // 该基线所属会话；切会话即重置基线，不跨会话比较
 
   function steerGiveUp(id) {
     steerDone[id] = 1;
@@ -551,6 +553,21 @@
         steerLastDrainSid = sid;
         steerLastDrain = drain;
         if (crossed) steerArmDrain(list, sid, ats);
+      }
+      // 回合结束边界：last_turn_at（回合真正完成的时刻）在同会话内变化才武装
+      // 清理（与 steer_drain_at 同款边沿，按 sid 隔离基线）。不用 turn_running：
+      // 它是「最后 promoted 消息 15 分钟内」的猜测，长回合会误报 false 误删仍在
+      // 运行的气泡。last_turn_at 仅在 sid 精确分支可信（turns/requests 为数字）；
+      // 回落焦点分支这两项为 null（last_turn_at 是别的会话的时间），旧服务端也
+      // 没有——此时忽略 last_turn_at 且不更新基线（避免回落拍污染基线），
+      // 等下一个满足条件的 tick 重建基线。
+      var turnExact = typeof j.turns === 'number' && typeof j.requests === 'number';
+      var turnEnd = (turnExact && typeof j.last_turn_at === 'string') ? j.last_turn_at : '';
+      if (turnEnd) {
+        var turnCrossed = steerLastTurnSid === sid && steerLastTurn !== null && turnEnd !== steerLastTurn;
+        steerLastTurnSid = sid;
+        steerLastTurn = turnEnd;
+        if (turnCrossed) steerArmDrain(list, sid, ats);
       }
       if (Object.keys(steerPending).length) steerCleanPending(sid, ats, now);
       for (var i = 0; i < list.length; i++) {
@@ -1830,6 +1847,8 @@
     steerPending = Object.create(null);
     steerLastDrain = null;
     steerLastDrainSid = null;
+    steerLastTurn = null;
+    steerLastTurnSid = null;
   }
 
   // resume 复活已被 dispose 的本实例（新实例启动失败时由其 boot 调用）：

@@ -205,6 +205,14 @@ func TestStatusbarJSServeSteerMarkers(t *testing.T) {
 		"j.off_peak_running === true",
 		"'#d97706'",
 		"'#b45309'",
+		// 回合结束清理边界：last_turn_at 同会话边沿（按 sid 隔离），仅 sid 精确分支可信
+		"j.last_turn_at",
+		"steerLastTurn",
+		"steerLastTurnSid === sid",
+		"steerLastTurn = null",
+		"steerLastTurnSid = null",
+		"typeof j.turns === 'number'",
+		"typeof j.requests === 'number'",
 	} {
 		if !strings.Contains(js, mark) {
 			t.Fatalf("js 正文缺特征串 %q", mark)
@@ -441,8 +449,13 @@ function marked(li) {
   return li.classList.contains('zb-steer-delivered') &&
     li.getAttribute('data-zb-steer-delivered') === '1' && !!badgeOf(li);
 }
-function sum(ids, inj, drain) {
-  return { steer_consumed: ids, steer_injected_at: inj || {}, steer_drain_at: drain };
+function sum(ids, inj, drain, lastTurnAt) {
+  return {
+    steer_consumed: ids,
+    steer_injected_at: inj || {},
+    steer_drain_at: drain,
+    last_turn_at: lastTurnAt
+  };
 }
 
 var T0 = clock;
@@ -554,6 +567,67 @@ try {
   steerSweep({ steer_consumed: [] }, null);
 } catch (e) { threw = true; }
 ok('非数组/非法 id/无 sid 不抛错', !threw);
+
+// ===== 回合结束边界（last_turn_at 变化，2026-12-29）=====
+// q4 已标记未编辑（回合末应被点删）；q5 已标记后被编辑（不删）；q6 未进清单
+// 未标记（不删）；q7 注入时刻在首拍前太久、无基线可证明未改（不删不标）。
+clock += 1000;
+var q4 = bubble('q4', '回合末原文四');
+var q5 = bubble('q5', '回合末原文五');
+var q6 = bubble('q6', '回合末原文六');
+var q7 = bubble('q7', '回合末原文七');
+var TURN1 = '2026-12-29T10:00:00Z';
+
+// 首拍只记 last_turn_at/drain 基线并打标，不清理；q7 无基线不标记。
+steerSweep({ steer_consumed: ['q4', 'q5', 'q7'], steer_injected_at: { q7: T0 }, steer_drain_at: 10000, turns: 3, requests: 12, last_turn_at: TURN1 }, SID);
+ok('回合末边界首拍只记基线不清理', clicks.q4 === undefined && clicks.q5 === undefined && clicks.q7 === undefined);
+ok('回合运行中标记已注入未编辑气泡', marked(q4.li) && marked(q5.li) && !marked(q6.li) && !marked(q7.li));
+
+// last_turn_at 不变（回合未结束）drain 不变再一拍：仍不清理。
+clock += 1000;
+steerSweep({ steer_consumed: ['q4', 'q5', 'q7'], steer_injected_at: { q7: T0 }, steer_drain_at: 10000, turns: 3, requests: 12, last_turn_at: TURN1 }, SID);
+ok('last_turn_at 未变化不触发清理', clicks.q4 === undefined && clicks.q5 === undefined);
+
+// 旧服务端缺 last_turn_at：fail-open，不触发清理、行为不变。
+clock += 1000;
+steerSweep({ steer_consumed: ['q4', 'q5', 'q7'], steer_injected_at: { q7: T0 }, steer_drain_at: 10000 }, SID);
+ok('last_turn_at 缺失（旧服务端）不触发清理', clicks.q4 === undefined && clicks.q5 === undefined &&
+  q4.li.parentNode !== null && q5.li.parentNode !== null && marked(q4.li) && marked(q5.li));
+
+// 回落焦点分支（turns/requests 为 null）：last_turn_at 可能是别的会话的时间，
+// 不触发清理、也不更新基线。
+clock += 1000;
+steerSweep({ steer_consumed: ['q4', 'q5', 'q7'], steer_injected_at: { q7: T0 }, steer_drain_at: 10000, turns: null, requests: null, last_turn_at: '2026-12-29T09:00:00Z' }, SID);
+ok('回落分支（turns/requests 为 null）last_turn_at 变化不触发清理',
+  clicks.q4 === undefined && clicks.q5 === undefined && marked(q4.li));
+// 恢复精确分支、last_turn_at 仍是原基线：若回落拍污染了基线，这里会被当变化误清。
+clock += 1000;
+steerSweep({ steer_consumed: ['q4', 'q5', 'q7'], steer_injected_at: { q7: T0 }, steer_drain_at: 10000, turns: 3, requests: 12, last_turn_at: TURN1 }, SID);
+ok('回落拍不更新 last_turn_at 基线（恢复精确分支不误触发）', clicks.q4 === undefined && clicks.q5 === undefined);
+
+// 切会话：别的会话带不同 last_turn_at 不得拿本会话基线当边沿，也不得清本会话气泡。
+clock += 1000;
+steerSweep({ steer_consumed: ['qc'], steer_injected_at: { qc: T0 }, steer_drain_at: 9999, turns: 5, requests: 20, last_turn_at: '2026-12-29T11:00:00Z' }, 'sess_C');
+ok('跨会话不同 last_turn_at 不触发清理', clicks.qc === undefined && qc.li.parentNode !== null && marked(qc.li));
+// 切回原会话首拍也只记基线，不拿别的会话的 last_turn_at 比较。
+clock += 1000;
+steerSweep({ steer_consumed: ['q4', 'q5', 'q7'], steer_injected_at: { q7: T0 }, steer_drain_at: 10000, turns: 3, requests: 12, last_turn_at: TURN1 }, SID);
+ok('切回会话首拍不清理（last_turn_at 基线按会话重置）', clicks.q4 === undefined && clicks.q5 === undefined);
+
+// 回合结束（last_turn_at 变化）且 drain 不变：已标记未编辑的 q4 被点删；
+// 编辑过的 q5 不删且摘灰显；未标记的 q6、无基线的 q7 不删。
+q5.col.textContent = '回合末被改五';
+clock += 1000;
+steerSweep({ steer_consumed: ['q4', 'q5', 'q7'], steer_injected_at: { q7: T0 }, steer_drain_at: 10000, turns: 3, requests: 12, last_turn_at: '2026-12-29T10:05:00Z' }, SID);
+ok('last_turn_at 变化清理已标记未编辑气泡', clicks.q4 === 1 && q4.li.parentNode === null);
+ok('回合结束不删编辑过的气泡并摘灰显', clicks.q5 === undefined && q5.li.parentNode !== null && !marked(q5.li));
+ok('回合结束不删未标记气泡', clicks.q6 === undefined && q6.li.parentNode !== null && !marked(q6.li));
+ok('回合结束不删无基线气泡', clicks.q7 === undefined && q7.li.parentNode !== null && !marked(q7.li));
+
+// 回合结束后再一拍（last_turn_at 不变）：不重复点已被删的 q4。
+clock += 1000;
+steerSweep({ steer_consumed: ['q4', 'q5', 'q7'], steer_injected_at: { q7: T0 }, steer_drain_at: 10000, turns: 3, requests: 12, last_turn_at: '2026-12-29T10:05:00Z' }, SID);
+ok('回合末清理不重复点击', clicks.q4 === 1 && clicks.q5 === undefined);
 
 // dispose 后不再动作。
 disposed = true;
