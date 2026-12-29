@@ -167,6 +167,149 @@ func DaySessions(dbPath, date string) ([]DaySession, error) {
 	return out, nil
 }
 
+// daySpec 是 DaySessionsBulk 的单日窗口解析结果（start/end 为本地时区
+// 日界 [start, end)，与 DaySessions 的 [date, date+1d) 同源；行/错误按
+// 毫秒区间归属，与 SQL started_at >= since AND started_at < until 逐字对齐）。
+type daySpec struct {
+	date       string
+	start, end time.Time
+}
+
+// daySpecIndexOf 返回 ts（epoch ms）所属请求日在 specs（按日期升序）中的
+// 下标；不在任何请求日 [start,end) 区间内返回 -1。
+func daySpecIndexOf(specs []daySpec, ts int64) int {
+	i := sort.Search(len(specs), func(j int) bool { return specs[j].start.UnixMilli() > ts })
+	i--
+	if i >= 0 && ts < specs[i].end.UnixMilli() {
+		return i
+	}
+	return -1
+}
+
+// DaySessionsBulk 批量按日返回会话列表，结果与逐日 DaySessions 等价：
+// 单连接、单次全量加载后在内存按本地日期分桶计算（避免逐日开关库 + 每日
+// 重跑全表哨兵扫描/窗口扫描）。dates 为空直接返回空 map（不打开库）；
+// 非法日期报错；重复日期只算一次；返回 map 覆盖每个请求日期（含无数据日，
+// 值为非 nil 空切片，与 DaySessions 一致）。
+func DaySessionsBulk(dbPath string, dates []string) (map[string][]DaySession, error) {
+	out := map[string][]DaySession{}
+	if len(dates) == 0 {
+		return out, nil
+	}
+	seen := make(map[string]bool, len(dates))
+	specs := make([]daySpec, 0, len(dates))
+	for _, date := range dates {
+		if seen[date] {
+			continue
+		}
+		day, err := time.ParseInLocation("2006-01-02", date, time.Local)
+		if err != nil {
+			return nil, fmt.Errorf("date 须为 YYYY-MM-DD: %w", err)
+		}
+		seen[date] = true
+		specs = append(specs, daySpec{date: date, start: day, end: day.AddDate(0, 0, 1)})
+	}
+	sort.Slice(specs, func(i, j int) bool { return specs[i].date < specs[j].date })
+
+	err := retryZCode(dbPath, func(db *sql.DB) error {
+		if err := verifySchema(db); err != nil {
+			return err
+		}
+		// 全量一次拉取：tool_usage 错误行的 healed 判定本身跨全表、与窗口
+		// 无关（逐行结果与原逐日窗口查询一致），下方按请求日 [start,end)
+		// 毫秒区间归日。
+		rows, err := loadUsageIn(db, nil, nil, "")
+		if err != nil {
+			return err
+		}
+		errs, _, err := toolUsageErrorsIn(db, nil, nil, "")
+		if err != nil {
+			return err
+		}
+		ids := sessionIDs(rows)
+		meta := loadSessionMeta(db, ids)
+		dirs := loadSessionDirectories(db, ids)
+
+		// bySess 保留每会话全量行（含非请求日期行——跨午夜哨兵来源），按
+		// (StartedAt, AttemptIndex, ID) 升序：等价 loadSentinels 的
+		// MAX(started_at) + 并列取 (attempt_index,id) 尾语义。
+		bySess := map[string][]usageRow{}
+		rowsByDate := map[string][]usageRow{}
+		for _, r := range rows {
+			bySess[r.SessionID] = append(bySess[r.SessionID], r)
+			if i := daySpecIndexOf(specs, r.StartedAt); i >= 0 {
+				d := specs[i].date
+				rowsByDate[d] = append(rowsByDate[d], r)
+			}
+		}
+		for sid, seq := range bySess {
+			sort.Slice(seq, func(i, j int) bool {
+				if seq[i].StartedAt != seq[j].StartedAt {
+					return seq[i].StartedAt < seq[j].StartedAt
+				}
+				if seq[i].AttemptIndex != seq[j].AttemptIndex {
+					return seq[i].AttemptIndex < seq[j].AttemptIndex
+				}
+				return seq[i].ID < seq[j].ID
+			})
+			bySess[sid] = seq
+		}
+		errsByDate := map[string][]ToolError{}
+		for _, e := range errs {
+			if i := daySpecIndexOf(specs, e.Time); i >= 0 {
+				d := specs[i].date
+				errsByDate[d] = append(errsByDate[d], e)
+			}
+		}
+
+		res := make(map[string][]DaySession, len(specs))
+		for _, spec := range specs {
+			dayRows := rowsByDate[spec.date]
+			// meta/dirs 与逐日 DaySessions 等价：原实现只查当日 usage 行的
+			// sessionIDs，仅错误无 usage 行的会话当日 title/directory 为空；
+			// 全量一次加载后按当日 sid 收窄（同 id 的会话表行内容与超集
+			// IN 查询结果一致）。
+			dayIDs := sessionIDs(dayRows)
+			dayMeta := make(map[string]sessionMeta, len(dayIDs))
+			dayDirs := make(map[string]string, len(dayIDs))
+			for _, sid := range dayIDs {
+				if m, ok := meta[sid]; ok {
+					dayMeta[sid] = m
+				}
+				if d, ok := dirs[sid]; ok {
+					dayDirs[sid] = d
+				}
+			}
+			dayStart := spec.start.UnixMilli()
+			sentinels := map[string]usageRow{}
+			checked := map[string]bool{}
+			for _, r := range dayRows {
+				if checked[r.SessionID] {
+					continue
+				}
+				checked[r.SessionID] = true
+				seq := bySess[r.SessionID]
+				// 首个 StartedAt >= dayStart 的前一行 = 窗口起点前
+				// (StartedAt, AttemptIndex, ID) 最大行（StartedAt 严格 < dayStart）。
+				idx := sort.Search(len(seq), func(i int) bool { return seq[i].StartedAt >= dayStart })
+				if idx > 0 {
+					sentinels[r.SessionID] = seq[idx-1]
+				}
+			}
+			phantoms := detectPhantoms(dayRows, sentinels)
+			retries := retryCounts(dayRows)
+			stats := computeSessionStats(dayRows, phantoms, retries, errsByDate[spec.date])
+			res[spec.date] = assembleDaySessions(stats, dayMeta, dayDirs)
+		}
+		out = res
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // assembleDaySessions 把窗口级会话体检转为列表元素（复用 anomaliesFor
 // 保证与 session_cache 异常口径一致）。
 func assembleDaySessions(stats map[string]*sessionStat, meta map[string]sessionMeta, dirs map[string]string) []DaySession {

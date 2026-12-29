@@ -1971,17 +1971,26 @@ tbody tr.sess-group:hover td { box-shadow: inset 3px 0 0 var(--ink-hi); }
 .sesstable td:nth-child(2) { white-space: nowrap; }
 
 /* v10 列宽定档（table-layout fixed + 全局 border-box，th width 含 14px×2
-   列距）：日期窄定宽、项目显 basename 后自然窄、会话列不设宽度=吃全部剩余
-   空间（超长标题靠 .sid.mline 单行省略号截断，不再把表撑出横滚）、数字四列
-   右对齐窄列。min-width 保会话列下限，更窄视口仍由 .tablewrap 横滚兜底；
-   错误列加宽容纳"工具错误 N"徽标行（pill 同步紧凑一档）。 */
-.sesstable { table-layout: fixed; min-width: 45rem; }
-.sesstable th:nth-child(1) { width: 7rem; }      /* 日期：mono 主显+跨日范围副显 */
+   列距）：日期列加宽到 9.5rem 容纳跨日区间副显（12-26 10:30~12-28），用量列
+   12.5rem 容纳「输入 X / 输出 Y」副显，请求列 5.5rem；会话列不设宽度=吃全部
+   剩余空间（超长标题靠 .sid.mline 单行省略号截断，不再把表撑出横滚）、数字
+   四列右对齐窄列。min-width 64rem ≥ 固定列宽之和 49.75rem
+   （9.5+9.375+12.5+5.5+7.375+5.5），为会话列留 14.25rem 下限，更窄视口
+   仍由 .tablewrap 横滚兜底；错误列加宽容纳"工具错误 N"徽标行（pill 同步
+   紧凑一档）。所有 td 溢出裁切兜底，块级小字 .ell 单行省略号（完整文本走
+   app.js title 悬浮）。 */
+.sesstable { table-layout: fixed; min-width: 64rem; }
+.sesstable th:nth-child(1) { width: 9.5rem; }    /* 日期：mono 主显+跨日范围副显 */
 .sesstable th:nth-child(2) { width: 9.375rem; }  /* 项目：basename 足够 */
-.sesstable th:nth-child(4) { width: 10rem; }     /* 用量：输入/输出 nowrap 副显行 */
-.sesstable th:nth-child(5) { width: 5rem; }       /* 请求 */
+.sesstable th:nth-child(4) { width: 12.5rem; }   /* 用量：输入/输出 nowrap 副显行 */
+.sesstable th:nth-child(5) { width: 5.5rem; }    /* 请求 */
 .sesstable th:nth-child(6) { width: 7.375rem; }  /* 错误：含徽标行 */
-.sesstable th:nth-child(7) { width: 5.5rem; }     /* 错误率 */
+.sesstable th:nth-child(7) { width: 5.5rem; }    /* 错误率 */
+.sesstable td { overflow: hidden; }
+.sesstable .ell {
+  display: block; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; word-break: normal;
+}
 .sesstable .pill { padding: 0.125rem 0.4375rem; font-size: 0.6875rem; }
 .sesstable .projname { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sess-g-arrow {

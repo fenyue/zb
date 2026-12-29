@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"zb/internal/ops"
 	"zb/internal/parser"
@@ -81,6 +82,12 @@ type API struct {
 	latMu         sync.Mutex          // latStore 懒打开互斥（handler 并发）
 	latStore      *store.LatencyStore // 耗时明细库句柄（懒打开，见 latency.go latencyStore）
 	statusbarAsar string              // 状态条 asar 路径覆盖（状态条 state 端点；空=每请求 DefaultAsarPath 现探测）
+	// statsSessionRows 短 TTL 缓存（/sessions 前端按 limit/offset 分段顺序
+	// 拉取复用同一次聚合；错误不缓存；返回切片副本防调用方原地修改污染缓存）。
+	statsSessMu     sync.Mutex
+	statsSessAt     time.Time
+	statsSessRows   []statRowJSON
+	statsSessWindow string
 }
 
 // Option 是 New 的可选配置。

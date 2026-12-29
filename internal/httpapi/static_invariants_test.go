@@ -7,6 +7,7 @@ package httpapi
 import (
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -345,6 +346,145 @@ func TestStaticInvariants(t *testing.T) {
 		}
 		if !strings.Contains(rv, `id="guard-content"`) {
 			t.Error("review.html 缺 id=\"guard-content\"（拦截统计渲染目标被误删）")
+		}
+	})
+
+	// 2026-12-29：会话表列宽/溢出静态契约（A3）——日期/用量列加宽容纳副显
+	// 小字、td overflow hidden 兜底、min-width ≥ 固定列宽之和（窄屏横滚）、
+	// 块级小字 .ell 单行省略号且 app.js 补完整文本 title。
+	t.Run("sessions_table_layout_contract", func(t *testing.T) {
+		theme := readStatic(t, "theme.css")
+		m := regexp.MustCompile(`\.sesstable\s*\{([^}]*)\}`).FindStringSubmatch(theme)
+		if m == nil {
+			t.Fatal("theme.css 缺 .sesstable 规则（锚点漂移）")
+		}
+		block := m[1]
+		if !strings.Contains(block, "table-layout: fixed") {
+			t.Error(".sesstable 必须保持 table-layout: fixed（禁 auto：长内容撑破表格）")
+		}
+		mw := regexp.MustCompile(`min-width:\s*([0-9.]+)rem`).FindStringSubmatch(block)
+		if mw == nil {
+			t.Fatal(".sesstable 缺 min-width rem 规则")
+		}
+		minW, err := strconv.ParseFloat(mw[1], 64)
+		if err != nil {
+			t.Fatalf("解析 .sesstable min-width: %v", err)
+		}
+		widthRe := regexp.MustCompile(`\.sesstable\s+th:nth-child\((\d+)\)\s*\{\s*width:\s*([0-9.]+)rem;?\s*\}`)
+		widths := map[string]float64{}
+		sum := 0.0
+		for _, wm := range widthRe.FindAllStringSubmatch(theme, -1) {
+			w, err := strconv.ParseFloat(wm[2], 64)
+			if err != nil {
+				t.Fatalf("解析列宽 %v: %v", wm, err)
+			}
+			widths[wm[1]] = w
+			sum += w
+		}
+		if len(widths) != 6 {
+			t.Errorf("应解析到 6 条固定列宽（1/2/4/5/6/7 列），got %d: %v", len(widths), widths)
+		}
+		for idx, want := range map[string]float64{"1": 9.5, "2": 9.375, "4": 12.5, "5": 5.5, "6": 7.375, "7": 5.5} {
+			if widths[idx] != want {
+				t.Errorf("th:nth-child(%s) width=%v want %v（固定列宽契约）", idx, widths[idx], want)
+			}
+		}
+		if minW-sum < 10 {
+			t.Errorf(".sesstable min-width=%vrem 相对固定列宽和 %vrem 余量 %vrem < 10rem（会话列下限不足，窄屏会压扁重叠）",
+				minW, sum, minW-sum)
+		}
+		if !regexp.MustCompile(`\.sesstable\s+td\s*\{[^}]*overflow:\s*hidden`).MatchString(theme) {
+			t.Error("theme.css 缺 .sesstable td { overflow: hidden }（单元格溢出兜底）")
+		}
+		ell := regexp.MustCompile(`\.sesstable\s+\.ell\s*\{([^}]*)\}`).FindStringSubmatch(theme)
+		if ell == nil {
+			t.Fatal("theme.css 缺 .sesstable .ell 规则（块级小字省略号）")
+		}
+		for _, want := range []string{"white-space: nowrap", "overflow: hidden", "text-overflow: ellipsis"} {
+			if !strings.Contains(ell[1], want) {
+				t.Errorf(".sesstable .ell 缺 %q", want)
+			}
+		}
+		if !regexp.MustCompile(`\.tablewrap\s*\{[^}]*overflow-x:\s*auto`).MatchString(theme) {
+			t.Error("theme.css 缺 .tablewrap overflow-x: auto（窄屏横滚兜底）")
+		}
+		appjs := readStatic(t, "app.js")
+		if n := strings.Count(appjs, `class="sid ell"`); n < 2 {
+			t.Errorf("app.js 日期/用量副显缺 sid ell 类（got %d 处）", n)
+		}
+		for _, want := range []string{`title="' + ZB.esc(full) + '"`, `title="' + ZB.esc(usageSub) + '"`} {
+			if !strings.Contains(appjs, want) {
+				t.Errorf("app.js 副显小字缺完整文本 title（%s）", want)
+			}
+		}
+		if !strings.Contains(appjs, `<div class="ell" title="' + ZB.esc(lastDate) + '">`) {
+			t.Error("app.js 日期主显缺 ell/title 包裹（overflow:hidden 硬裁）")
+		}
+	})
+
+	// 2026-12-29：错误统计图自适应契约（A4）——高度随类目数与字号档位更新、
+	// ResizeObserver 守卫 + 断开清理、grid.right 随字号缩放、容器仍在 #content 外。
+	t.Run("errchart_adaptive_contract", func(t *testing.T) {
+		appjs := readStatic(t, "app.js")
+		if !strings.Contains(appjs, "function errChartHeight()") {
+			t.Error("app.js 缺 errChartHeight()（图表高度按类目/字号自适应）")
+		}
+		if !regexp.MustCompile(`errCats\.length\s*\*\s*44\s*\*\s*Math\.max\(1,\s*ZB\.zoomFactor\(\)\)`).MatchString(appjs) {
+			t.Error("errChartHeight 未按 errCats.length × 44 × zoomFactor 计算")
+		}
+		if !strings.Contains(appjs, "const h = errChartHeight()") {
+			t.Error("renderErrChart 未调用 errChartHeight() 计算容器高度")
+		}
+		for _, want := range []string{`box.style.height !== h + 'px'`, `box.style.height = h + 'px'`} {
+			if !strings.Contains(appjs, want) {
+				t.Errorf("renderErrChart 未按 errChartHeight 更新 .errchart-ech 高度（缺 %s）", want)
+			}
+		}
+		if !strings.Contains(appjs, "typeof ResizeObserver === 'function'") {
+			t.Error("app.js 缺 typeof ResizeObserver === 'function' 能力守卫")
+		}
+		if !strings.Contains(appjs, "new ResizeObserver(() => { if (errChart) errChart.resize(); })") {
+			t.Error("app.js 缺 ResizeObserver 回调 resize（容器尺寸变化不跟随）")
+		}
+		if !strings.Contains(appjs, "errChartObs.disconnect()") {
+			t.Error("app.js 缺 errChartFail 的 ResizeObserver disconnect 清理")
+		}
+		if !regexp.MustCompile(`right:\s*Math\.max\(96,\s*Math\.ceil\(ZB\.fsz\(12\)\s*\*\s*8\)\)`).MatchString(appjs) {
+			t.Error("errChartOption grid.right 未随 ZB.fsz 缩放（lg 档柱右标签会裁切）")
+		}
+		// #errchart 容器须在 #content div 配平区间之外（允许在前或在后，不按
+		// 首现先后判）：#content 由 pages.sessions render 重建 innerHTML。
+		html := readStatic(t, "sessions.html")
+		idx := strings.Index(html, `id="content"`)
+		if idx < 0 {
+			t.Fatal(`sessions.html 缺 id="content"（锚点漂移，先修测试锚点）`)
+		}
+		tagStart := strings.LastIndex(html[:idx], "<div")
+		if tagStart < 0 {
+			t.Fatal("#content 开标签定位失败")
+		}
+		depth, contentEnd := 0, -1
+		tok := regexp.MustCompile(`<div\b|</div>`)
+		for _, loc := range tok.FindAllStringIndex(html[tagStart:], -1) {
+			if strings.HasPrefix(html[tagStart+loc[0]:], "</div>") {
+				depth--
+			} else {
+				depth++
+			}
+			if depth == 0 { // #content 自身闭合：配平区间到此为止
+				contentEnd = tagStart + loc[1]
+				break
+			}
+		}
+		if contentEnd < 0 {
+			t.Fatal("#content div 配平失败（HTML 结构破损或正则失配）")
+		}
+		ei := strings.Index(html, `id="errchart"`)
+		if ei < 0 {
+			t.Fatal(`sessions.html 缺 id="errchart" 容器`)
+		}
+		if ei >= tagStart && ei < contentEnd {
+			t.Error("sessions.html 的 #errchart 落在 #content 区间内（render 重建会销毁 echarts 实例）")
 		}
 	})
 }

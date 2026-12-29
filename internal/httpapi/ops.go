@@ -1003,21 +1003,62 @@ func (a *API) statsFullWindow(now time.Time) ([]string, string) {
 	return out, "full"
 }
 
+// statsSessCacheTTL 是 session 视图短 TTL 缓存窗口（前端分段读 4 段顺序
+// 请求在毫秒级到达，10s 足够复用同一次聚合；写操作后最迟 10s 可见）。
+// 包级 var（非 const）供测试临时调大/恢复，消除墙钟依赖。
+var statsSessCacheTTL = 10 * time.Second
+
+// cloneStatRows 深拷行切片及行内 Models/Notes 切片（防调用方原地写
+// Models[0]/Notes[0] 污染缓存；Models 保持非 nil 契约）。
+func cloneStatRows(rows []statRowJSON) []statRowJSON {
+	out := make([]statRowJSON, len(rows))
+	for i, r := range rows {
+		if r.Models != nil {
+			r.Models = append(make([]string, 0, len(r.Models)), r.Models...)
+		}
+		if r.Notes != nil {
+			r.Notes = append(make([]statNoteJSON, 0, len(r.Notes)), r.Notes...)
+		}
+		out[i] = r
+	}
+	return out
+}
+
 // statsSessionRows 全库会话合并（同 id 跨日累计；v10 窗口=statsFullWindow，
 // v9 前恒近 7 天），last_ts 降序全量返回（/sessions 合并表数据源）——v11 起
 // 去 2000 行截断（有多少读多少），分段由 handler 层 limit/offset 切片。
 // last_ts 取最近活跃日本地零点毫秒（排序键保持既有日粒度稳定不漂移；
 // v15 first_ts 已带真 started_at 时刻，仅作日期列展示小字不作排序）。
 // notes 从 anomalies 派生（问题/亮点，结构化非 LLM）。
+// 批量聚合（DaySessionsBulk 单次全库扫描）后按 dates 旧→新顺序合并；短
+// TTL 缓存供前端 limit/offset 分段复用（错误不缓存，返回切片副本防调用方
+// 原地改元素污染缓存；行内 Models/Notes 切片只读，Models 恒非 nil）。
 func (a *API) statsSessionRows() ([]statRowJSON, string, error) {
+	a.statsSessMu.Lock()
+	defer a.statsSessMu.Unlock()
+	if !a.statsSessAt.IsZero() && time.Since(a.statsSessAt) < statsSessCacheTTL {
+		return cloneStatRows(a.statsSessRows), a.statsSessWindow, nil
+	}
+	rows, window, err := a.computeStatsSessionRows()
+	if err != nil {
+		return nil, "", err
+	}
+	a.statsSessRows = rows
+	a.statsSessWindow = window
+	a.statsSessAt = time.Now()
+	return cloneStatRows(rows), window, nil
+}
+
+// computeStatsSessionRows 是无缓存的 session 视图聚合内核（单次 DaySessionsBulk）。
+func (a *API) computeStatsSessionRows() ([]statRowJSON, string, error) {
 	agg := map[string]*sessionAgg{}
 	dates, window := a.statsFullWindow(time.Now())
+	days, err := analyze.DaySessionsBulk(a.zcodeDB, dates)
+	if err != nil {
+		return nil, "", fmt.Errorf("stats session bulk: %w", err)
+	}
 	for _, date := range dates {
-		day, err := analyze.DaySessions(a.zcodeDB, date)
-		if err != nil {
-			return nil, "", fmt.Errorf("stats session %s: %w", date, err)
-		}
-		for _, s := range day {
+		for _, s := range days[date] {
 			x := agg[s.SessionID]
 			if x == nil {
 				x = &sessionAgg{row: statRowJSON{Key: s.SessionID, Label: s.Title},
@@ -1131,14 +1172,18 @@ func sessionNotes(x *sessionAgg) []statNoteJSON {
 }
 
 // statsDayRows 近 7 天逐日聚合（sessions/requests/in/out/cache_read/
-// errors/error_rate + 简明 notes）。
+// errors/error_rate + 简明 notes）；单次 DaySessionsBulk 批量聚合。
+// 成本取舍：一次全量加载换单连接（避免逐日 7 次开关库/全表扫描）；day
+// 视图无缓存（仅近 7 天、前端单次请求不分段，重算成本可接受）。
 func (a *API) statsDayRows() ([]statRowJSON, error) {
+	dates := statsWindow(time.Now(), statsDays)
+	days, err := analyze.DaySessionsBulk(a.zcodeDB, dates)
+	if err != nil {
+		return nil, fmt.Errorf("stats day bulk: %w", err)
+	}
 	var out []statRowJSON
-	for _, date := range statsWindow(time.Now(), statsDays) {
-		day, err := analyze.DaySessions(a.zcodeDB, date)
-		if err != nil {
-			return nil, fmt.Errorf("stats day %s: %w", date, err)
-		}
+	for _, date := range dates {
+		day := days[date]
 		row := statRowJSON{Key: date, Label: date, Sessions: len(day)}
 		for _, s := range day {
 			row.Requests += s.Requests

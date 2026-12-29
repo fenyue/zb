@@ -1177,6 +1177,119 @@ func TestOpsStatsFullWindowFallback(t *testing.T) {
 	}
 }
 
+// TestOpsStatsSessionCache 锁定 session 视图短 TTL 缓存契约：同一 API 实例
+// 连续请求复用缓存（TTL 内改库不重查、分段读一致）；返回切片副本防调用方
+// 原地修改污染缓存；缓存行 Models 恒非 nil（JSON [] 契约）；新实例立即看到
+// 新数据；错误不缓存（失败后同路径落库即可成功）。
+func TestOpsStatsSessionCache(t *testing.T) {
+	// 不 t.Parallel：本测试临时改包级 statsSessCacheTTL（t.Cleanup 恢复），
+	// 避免与其它并行测试互相干扰。
+	oldTTL := statsSessCacheTTL
+	statsSessCacheTTL = time.Minute
+	t.Cleanup(func() { statsSessCacheTTL = oldTTL })
+
+	dbPath := buildStatsPagesFixture(t, 3)
+	// 给 s_p_01 补一条工具错误：让首行 Notes 非空以断言 Notes 切片克隆。
+	db0, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db0.Exec(`INSERT INTO tool_usage(id,session_id,turn_id,tool_call_id,tool_name,
+		status,started_at,exit_code,error_type,error_code,error_message)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		"tu_cache", "s_p_01", "t_tu_cache", "c_cache", "Read", "error",
+		fxDay(1).Add(12*time.Hour).UnixMilli(), 1, nil, nil,
+		"File has not been read yet. (F:/x.go)"); err != nil {
+		db0.Close()
+		t.Fatalf("插错误行: %v", err)
+	}
+	db0.Close()
+	a := newTestAPI(t, seedStore(t), WithZCodeDB(dbPath))
+
+	// 直接调带缓存的 statsSessionRows：首次计算 + 二次命中缓存；调用方原地
+	// 写元素（Label/Models[0]/Notes[0]）不污染缓存。
+	rows1, win1, err := a.statsSessionRows()
+	if err != nil || len(rows1) != 3 || win1 != "full" {
+		t.Fatalf("首次 statsSessionRows: len=%d win=%q err=%v", len(rows1), win1, err)
+	}
+	for i, r := range rows1 {
+		if r.Models == nil {
+			t.Fatalf("row[%d] Models 应非 nil（JSON [] 契约）", i)
+		}
+	}
+	if len(rows1[0].Models) == 0 || len(rows1[0].Notes) == 0 {
+		t.Fatalf("fixture 首行应有 Models/Notes 供克隆断言: %+v", rows1[0])
+	}
+	rows1[0].Label = "mutated"
+	rows1[0].Models[0] = "HACK"
+	rows1[0].Notes[0].Text = "HACK"
+	rows2, win2, err := a.statsSessionRows()
+	if err != nil || win2 != "full" || len(rows2) != 3 {
+		t.Fatalf("缓存命中 statsSessionRows: len=%d win=%q err=%v", len(rows2), win2, err)
+	}
+	if rows2[0].Label == "mutated" || rows2[0].Models[0] == "HACK" || rows2[0].Notes[0].Text == "HACK" {
+		t.Fatalf("缓存被调用方原地写污染: label=%q model=%q note=%q",
+			rows2[0].Label, rows2[0].Models[0], rows2[0].Notes[0].Text)
+	}
+
+	// HTTP 层同实例分段读：limit 切片不污染缓存，全量仍 3 行。
+	ts := httptest.NewServer(a.Handler())
+	t.Cleanup(ts.Close)
+	code, m1 := getJSON(t, ts.URL+"/api/ops/stats?scope=session&limit=2&offset=0")
+	if code != 200 || m1["total"] != float64(3) || len(statKeys(t, m1)) != 2 {
+		t.Fatalf("首段: code=%d total=%v rows=%v", code, m1["total"], statKeys(t, m1))
+	}
+	code, mFull := getJSON(t, ts.URL+"/api/ops/stats?scope=session")
+	if code != 200 || mFull["total"] != float64(3) || len(statKeys(t, mFull)) != 3 {
+		t.Fatalf("全量段: code=%d total=%v rows=%d", code, mFull["total"], len(statKeys(t, mFull)))
+	}
+
+	// 改库：新增一个会话（TTL 内仍命中缓存返回 3 行；新实例立即看到 4 行）。
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO model_usage(id,logical_request_id,attempt_index,session_id,
+		model_id,started_at,input_tokens,output_tokens,cache_read_input_tokens,
+		cache_creation_input_tokens,reasoning_tokens,turn_id,status,error_type,error_message)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		"m_late", "req_late", 1, "s_late", "GLM-5.3", fxDay(0).Add(time.Hour).UnixMilli(),
+		9999, 100, 0, 0, 0, "t_late", "completed", nil, nil); err != nil {
+		db.Close()
+		t.Fatalf("插新会话: %v", err)
+	}
+	db.Close()
+	code, m2 := getJSON(t, ts.URL+"/api/ops/stats?scope=session&limit=2&offset=0")
+	if code != 200 || m2["total"] != float64(3) {
+		t.Fatalf("TTL 内应命中缓存 total=3: code=%d total=%v", code, m2["total"])
+	}
+	ts2 := httptest.NewServer(newTestAPI(t, seedStore(t), WithZCodeDB(dbPath)).Handler())
+	t.Cleanup(ts2.Close)
+	code, m3 := getJSON(t, ts2.URL+"/api/ops/stats?scope=session")
+	if code != 200 || m3["total"] != float64(4) {
+		t.Fatalf("新实例应见新数据 total=4: code=%d total=%v", code, m3["total"])
+	}
+
+	// 错误不缓存：先对不存在路径失败，再在同路径落库应立即成功。
+	missing := filepath.Join(t.TempDir(), "late.sqlite")
+	tsErr := httptest.NewServer(newTestAPI(t, seedStore(t), WithZCodeDB(missing)).Handler())
+	t.Cleanup(tsErr.Close)
+	if code, _ := getJSON(t, tsErr.URL+"/api/ops/stats?scope=session"); code != 500 {
+		t.Fatalf("缺库应 500: %d", code)
+	}
+	data, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(missing, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, m4 := getJSON(t, tsErr.URL+"/api/ops/stats?scope=session")
+	if code != 200 || m4["total"] != float64(4) {
+		t.Fatalf("错误不应被缓存（落库后应成功 total=4）: code=%d total=%v", code, m4["total"])
+	}
+}
+
 func TestOpsSummaryOpsPart(t *testing.T) {
 	t.Parallel()
 	ts, dirs, _ := newOpsServer(t)

@@ -3240,27 +3240,33 @@ pages.sessions = function () {
     // v15 条7：日期列两段式——主体=最近活跃日；小字（.sid 次要色小号）=
     // 开始时刻 HH:MM（first_ts=窗口内首条请求真时刻）。跨日会话小字并入
     // 首日区间；first_ts 不可得（旧后端/旧 mock）回退纯日期区间（fail-open）。
+    // 小字走 .ell 单行省略号（列宽约束），完整文本补 title 悬浮。
     const st = r.firstTs > 0 ? new Date(r.firstTs) : null;
     const hm = st && !isNaN(st.getTime())
       ? String(st.getHours()).padStart(2, '0') + ':' + String(st.getMinutes()).padStart(2, '0') : '';
     let dateSub = '';
     if (r.firstDate && r.firstDate !== r.lastDate) {
-      dateSub = '<div class="sid">' + ZB.esc(r.firstDate.slice(5) + (hm ? ' ' + hm : '') + '~' + r.lastDate.slice(5)) + '</div>';
+      const full = r.firstDate + (hm ? ' ' + hm : '') + '~' + r.lastDate;
+      dateSub = '<div class="sid ell" title="' + ZB.esc(full) + '">' +
+        ZB.esc(r.firstDate.slice(5) + (hm ? ' ' + hm : '') + '~' + r.lastDate.slice(5)) + '</div>';
     } else if (hm) {
-      dateSub = '<div class="sid">' + ZB.esc(hm) + ' 开始</div>';
+      const full = (r.lastDate ? r.lastDate + ' ' : '') + hm + ' 开始';
+      dateSub = '<div class="sid ell" title="' + ZB.esc(full) + '">' + ZB.esc(hm) + ' 开始</div>';
     }
     const models = r.models.slice(0, 2).join('、') + (r.models.length > 2 ? ' +' + (r.models.length - 2) : '');
     const tip = [r.label, notesSummary(r)].filter(Boolean).join('\n');
     const errPill = r.errors > 0
       ? anomalyPill({ type: 'tool_errors', count: r.errors, _sid: r.key }, true) : '';
+    const usageSub = '输入 ' + ZB.fmt.tokens(r.in) + ' / 输出 ' + ZB.fmt.tokens(r.out);
+    const lastDate = r.lastDate || '—';
     return '<tr data-sid="' + ZB.esc(r.key) + '" title="' + ZB.esc(tip) + '">' +
-      '<td class="mono">' + ZB.esc(r.lastDate || '—') + dateSub + '</td>' +
+      '<td class="mono"><div class="ell" title="' + ZB.esc(lastDate) + '">' + ZB.esc(lastDate) + '</div>' + dateSub + '</td>' +
       '<td title="' + ZB.esc(r.directory) + '">' + (r.directory
         ? '<span class="mono projname" style="font-size:0.75rem">' + ZB.esc(dirBase(r.directory)) + '</span>'
         : '<span class="sid">未知项目</span>') + '</td>' +
       '<td><div class="sid mline" title="' + ZB.esc(tip) + '">' + ZB.esc(r.label) + '</div>' +
-      '<div class="sid">' + ZB.esc(r.key) + '</div>' +
-      '<div class="sid" title="' + ZB.esc(r.models.join('、')) + '">' + ZB.esc(models || '—') + '</div>' +
+      '<div class="sid ell" title="' + ZB.esc(r.key) + '">' + ZB.esc(r.key) + '</div>' +
+      '<div class="sid ell" title="' + ZB.esc(r.models.join('、')) + '">' + ZB.esc(models || '—') + '</div>' +
       // 导出MD：真实模式原生 <a download> 直下（文件名由服务端
       // Content-Disposition 负责）；mock 模式无 href，点击走委托弹提示层
       // （防 mock 页 404）。类复用 pill（hover 仅辉光/边框，零位移）。
@@ -3269,9 +3275,10 @@ pages.sessions = function () {
         ' href="/api/sessions/' + encodeURIComponent(r.key) + '/export?fmt=md" download') +
       '>导出MD</a></div></td>' +
       '<td class="num">' + ZB.fmt.tokensHTML(r.total) +
-      '<div class="sid">输入 ' + ZB.fmt.tokensHTML(r.in) + ' / 输出 ' + ZB.fmt.tokensHTML(r.out) + '</div></td>' +
+      '<div class="sid ell" title="' + ZB.esc(usageSub) + '">输入 ' + ZB.fmt.tokensHTML(r.in) + ' / 输出 ' + ZB.fmt.tokensHTML(r.out) + '</div></td>' +
       '<td class="num">' + ZB.esc(r.requests) + '</td>' +
-      '<td class="num' + (r.errors > 0 ? ' warnv' : '') + '">' + ZB.esc(r.errors) +
+      '<td class="num' + (r.errors > 0 ? ' warnv' : '') + '"' +
+      (r.errors > 0 ? ' title="工具错误 ' + ZB.esc(r.errors) + ' 次"' : '') + '>' + ZB.esc(r.errors) +
       (errPill ? '<div>' + pillRow(errPill) + '</div>' : '<div class="sid">—</div>') + '</td>' +
       '<td class="num' + (r.errors > 0 ? ' warnv' : '') + '">' + ZB.fmt.pct(r.errorRate) + '</td></tr>';
   }
@@ -3485,6 +3492,7 @@ pages.sessions = function () {
   //    filteredRows 注释），再点同一柱取消；拉取失败 fail-open 空卡不阻断。 ——
   const errChartEl = document.getElementById('errchart');
   let errChart = null; // 惰性 init：数据到位 + await animOK 后 init 一次；此后点柱只 setOption 刷选中态
+  let errChartObs = null; // ResizeObserver：容器尺寸变化跟随 resize；errChartFail 时 disconnect
   if (errChartEl) {
     errChartEl.innerHTML = '<div class="card"><div class="skeleton" style="height:110px"></div></div>';
     ZB.api.get('/api/errors/summary').then(r => {
@@ -3503,9 +3511,16 @@ pages.sessions = function () {
     ZB._paletteRerenders.push(() => renderErrChart());
   }
 
+  // 容器高度随类目数与字号档位：10 类 md 档=10*44+24=464px（与原口径同），
+  // lg 档按 zoomFactor 等比放大；类目/档位变化后 renderErrChart 就地更新。
+  function errChartHeight() {
+    return Math.max(150, Math.round(errCats.length * 44 * Math.max(1, ZB.zoomFactor())) + 24);
+  }
+
   // 空态/降级：innerHTML 覆盖 canvas 前先 dispose（实例残留会让重新
-  // init 报 "already initialized"）。
+  // init 报 "already initialized"）；ResizeObserver 一并断开防泄漏。
   function errChartFail(msgHTML) {
+    if (errChartObs) { errChartObs.disconnect(); errChartObs = null; }
     if (errChart) { errChart.dispose(); errChart = null; }
     errChartEl.innerHTML = '<div class="card"><div class="empty" style="padding:16px"><p>' + msgHTML + '</p></div></div>';
   }
@@ -3526,9 +3541,9 @@ pages.sessions = function () {
     return Object.assign(base, {
       // v5 遮挡审计：containLabel 自适应左侧类目两行（中/英）宽与底部数值
       // 轴标签（原 168 手工预留按最长类目估宽，缩放档位下有裁字风险）；
-      // right 96 手工保留——柱右数值标签（series label）不在 containLabel
-      // 范围内，须预留防截断。
-      grid: { left: 12, right: 96, top: 10, bottom: 6, containLabel: true },
+      // right 留白随字号档位缩放——柱右数值标签（series label）不在
+      // containLabel 范围内，md 档 96px（12*8），lg 档等比放大防截断。
+      grid: { left: 12, right: Math.max(96, Math.ceil(ZB.fsz(12) * 8)), top: 10, bottom: 6, containLabel: true },
       tooltip: Object.assign(base.tooltip, {
         trigger: 'item',
         formatter: p => {
@@ -3595,17 +3610,25 @@ pages.sessions = function () {
     if (!window.echarts) { errChartFail('ECharts 加载失败，错误统计不可用'); return; }
     // 卡 DOM（含图表容器）只物化一次：innerHTML 重建会换 DOM 节点使实例
     // 悬空——此后刷新只 setOption（容器常驻，echarts 实例不丢）。容器
-    // 高度按类目数显式设定（echarts init 需确定尺寸；页面顶部天然可见）。
+    // 高度按类目数×字号档位显式设定（echarts init 需确定尺寸；页面顶部
+    // 天然可见），类目/档位变化时就地更新高度并 resize。
+    const h = errChartHeight();
+    let box = errChartEl.querySelector('.errchart-ech');
     if (!errChartEl.querySelector('.errchart-card')) {
-      const h = Math.max(150, errCats.length * 44 + 24);
       errChartEl.innerHTML = '<div class="card errchart-card">' +
         '<div class="cardtitle">全库错误统计 · 点击柱过滤会话表（宽匹配：含错误的会话）</div>' +
         '<div class="errchart-ech" style="height:' + h + 'px"></div></div>';
+      box = errChartEl.querySelector('.errchart-ech');
+    } else if (box && box.style.height !== h + 'px') {
+      box.style.height = h + 'px';
+      if (errChart) errChart.resize();
     }
     if (errChart) { errChart.setOption(errChartOption(), true); return; }
     ZB.animOK.then(() => {
       if (errChart) { errChart.setOption(errChartOption(), true); return; }
-      errChart = echarts.init(errChartEl.querySelector('.errchart-ech'));
+      const echBox = errChartEl.querySelector('.errchart-ech');
+      if (!echBox) return;
+      errChart = echarts.init(echBox);
       // 点击柱 = 过滤/取消（原 errrow 点击行为；宽匹配过滤口径在 filteredRows）
       errChart.on('click', p => {
         const c = errCats[p.dataIndex];
@@ -3616,6 +3639,11 @@ pages.sessions = function () {
         render();
       });
       errChart.setOption(errChartOption());
+      // 容器尺寸变化（类目/字号/布局变化）跟随 resize；能力守卫防旧环境报错。
+      if (typeof ResizeObserver === 'function' && !errChartObs) {
+        errChartObs = new ResizeObserver(() => { if (errChart) errChart.resize(); });
+        errChartObs.observe(echBox);
+      }
     });
   }
 
