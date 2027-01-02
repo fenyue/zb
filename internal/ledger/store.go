@@ -29,8 +29,10 @@ import (
 // v4=+testcases/snapshots（需求-用例追踪 2026-12-24）；
 // v5=+trace_intakes（用户新点自动登记 2026-12-24）；
 // v6=+test_runs/test_results+idx_events_item（测试轮次落库 2026-12-25 REQ-019）；
+// v7=+testcases.impact/input_fp + test_runs.changed_files + test_results.input_fp
+// （改动影响测哪些：影响点↔改动点关联与回归门增量化 2027-01-02 REQ-036）；
 // 迁移链见 checkpoint.go migrateSchema。
-const schemaVersion = "6"
+const schemaVersion = "7"
 
 // cliLockTimeout CLI 写锁排队窗：2s×2（裁决 9——排队两轮后 exit 3）。
 const cliLockTimeout = 4 * time.Second
@@ -147,6 +149,15 @@ func ParseID(code string) (kind string, id string, ok bool) {
 // 转义与 internal/store dsn 同源（裁决硬约束）。
 func dsnRW(path string) string {
 	return "file:" + escapeDSNPath(path) + "?_pragma=journal_mode(DELETE)&_pragma=busy_timeout(2000)"
+}
+
+// dsnRWBusy 同 dsnRW，busy_timeout 由调用方指定（hook 限时路径用：SQLite
+// 锁等待窗与 .lock 等待窗同源，避免固定 2000ms 击穿 hook 预算）。
+func dsnRWBusy(path string, busyMs int) string {
+	if busyMs < 1 {
+		busyMs = 1
+	}
+	return "file:" + escapeDSNPath(path) + "?_pragma=journal_mode(DELETE)&_pragma=busy_timeout(" + strconv.Itoa(busyMs) + ")"
 }
 
 // dsnRO 只读 DSN（Web API 惰性短开）：mode=ro 拒写锁，busy_timeout 兜底。

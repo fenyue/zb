@@ -1,6 +1,6 @@
-// query.go：ZCode 客户端库取数（2026-11-08）。复用 analyze.RoDSN/
-// retryZCode 形态（本地拷贝——hook 一次性进程保持
-// 小依赖面，不 import analyze）。只读：mode=ro + busy_timeout 2s，绝不写库。
+// query.go：ZCode 客户端库取数（2026-11-08）。复用 analyze.RoDSN 转义形态
+// （本地拷贝——hook 一次性进程保持小依赖面，不 import analyze）。只读：
+// mode=ro + busy_timeout 400ms（2027-01-01 收紧，见 roBusyTimeoutMs），绝不写库。
 package deliveryguard
 
 import (
@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	_ "modernc.org/sqlite" // driver 注册（store/steer/guard 同款 blank import）
@@ -21,11 +22,19 @@ func DefaultDBPath() string {
 	return filepath.Join(home, ".zcode", "cli", "db", "db.sqlite")
 }
 
+// roBusyTimeoutMs 只读查询锁等待上限（毫秒）。2027-01-01 2000→400：Stop 链
+// 一次 RunGates 单趟最多 5 条只读查询（queryTurn 2 + RunEmptyReply 3；schema
+// 窗口重试时 queryTurn 多跑一趟共 7 条），每条各等满 2s 时最坏 ~10~14s，
+// 越过 stopProbeBudget（7.2s）乃至 8s 注册超时——收紧到 400ms 后单趟
+// ~2.0s、重试 ~2.8s；WAL 下只读查询本就极少等锁，等满即 fail-open 放行
+// （绝不卡会话）。
+const roBusyTimeoutMs = 400
+
 // roDSN 只读 DSN（analyze.RoDSN 同款转义与参数）。
 func roDSN(path string) string {
 	p := filepath.ToSlash(path)
 	p = strings.NewReplacer(" ", "%20", "?", "%3F", "#", "%23").Replace(p)
-	return "file:" + p + "?mode=ro&_pragma=busy_timeout(2000)"
+	return "file:" + p + "?mode=ro&_pragma=busy_timeout(" + strconv.Itoa(roBusyTimeoutMs) + ")"
 }
 
 // UserTurnMessage 取本回合用户消息：session_input 最新 promoted 行的
@@ -92,7 +101,7 @@ func schemaWindowErr(err error) bool {
 
 // queryTurn 打开库跑两查询完毕即关（retryZCode 形态：不缓存连接——hook
 // 一次性进程无复用价值；schema 窗口错重开重试一次，其余错误立即返回；
-// busy_timeout 2s 兜并发锁）。
+// busy_timeout 400ms（roBusyTimeoutMs）兜并发锁）。
 func queryTurn(dbPath, sessionID string) (string, []TextSeg, error) {
 	const attempts = 2
 	var lastErr error

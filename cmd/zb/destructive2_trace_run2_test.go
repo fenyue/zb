@@ -388,7 +388,7 @@ func TestDestructive2TraceRunAnchorFields(t *testing.T) {
 		if rc, out, errOut := traceRunCapture(t, append([]string{"add-test", "--req", "REQ-001", "--title", "人工确认", "--kind", "manual"}, base...)...); rc != 0 {
 			t.Fatalf("add-test rc=%d out=%s err=%s", rc, out, errOut)
 		}
-		rc, out, errOut := traceRunCapture(t, append([]string{"run"}, base...)...)
+		rc, out, errOut := traceRunCapture(t, append([]string{"run", "--full"}, base...)...)
 		if rc != 0 {
 			t.Fatalf("仅人工用例全量 run 应 exit 0，实得 %d\nout=%s\nerr=%s", rc, out, errOut)
 		}
@@ -727,8 +727,8 @@ func TestDestructive2TraceRunRealCopiesCLI(t *testing.T) {
 		if rc != 0 {
 			t.Fatalf("真实 v5 拷贝 --if-exists 应 exit 0，实得 %d\nout=%s\nerr=%s", rc, out, errOut)
 		}
-		if v := d2CmdScalarStr(t, dbPath, `SELECT value FROM meta WHERE key='schema_version'`); v != "6" {
-			t.Errorf("升级后版本=%q 期望 6", v)
+		if v := d2CmdScalarStr(t, dbPath, `SELECT value FROM meta WHERE key='schema_version'`); v != "7" {
+			t.Errorf("升级后版本=%q 期望 7", v)
 		}
 		if n := d2CmdScalarInt(t, dbPath, `SELECT COUNT(*) FROM test_runs`); n != 1 {
 			t.Errorf("test_runs 行数=%d 期望 1", n)
@@ -757,8 +757,8 @@ func TestDestructive2TraceRunRealCopiesCLI(t *testing.T) {
 		if rc != 0 {
 			t.Fatalf("真实 v3 拷贝 --if-exists（无 auto 用例）应 exit 0，实得 %d\nout=%s\nerr=%s", rc, out, errOut)
 		}
-		if v := d2CmdScalarStr(t, dbPath, `SELECT value FROM meta WHERE key='schema_version'`); v != "6" {
-			t.Errorf("v3 升级后版本=%q 期望 6", v)
+		if v := d2CmdScalarStr(t, dbPath, `SELECT value FROM meta WHERE key='schema_version'`); v != "7" {
+			t.Errorf("v3 升级后版本=%q 期望 7", v)
 		}
 		if n := d2CmdScalarInt(t, dbPath, `SELECT COUNT(*) FROM test_runs`); n != 0 {
 			t.Errorf("无 auto 用例时不应落轮次，test_runs=%d", n)

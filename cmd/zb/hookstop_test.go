@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -180,6 +181,46 @@ func TestHookStopBlockMergesApproval(t *testing.T) {
 				t.Fatalf("拍板提醒有无=%v，期望 %v: %q", got, c.wantApprove, reason)
 			}
 		})
+	}
+}
+
+// TestHookStopIntakeLockTimeoutKeepsReminder 2027-01-01 tester P2：用户点门
+// 写锁等待超时（stopIntakeCap）放弃本回合提醒后，reminded 不得被消费——
+// 锁释放后的下一回合仍应 block 提醒（旧实现在 goroutine 里拿锁即置
+// reminded=1，主链已放弃 → 提醒被静默吞掉）。
+func TestHookStopIntakeLockTimeoutKeepsReminder(t *testing.T) {
+	repo := t.TempDir() // 非 git 目录：避免 GapNote 抢答，聚焦用户点门
+	data := t.TempDir()
+	st, err := ledger.Open(data, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.RecordIntake("sess-dg", "写锁超时也不能吞掉这条用户点"); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	// --db 指向不存在的交付库：双门取数失败 fail-open，不抢用户点门
+	noDB := filepath.Join(t.TempDir(), "none.db")
+	lockPath := ledger.DBPath(data, repo) + ".lock"
+	if err := os.WriteFile(lockPath, []byte("held"), 0o644); err != nil {
+		t.Fatalf("写锁文件: %v", err)
+	}
+	stdin := `{"cwd":` + quoteJSON(filepath.ToSlash(repo)) + `,"session_id":"sess-dg"}`
+	args := []string{"--data", data, "--db", noDB}
+	var out bytes.Buffer
+	if code := hookStopRun(args, strings.NewReader(stdin), &out, nil); code != 0 {
+		t.Fatalf("Stop hook 恒 exit 0，得 %d", code)
+	}
+	_ = os.Remove(lockPath)
+	if strings.Contains(out.String(), "需求-用例追踪") {
+		t.Fatalf("锁超时回合不应提醒（也不应消费）: %q", out.String())
+	}
+	out.Reset()
+	if code := hookStopRun(args, strings.NewReader(stdin), &out, nil); code != 0 {
+		t.Fatalf("Stop hook 恒 exit 0，得 %d", code)
+	}
+	if !strings.Contains(out.String(), "需求-用例追踪") {
+		t.Fatalf("锁释放后提醒应仍在（锁超时不得消费 reminded）: %q", out.String())
 	}
 }
 

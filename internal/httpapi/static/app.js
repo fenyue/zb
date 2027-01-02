@@ -5026,8 +5026,10 @@ pages.projects = function () {
       try { localStorage.setItem(TAB_KEY, name); } catch (e) { /* 持久化失败不影响当次 */ }
       writeHash();
     }
-    // 主表从隐藏态恢复可见时容器宽度才有效，重算轮次窗口 N
+    // 主表从隐藏态恢复可见时容器宽度才有效，重算轮次窗口 N；
+    // 用例清单共用搜索/筛选，从隐藏恢复时也要按当前条件重渲染（否则搜索后切页签仍显示旧全量列表）
     if (name === 'items' && trace && currentId) renderMain();
+    if (name === 'tests' && trace && currentId) renderTestList();
   }
   function setTabCount(el, n, warn, showZero) {
     if (!el) return;

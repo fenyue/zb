@@ -153,12 +153,17 @@ func hookStopRun(args []string, stdin io.Reader, stdout io.Writer, deps *cpDeps)
 		ledgerDir = paths.DBDir()
 	}
 	// 需求-用例追踪门（2026-12-24）：优先于 GapNote——会话有未落实的用户点
-	// → block 续跑一次，要求登记 REQ+TC 或显式忽略（TakeIntakeToRemind 原子
-	// 置 reminded=1，每条只提醒一次；StopHookActive 熔断已在上方保证每回合
-	// 至多一次）。fail-open。
+	// → block 续跑一次，要求登记 REQ+TC 或显式忽略（TakeIntakeToRemindWithTimeout
+	// 原子置 reminded=1，每条只提醒一次；StopHookActive 熔断已在上方保证每回合
+	// 至多一次）。fail-open；写锁等待窗直接传 min(stopIntakeCap, 剩余)：超时
+	// 返回 ErrLockTimeout 且不消费提醒（不用 goroutine 封顶——放任的 goroutine
+	// 会在主链放弃后拿到锁把 reminded 置 1，提醒被静默吞掉）。
 	if ev.Cwd != "" && ev.sessionID() != "" {
 		if l := bud.left(); l > 0 {
-			if it, ierr := ledger.TakeIntakeToRemind(ledgerDir, ev.Cwd, ev.sessionID()); ierr == nil && it != nil {
+			it, ierr := ledger.TakeIntakeToRemindWithTimeout(ledgerDir, ev.Cwd, ev.sessionID(), min(stopIntakeCap, l))
+			if errors.Is(ierr, ledger.ErrLockTimeout) {
+				fmt.Fprintln(os.Stderr, "Stop 探测降级: 用户点提醒取数锁等待超时，跳过（fail-open）")
+			} else if ierr == nil && it != nil {
 				return blockWith(traceIntakeBlockReason(it))
 			}
 		}
@@ -215,23 +220,25 @@ const stopOutputReserve = 800 * time.Millisecond
 // 守卫）。各段上限全部落在本预算内：
 //   - 子代理守卫 ≤ min(subagentguard.DefaultTimeout, bud.left())，耗时计入
 //     同一时钟（block 命中早返回，省下后续预算）；
+//   - 用户点门 TakeIntakeToRemindWithTimeout：打开期 SQLite busy 与 .lock
+//     写锁等待各 ≤ stopIntakeCap（最坏约 2×stopIntakeCap≈1.0s；不做 schema
+//     迁移），超时 ErrLockTimeout 不消费 reminded；
 //   - GapNote ≤ stopGapNoteCap（源内 git 硬限在 internal/ledger 调不了，
 //     gapNoteCapped 封顶等待）；
-//   - 双门 deliveryguard.Run 不可封顶（它决定 stdout，必须等到结论；
-//     按单条查询 busy_timeout 2000ms 计，GapNote 封顶后进入它时剩余仍
-//     ≥3.2s——两条查询叠加时此期望不成立，见下方已知残留）；
+//   - 双门 deliveryguard.RunGates 不可封顶（它决定 stdout，必须等到结论；
+//     2027-01-01 起只读查询 busy_timeout 收紧到 400ms（internal/
+//     deliveryguard/query.go roBusyTimeoutMs）：queryTurn 2 次 + 空响应探测
+//     3 次共 5 次只读查询，最坏 5×400ms≈2.0s（schema 窗口重试多 queryTurn
+//     一次≈2.8s），落在预算内）；
 //   - 机械态：进入门+写窗门（cpWriteReserve）+ waitStopCheckpoint 按
 //     bud.left() 硬封顶等待。
 //
-// 已知残留（2026-11-26 订正，预算数值不动）：deliveryguard.Run 内是两条
-// 查询（session_input 最新 promoted 行 + part 文本段，见 internal/
-// deliveryguard/query.go 的 UserTurnMessage/TurnTextSegs），共用一条
-// busy_timeout 2000ms 的只读连接，各可等满——ZCode db 被写锁占用时理论
-// 最坏 ~4s 而非 ~2s；前置 GapNote（≤stopGapNoteCap）叠上去约 5s，越过
-// 4.2s 内部预算乃至 5s 注册超时（双门不可封顶，预算对它只是期望值）。
-// WAL 下读写不互斥，等满属小概率；真越界时后果仅是该次 Stop 输出被
-// ZCode 按注册超时丢弃（fail-open：少一次 block/提醒，不卡会话），其后
-// 机械态进入门因 bud.left() 耗尽自然跳过。
+// 2027-01-01 订正：注册超时 5s→8s（stopProbeBudget 4.2s→7.2s）；已知残留
+// （deliveryguard 两条查询各等满 2s 叠爆预算）随只读 busy_timeout 400ms
+// 与 stopIntakeCap 封顶消除——各段最坏等待合计（guard 1s + intake ~1.0s +
+// GapNote 1s + 双门 ~2.0s，schema 窗口重试时双门 ~2.8s 且机械态进入门按
+// 剩余不足跳过）< 7.2s 内部预算；常规合计 5.0s + 机械态写窗 1.5s = 6.5s，
+// 加输出余量 0.8s 仍 < 8s 注册超时。
 var stopProbeBudget = cliops.HookTimeout() - stopOutputReserve
 
 // stopGapNoteCap GapNote 单次等待上限（台账缺口提醒是提醒面非门禁面：
@@ -374,6 +381,10 @@ func recordStopCheckpoint(dataDir, cwd, session string, deps *cpDeps, warn io.Wr
 // 锁等待由此计入链内总预算，常规路径下抢锁等待走完仍在预算内，不落到被
 // waitStopCheckpoint 截断。
 const cpWriteReserve = 1500 * time.Millisecond
+
+// stopIntakeCap TakeIntakeToRemindWithTimeout 写锁等待上限：锁被占超过它即
+// 返回 ErrLockTimeout，放弃本次提醒且不消费 reminded（下一回合仍会提醒）。
+const stopIntakeCap = 500 * time.Millisecond
 
 // probeTimeout 单次 git 探测硬限：min(单步上限, 剩余预算−写窗预留)。钳到
 // ≥1ms——context.WithTimeout 对非正值立即过期；调用方预算门已保证为正，

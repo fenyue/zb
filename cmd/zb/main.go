@@ -2212,7 +2212,7 @@ func hintRun(args []string, stdin io.Reader, stdout io.Writer) (code int) {
 	//（hintdedup.go）：任何打开/解析/写错误按「未去重」照常发射，绝不
 	// 阻塞 hint 或 hook 主流程；抑制=不注入不留痕（静默语义）。
 	if sid := firstNonEmpty(payload.SessionID, payload.SessionIDCamel); sid != "" {
-		if !hintAllowEmit(hintSeenPath(dataRoot), sid, h.ID) {
+		if !hintAllowEmit(hintSeenPath(dataRoot), sid, hintDedupKey(h)) {
 			return 0
 		}
 	}
@@ -2427,7 +2427,12 @@ func cmdServe(args []string) error {
 			backfillLedgerCommitEvents(*data, root)
 		}()
 	})
-	return serve.Run(s, *port, *portFile, sched, enabledTools, httpapi.WithOps(opsRunner.Dirs, opsRunner), backfillOpt)
+	// 会话页统计缓存预热（2027-01-01）：serve 起来即后台算一遍 /api/ops/stats
+	// session 视图（全库聚合 1.4~6s），早到的首个页面请求等待同一次计算而
+	// 不是再算第二次；配合 httpapi 的 stale-while-revalidate，后续过期请求
+	// 毫秒级返回旧值并后台刷新。
+	return serve.Run(s, *port, *portFile, sched, enabledTools, httpapi.WithOps(opsRunner.Dirs, opsRunner),
+		backfillOpt, httpapi.WithStatsPrewarm())
 }
 
 // cmdOpsExport 增量导出整理任务输入（headless agent 的 input.json）：

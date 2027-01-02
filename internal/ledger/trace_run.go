@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS test_runs (
   fail        INTEGER NOT NULL DEFAULT 0,
   skipped     INTEGER NOT NULL DEFAULT 0,
   duration_ms INTEGER NOT NULL DEFAULT 0,
-  fingerprint TEXT NOT NULL DEFAULT ''
+  fingerprint TEXT NOT NULL DEFAULT '',
+  changed_files TEXT NOT NULL DEFAULT ''
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS test_results (
   run_id      TEXT NOT NULL,
@@ -44,6 +45,7 @@ CREATE TABLE IF NOT EXISTS test_results (
   duration_ms INTEGER NOT NULL DEFAULT 0,
   output      TEXT NOT NULL DEFAULT '',
   ts          TEXT NOT NULL,
+  input_fp    TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (run_id, test_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_test_results_req ON test_results(req_id, ts);
@@ -52,9 +54,10 @@ CREATE INDEX IF NOT EXISTS idx_events_item ON events(item_id, seq);
 
 // 轮次范围枚举。
 const (
-	RunScopeFull = "full"
-	RunScopeReq  = "req"
-	RunScopeOnly = "only"
+	RunScopeFull     = "full"
+	RunScopeReq      = "req"
+	RunScopeOnly     = "only"
+	RunScopeAffected = "affected" // 按改动影响面选择受影响用例（REQ-036）
 )
 
 // 触发来源枚举（写入值；legacy 仅读层推算产出，不接受 CLI 传入）。
@@ -73,19 +76,20 @@ const outputMaxBytes = 2048
 
 // TestRun 一轮测试（写路径入参与读层共用）。
 type TestRun struct {
-	ID          string
-	Ts          string
-	Commit      string
-	Scope       string
-	ScopeID     string
-	Trigger     string
-	Total       int
-	Pass        int
-	Fail        int
-	Skipped     int
-	DurationMs  int64
-	Fingerprint string
-	Results     []TestResult
+	ID           string
+	Ts           string
+	Commit       string
+	Scope        string
+	ScopeID      string
+	Trigger      string
+	Total        int
+	Pass         int
+	Fail         int
+	Skipped      int
+	DurationMs   int64
+	Fingerprint  string
+	ChangedFiles string
+	Results      []TestResult
 }
 
 // TestResult 单个用例的一次执行结果。
@@ -97,6 +101,7 @@ type TestResult struct {
 	DurationMs int64
 	Output     string
 	Ts         string
+	InputFP    string
 }
 
 // NormalizeTrigger 归一触发来源输入（大小写宽容）；非法返回 false。
@@ -139,10 +144,50 @@ func normalizeRunScope(s string) (string, bool) {
 		return RunScopeFull, true
 	}
 	switch s {
-	case RunScopeFull, RunScopeReq, RunScopeOnly:
+	case RunScopeFull, RunScopeReq, RunScopeOnly, RunScopeAffected:
 		return s, true
 	}
 	return "", false
+}
+
+// ConfirmManualTest 人工用例确认落库（2027-01-01）：仅接受 manual 用例
+// （auto 用例结果只能由 zb trace run 实跑产生，拒绝以免伪造通过）；写一轮
+// scope=only、trigger=cli 的测试轮次（单事务：轮次行+结果行+用例最新态+
+// test_run 事件），note 记入结果 output。scope≠full 不会触碰回归门状态。
+func (s *Store) ConfirmManualTest(id, status, note, commit string) error {
+	id = strings.ToUpper(strings.TrimSpace(id))
+	st, ok := NormalizeTestStatus(status)
+	if !ok || st == TestStatusPending {
+		return fmt.Errorf("%w: status=%q（人工确认合法值 pass|fail|blocked）", os.ErrInvalid, status)
+	}
+	t, err := s.GetTest(id)
+	if err != nil {
+		return err
+	}
+	if t == nil {
+		return fmt.Errorf("%w: 用例 %s 不存在", os.ErrInvalid, id)
+	}
+	if t.Kind != TestKindManual {
+		return fmt.Errorf("%w: 用例 %s 是 %s 用例，结果只能由 zb trace run 实跑产生", os.ErrInvalid, id, t.Kind)
+	}
+	note = strings.TrimSpace(note)
+	if note == "" {
+		note = "人工确认（无备注）"
+	}
+	pass, fail := 0, 0
+	switch st {
+	case TestStatusPass:
+		pass = 1
+	case TestStatusFail:
+		fail = 1
+	}
+	run := &TestRun{
+		Ts: FormatRFC3339(time.Now()), Commit: strings.TrimSpace(commit),
+		Scope: RunScopeOnly, ScopeID: id, Trigger: TriggerCLI, Total: 1,
+		Pass: pass, Fail: fail,
+		Results: []TestResult{{TestID: id, ReqID: t.ReqID, Status: st, Output: note}},
+	}
+	return s.RecordTestRun(run)
 }
 
 // truncateOutput 输出截断到 maxBytes 字节（UTF-8 安全：不切断半个字符）。
@@ -209,9 +254,9 @@ func (s *Store) RecordTestRun(run *TestRun) error {
 	}
 	return s.writeTx(cliLockTimeout, "", func(tx *sql.Tx) error {
 		now := nowRFC3339() // 入库时刻：结果行 ts / 最新态 / 锚点事件共用一次取值
-		if _, err := tx.Exec(`INSERT INTO test_runs(id,ts,"commit",scope,scope_id,trigger,total,pass,fail,skipped,duration_ms,fingerprint)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-			id, ts, commit, scope, run.ScopeID, trigger, run.Total, run.Pass, run.Fail, run.Skipped, run.DurationMs, run.Fingerprint); err != nil {
+		if _, err := tx.Exec(`INSERT INTO test_runs(id,ts,"commit",scope,scope_id,trigger,total,pass,fail,skipped,duration_ms,fingerprint,changed_files)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			id, ts, commit, scope, run.ScopeID, trigger, run.Total, run.Pass, run.Fail, run.Skipped, run.DurationMs, run.Fingerprint, run.ChangedFiles); err != nil {
 			return err
 		}
 		for _, r := range results {
@@ -224,12 +269,12 @@ func (s *Store) RecordTestRun(run *TestRun) error {
 			if err != nil {
 				return err
 			}
-			if _, err := tx.Exec(`INSERT INTO test_results(run_id,test_id,req_id,status,rc,duration_ms,output,ts)
-				VALUES(?,?,?,?,?,?,?,?)`, id, r.TestID, reqID, r.Status, r.RC, r.DurationMs, r.Output, resTs); err != nil {
+			if _, err := tx.Exec(`INSERT INTO test_results(run_id,test_id,req_id,status,rc,duration_ms,output,ts,input_fp)
+				VALUES(?,?,?,?,?,?,?,?,?)`, id, r.TestID, reqID, r.Status, r.RC, r.DurationMs, r.Output, resTs, r.InputFP); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(`UPDATE testcases SET status=?,last_run=?,last_commit=?,updated_at=? WHERE id=?`,
-				r.Status, now, commit, now, r.TestID); err != nil {
+			if _, err := tx.Exec(`UPDATE testcases SET status=?,last_run=?,last_commit=?,input_fp=?,updated_at=? WHERE id=?`,
+				r.Status, now, commit, r.InputFP, now, r.TestID); err != nil {
 				return err
 			}
 			payload, err := json.Marshal(map[string]any{

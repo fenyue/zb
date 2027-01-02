@@ -38,16 +38,22 @@ const traceUsage = `zb trace — 需求-用例追踪 CLI（落项目台账库 <d
       开需求项（REQ-xxx；--from-intake 从自动登记的用户点建需求并标记已处理，
       此时标题可省，缺省取用户点文本）
   zb trace add-test --req REQ-001 --title T [--kind auto|manual] [--cmd C]
-                    [--expect 'rc=0'] [--dir D] [--data D]
+                    [--expect 'rc=0'] [--impact '路径/glob, ./Go包'] [--dir D] [--data D]
       为需求开用例（TC-xxx；auto 必须给 --cmd；expect 支持 rc=N / contains "x" /
-      lacks "x" / empty，多个用 && 或 且 连接）
-  zb trace update-test TC-001 [--title T] [--kind K] [--cmd C] [--expect E]
+      lacks "x" / empty，多个用 && 或 且 连接；--impact 标注影响点，空=从 cmd 推导）
+  zb trace update-test TC-001 [--title T] [--kind K] [--cmd C] [--expect E] [--impact I]
                     [--dir D] [--data D]
       更新用例定义
-  zb trace run [--req REQ-001] [--only TC-001,TC-002] [--if-exists]
+  zb trace confirm-test <TC-001> [--status pass|fail|blocked] [--note TEXT]
+                    [--dir D] [--data D]
+      人工确认 manual 用例结果（写一轮 scope=only、trigger=cli 轮次并更新
+      用例最新态；auto 用例只能由 zb trace run 实跑，拒绝确认）
+  zb trace run [--req REQ-001] [--only TC-001,TC-002] [--full] [--if-exists]
                [--trigger cli|verify|test|deploy|regress|commit]
                [--dir D] [--timeout 120s] [--data D]
-      执行 auto 用例并回写状态/事件；全量通过写回归门状态（commit 前卡点用）；
+      执行 auto 用例并回写状态/事件；默认只跑受影响用例（未通过/未记录/输入
+      指纹变化；无受影响时跳过 exit 0），--full 跑全部 auto；全量/受影响轮次
+      结束写回归门展示态（commit 前卡点按用例新鲜度判定）；
       有失败 exit 2；--if-exists 无台账库/无 auto 用例时静默 exit 0（门调用用）；
       --trigger 标注本轮触发来源（缺省 cli，未知值用法错误 exit 2）
   zb trace intake list [--status open|processed|dismissed] [--json] [--dir D] [--data D]
@@ -86,6 +92,8 @@ func cmdTrace(args []string) int {
 		return cmdTraceAddTest(args[1:])
 	case "update-test":
 		return cmdTraceUpdateTest(args[1:])
+	case "confirm-test":
+		return cmdTraceConfirmTest(args[1:])
 	case "intake":
 		return cmdTraceIntake(args[1:])
 	case "run":
@@ -244,6 +252,7 @@ func cmdTraceAddTest(args []string) int {
 	kind := fs.String("kind", "auto", "auto|manual")
 	cmd := fs.String("cmd", "", "auto 命令（bash -c）")
 	expect := fs.String("expect", "rc=0", "期望")
+	impact := fs.String("impact", "", "影响点（逗号/换行分隔：路径/glob 或 Go 包；空=从 cmd 推导）")
 	if err := fs.Parse(progressReorderArgs(fs, args)); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprint(os.Stderr, traceUsage)
@@ -252,7 +261,7 @@ func cmdTraceAddTest(args []string) int {
 		return 2
 	}
 	if *req == "" || *title == "" {
-		fmt.Fprintln(os.Stderr, "用法: zb trace add-test --req REQ-001 --title T [--kind auto] --cmd C [--expect E]")
+		fmt.Fprintln(os.Stderr, "用法: zb trace add-test --req REQ-001 --title T [--kind auto] --cmd C [--expect E] [--impact I]")
 		return 2
 	}
 	st, _, err := traceOpen(*dir, *data)
@@ -265,6 +274,12 @@ func cmdTraceAddTest(args []string) int {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ERROR: %v\n", err)
 		return traceExit(err)
+	}
+	if strings.TrimSpace(*impact) != "" {
+		if _, uerr := st.UpdateTest(id, ledger.TestUpdate{Impact: *impact, HasImpact: true}); uerr != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: 用例 %s 已创建但写影响点失败: %v\n", id, uerr)
+			return traceExit(uerr)
+		}
 	}
 	fmt.Println(id)
 	return 0
@@ -280,6 +295,7 @@ func cmdTraceUpdateTest(args []string) int {
 	kind := fs.String("kind", "", "auto|manual")
 	cmd := fs.String("cmd", "", "auto 命令")
 	expect := fs.String("expect", "", "期望")
+	impact := fs.String("impact", "", "影响点（逗号/换行分隔：路径/glob 或 Go 包）")
 	if err := fs.Parse(progressReorderArgs(fs, args)); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprint(os.Stderr, traceUsage)
@@ -288,7 +304,7 @@ func cmdTraceUpdateTest(args []string) int {
 		return 2
 	}
 	if fs.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "用法: zb trace update-test TC-001 [--title T] [--kind K] [--cmd C] [--expect E]")
+		fmt.Fprintln(os.Stderr, "用法: zb trace update-test TC-001 [--title T] [--kind K] [--cmd C] [--expect E] [--impact I]")
 		return 2
 	}
 	st, _, err := traceOpen(*dir, *data)
@@ -308,6 +324,8 @@ func cmdTraceUpdateTest(args []string) int {
 			u.Cmd, u.HasCmd = *cmd, true
 		case "expect":
 			u.Expect, u.HasExpect = *expect, true
+		case "impact":
+			u.Impact, u.HasImpact = *impact, true
 		}
 	})
 	if _, err := st.UpdateTest(fs.Arg(0), u); err != nil {
@@ -315,6 +333,52 @@ func cmdTraceUpdateTest(args []string) int {
 		return traceExit(err)
 	}
 	fmt.Printf("已更新 %s\n", strings.ToUpper(fs.Arg(0)))
+	return 0
+}
+
+// cmdTraceConfirmTest 人工确认 manual 用例结果（2027-01-01）：只改台账库，
+// 不建库（库不存在=用例不可能存在，exit 2）；auto 用例/非法 status 由
+// ledger.ConfirmManualTest 拒绝（os.ErrInvalid → exit 2）。
+func cmdTraceConfirmTest(args []string) int {
+	fs := flag.NewFlagSet("trace confirm-test", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	fs.Usage = func() {}
+	data := fs.String("data", paths.DBDir(), "数据目录")
+	dir := fs.String("dir", "", "项目根目录")
+	status := fs.String("status", "pass", "人工确认结果 pass|fail|blocked")
+	note := fs.String("note", "", "确认说明（写入结果 output 与事件）")
+	if err := fs.Parse(progressReorderArgs(fs, args)); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(os.Stderr, traceUsage)
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() != 1 {
+		fmt.Fprintln(os.Stderr, "用法: zb trace confirm-test TC-001 [--status pass|fail|blocked] [--note TEXT] [--dir D] [--data D]")
+		return 2
+	}
+	id := strings.ToUpper(strings.TrimSpace(fs.Arg(0)))
+	root, err := traceRoot(*dir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: %v\n", err)
+		return traceExit(err)
+	}
+	st, err := ledger.OpenExisting(*data, root)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintln(os.Stderr, "ERROR: 台账库不存在（先 zb trace add-test 建库）")
+			return 2
+		}
+		fmt.Fprintf(os.Stderr, "ERROR: %v\n", err)
+		return traceExit(err)
+	}
+	defer st.Close()
+	if err := st.ConfirmManualTest(id, *status, *note, traceHead(root)); err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: %v\n", err)
+		return traceExit(err)
+	}
+	fmt.Printf("已确认 %s → %s\n", id, strings.ToLower(strings.TrimSpace(*status)))
 	return 0
 }
 
@@ -405,11 +469,14 @@ func judgeExpect(clauses []expectClause, rc int, out string, timedOut bool) (boo
 }
 
 type traceRunOpts struct {
-	Req         string
-	Only        map[string]bool
-	Timeout     time.Duration
-	Trigger     string // 触发来源（空=cli）；本轮落库记入 test_runs.trigger
-	Fingerprint string // 全量轮次的回归门指纹（取不到为空串）
+	Req          string
+	Only         map[string]bool
+	Candidates   []ledger.TestCase // 非空=直接以此用例清单为候选（受影响模式：仅受影响 auto）
+	Timeout      time.Duration
+	Trigger      string // 触发来源（空=cli）；本轮落库记入 test_runs.trigger
+	Fingerprint  string // 轮次回归门指纹（展示态用；取不到为空串）
+	Scope        string // 非空=强制轮次范围（affected/full）
+	ChangedFiles string // 改动点清单（换行拼接，落 test_runs.changed_files）
 }
 
 // runTraceSuite 执行匹配的用例并回写结果（cmdTraceRun 与 task verify 门共用）。
@@ -421,14 +488,30 @@ type traceRunOpts struct {
 // 单独提示、不算 recErr（退出码不变）；其余环境故障（缺表/锁超时/IO 等）
 // stderr 报「本轮结果未入库」并作为 recErr 返回（cmdTraceRun 据此 exit 1）。
 func runTraceSuite(st *ledger.Store, root string, opt traceRunOpts, out, errOut io.Writer) (pass, fail, manual int, recErr, err error) {
-	tests, lerr := st.ListTests(opt.Req)
-	if lerr != nil {
-		return 0, 0, 0, nil, lerr
+	var tests []ledger.TestCase
+	if opt.Candidates != nil {
+		tests = opt.Candidates
+	} else {
+		var lerr error
+		tests, lerr = st.ListTests(opt.Req)
+		if lerr != nil {
+			return 0, 0, 0, nil, lerr
+		}
 	}
+	// 一次并集预加载 go list（避免 fpOf 逐用例各跑一次 go list）
+	ledger.PreloadGoList(root, tests)
 	commit := traceHead(root)
 	trigger := opt.Trigger
 	if trigger == "" {
 		trigger = ledger.TriggerCLI
+	}
+	fpOf := func(t ledger.TestCase) string {
+		f, ferr := ledger.TestInputFingerprint(root, t)
+		if ferr != nil {
+			fmt.Fprintf(errOut, "WARN: 用例 %s 输入指纹计算失败（按受影响处理）: %v\n", t.ID, ferr)
+			return ""
+		}
+		return f
 	}
 	start := time.Now()
 	skipped := 0
@@ -453,7 +536,7 @@ func runTraceSuite(st *ledger.Store, root string, opt traceRunOpts, out, errOut 
 			fmt.Fprintf(out, "FAIL %s %s %v\n", t.ID, t.ReqID, perr)
 			results = append(results, ledger.TestResult{
 				TestID: t.ID, ReqID: t.ReqID, Status: ledger.TestStatusFail, RC: -1,
-				Output: "expect 解析失败: " + perr.Error(),
+				Output: "expect 解析失败: " + perr.Error(), InputFP: fpOf(t),
 			})
 			continue
 		}
@@ -470,26 +553,31 @@ func runTraceSuite(st *ledger.Store, root string, opt traceRunOpts, out, errOut 
 			pass++
 			fmt.Fprintf(out, "PASS %s %s %s\n", t.ID, t.ReqID, t.Title)
 		}
+		// 指纹在执行后计算：用例自身改写输入文件时记录运行后的稳定态
 		results = append(results, ledger.TestResult{
-			TestID: t.ID, ReqID: t.ReqID, Status: status, RC: rc, DurationMs: elapsed, Output: o,
+			TestID: t.ID, ReqID: t.ReqID, Status: status, RC: rc, DurationMs: elapsed, Output: o, InputFP: fpOf(t),
 		})
 	}
 	total := pass + fail + skipped
 	if total > 0 {
 		scope, scopeID := ledger.RunScopeFull, ""
-		if strings.TrimSpace(opt.Req) != "" {
+		switch {
+		case strings.TrimSpace(opt.Scope) != "":
+			scope = opt.Scope
+		case strings.TrimSpace(opt.Req) != "":
 			scope, scopeID = ledger.RunScopeReq, strings.ToUpper(strings.TrimSpace(opt.Req))
-		} else if len(opt.Only) > 0 {
+		case len(opt.Only) > 0:
 			scope, scopeID = ledger.RunScopeOnly, strings.Join(matched, ",")
 		}
 		fp := ""
-		if scope == ledger.RunScopeFull {
+		if scope == ledger.RunScopeFull || scope == ledger.RunScopeAffected {
 			fp = opt.Fingerprint
 		}
 		run := &ledger.TestRun{
 			Ts: ledger.FormatRFC3339(start), Commit: commit, Scope: scope, ScopeID: scopeID,
 			Trigger: trigger, Total: total, Pass: pass, Fail: fail, Skipped: skipped,
-			DurationMs: time.Since(start).Milliseconds(), Fingerprint: fp, Results: results,
+			DurationMs: time.Since(start).Milliseconds(), Fingerprint: fp,
+			ChangedFiles: opt.ChangedFiles, Results: results,
 		}
 		if rerr := st.RecordTestRun(run); rerr != nil {
 			if errors.Is(rerr, ledger.ErrBackupRotateAfterCommit) {
@@ -505,6 +593,15 @@ func runTraceSuite(st *ledger.Store, root string, opt traceRunOpts, out, errOut 
 	return pass, fail, manual, recErr, nil
 }
 
+// traceImpactText 用例有效影响点展示串（未映射给明确保守提示）。
+func traceImpactText(root string, t ledger.TestCase) string {
+	entries := ledger.EffectiveImpactAt(root, t.Cmd, t.Impact)
+	if len(entries) == 0 {
+		return "未映射（任何改动都重跑）"
+	}
+	return strings.Join(entries, ", ")
+}
+
 func cmdTraceRun(args []string) int {
 	fs := flag.NewFlagSet("trace run", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
@@ -513,6 +610,7 @@ func cmdTraceRun(args []string) int {
 	dir := fs.String("dir", "", "项目根目录（缺省 cwd）")
 	req := fs.String("req", "", "只跑该需求的用例")
 	only := fs.String("only", "", "只跑这些用例（逗号分隔）")
+	fullFlag := fs.Bool("full", false, "忽略影响面判定，跑全部 auto 用例")
 	timeout := fs.Duration("timeout", 120*time.Second, "单条用例超时")
 	trigger := fs.String("trigger", "cli", "触发来源（cli|verify|test|deploy|regress|commit）")
 	ifExists := fs.Bool("if-exists", false, "无台账库/无 auto 用例时静默 exit 0（门调用用）")
@@ -566,22 +664,85 @@ func cmdTraceRun(args []string) int {
 			onlySet[s] = true
 		}
 	}
-	full := strings.TrimSpace(*req) == "" && len(onlySet) == 0
-	var fp string
-	if full {
+	mode := "affected"
+	if strings.TrimSpace(*req) != "" {
+		mode = "req"
+	} else if len(onlySet) > 0 {
+		mode = "only"
+	} else if *fullFlag {
+		mode = "full"
+	}
+	var candidates []ledger.TestCase
+	var scopeOverride, fp, changedStr string
+	collectChanged := func() {
+		if cf, cerr := ledger.ChangedFiles(root); cerr == nil {
+			changedStr = strings.Join(cf, "\n")
+		}
+	}
+	switch mode {
+	case "affected":
+		tests, lerr := st.ListTests("")
+		if lerr != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: %v\n", lerr)
+			return traceExit(lerr)
+		}
+		autoCount := 0
+		for _, t := range tests {
+			if t.Kind == ledger.TestKindAuto {
+				autoCount++
+			}
+		}
+		if autoCount == 0 {
+			fmt.Println("无 auto 用例，跳过")
+			return 0
+		}
+		affected, _, aerr := ledger.AffectedTests(root, tests)
+		if aerr != nil {
+			// 指纹环境异常：保守退回全量跑（不误漏测）
+			fmt.Fprintf(os.Stderr, "WARN: 计算影响面失败（保守跑全部 auto 用例）: %v\n", aerr)
+			mode = "full"
+			scopeOverride = ledger.RunScopeFull
+			collectChanged()
+			if f, ferr := st.TraceGateFingerprint(root); ferr == nil {
+				fp = f
+			}
+			break
+		}
+		if len(affected) == 0 {
+			fmt.Println("无受影响用例（全部新鲜），跳过")
+			return 0
+		}
+		collectChanged()
+		if strings.TrimSpace(changedStr) == "" {
+			fmt.Println("改动点: （无）")
+		} else {
+			fmt.Printf("改动点: %s\n", strings.Join(strings.Split(changedStr, "\n"), ", "))
+		}
+		for _, t := range affected {
+			fmt.Printf("受影响用例: %s（影响点: %s）\n", t.ID, traceImpactText(root, t))
+		}
+		candidates = affected
+		scopeOverride = ledger.RunScopeAffected
+		if f, ferr := st.TraceGateFingerprint(root); ferr == nil {
+			fp = f
+		}
+	case "full":
+		scopeOverride = ledger.RunScopeFull
+		collectChanged()
 		if f, ferr := st.TraceGateFingerprint(root); ferr == nil {
 			fp = f
 		}
 	}
 	passN, failN, manualN, recErr, serr := runTraceSuite(st, root, traceRunOpts{
-		Req: *req, Only: onlySet, Timeout: *timeout, Trigger: trig, Fingerprint: fp,
+		Req: *req, Only: onlySet, Candidates: candidates, Timeout: *timeout, Trigger: trig,
+		Fingerprint: fp, Scope: scopeOverride, ChangedFiles: changedStr,
 	}, os.Stdout, os.Stderr)
 	if serr != nil {
 		fmt.Fprintf(os.Stderr, "ERROR: %v\n", serr)
 		return traceExit(serr)
 	}
 	fmt.Printf("结果: 通过 %d / 失败 %d / 跳过 manual %d\n", passN, failN, manualN)
-	if full && passN+failN > 0 && fp != "" {
+	if (scopeOverride == ledger.RunScopeAffected || scopeOverride == ledger.RunScopeFull) && passN+failN > 0 {
 		status := "pass"
 		if failN > 0 {
 			status = "fail"
@@ -599,7 +760,7 @@ func cmdTraceRun(args []string) int {
 		return 1
 	}
 	if passN+failN == 0 {
-		if !full {
+		if mode == "req" || mode == "only" {
 			fmt.Fprintln(os.Stderr, "没有匹配的可执行 auto 用例")
 			return 2
 		}
@@ -708,11 +869,11 @@ func traceFirstLine(s string, n int) string {
 	return s
 }
 
-// traceCommitGateShell guard 的 git commit 回归门：有 auto 用例且门未过/
-// 工作树变化 → 返回拒绝原因。DB 缺失/git 异常 fail-open（放行）。
-// 提交门只比对回归门状态（最近一次 zb trace run 的通过记录 + 工作树/用例
-// 指纹），不亲自执行用例，因此不会写入 trigger=commit 的轮次；ledger.TriggerCommit
-// 为预留枚举值（trace_run.go 在另一路并行改动中，注释留在此处说明）。
+// traceCommitGateShell guard 的 git commit 回归门：有 auto 用例且存在不
+// 新鲜用例（status!=pass / 未记录指纹 / 输入指纹变化）→ 返回拒绝原因并列出
+// 需重跑用例。DB 缺失/git/go list 异常 fail-open（放行）。
+// 提交门只比对用例新鲜度（最近一次实跑结果 + 输入指纹），不亲自执行用例，
+// 因此不会写入 trigger=commit 的轮次；ledger.TriggerCommit 为预留枚举值。
 func traceCommitGateShell(dataDir, root, command string) (string, bool) {
 	if os.Getenv("ZB_TRACE_GATE") == "off" || strings.Contains(command, "--no-verify") {
 		return "", false
@@ -733,11 +894,12 @@ func traceCommitGateShell(dataDir, root, command string) (string, bool) {
 	if !enforced || ok {
 		return "", false
 	}
-	return fmt.Sprintf("【需求-用例回归门】拒绝提交：%s。请先运行 `zb trace run`（或 `bash scripts/regress.sh`）通过全部 auto 用例后再提交；应急可设 ZB_TRACE_GATE=off 或加 --no-verify。", reason), true
+	return fmt.Sprintf("【需求-用例回归门】拒绝提交：%s。请先运行 `zb trace run`（默认只跑受影响用例）后再提交；应急可设 ZB_TRACE_GATE=off 或加 --no-verify。", reason), true
 }
 
-// runTraceGateForVerify task verify 自动附带的 trace 回归门：无台账库/无
-// auto 用例零副作用；全量通过后写回归门状态（后续 commit 门可直接放行）。
+// runTraceGateForVerify task verify 自动附带的 trace 回归门（受影响模式）：
+// 无台账库/无 auto 用例零副作用；只跑受影响用例，全部新鲜则直接放行；结果
+// 写门展示态（后续 commit 门按用例新鲜度判定）。
 func runTraceGateForVerify(dataDir, root string, timeout time.Duration, out, errOut io.Writer) int {
 	st, err := ledger.OpenExisting(dataDir, root)
 	if err != nil {
@@ -753,19 +915,33 @@ func runTraceGateForVerify(dataDir, root string, timeout time.Duration, out, err
 	if terr != nil {
 		return 0
 	}
-	auto := 0
+	autoCount := 0
 	for _, t := range tests {
 		if t.Kind == ledger.TestKindAuto {
-			auto++
+			autoCount++
 		}
 	}
-	if auto == 0 {
+	if autoCount == 0 {
 		return 0
 	}
+	affected, _, aerr := ledger.AffectedTests(root, tests)
+	if aerr != nil {
+		fmt.Fprintf(errOut, "WARN: 计算影响面失败（trace 回归门 fail-open 跳过）: %v\n", aerr)
+		return 0
+	}
+	fmt.Fprintf(out, "→ trace 回归门（受影响 %d / 共 %d 条 auto 用例）\n", len(affected), autoCount)
 	fp, _ := st.TraceGateFingerprint(root)
-	fmt.Fprintf(out, "→ trace 回归门（%d 条 auto 用例）\n", auto)
+	if len(affected) == 0 {
+		_ = st.SetTraceGate(fp, "pass", traceHead(root), 0, 0)
+		return 0
+	}
+	changedStr := ""
+	if cf, cerr := ledger.ChangedFiles(root); cerr == nil {
+		changedStr = strings.Join(cf, "\n")
+	}
 	passN, failN, manualN, recErr, serr := runTraceSuite(st, root, traceRunOpts{
-		Timeout: timeout, Trigger: ledger.TriggerVerify, Fingerprint: fp,
+		Candidates: affected, Timeout: timeout, Trigger: ledger.TriggerVerify,
+		Fingerprint: fp, Scope: ledger.RunScopeAffected, ChangedFiles: changedStr,
 	}, out, errOut)
 	if serr != nil {
 		fmt.Fprintf(errOut, "ERROR: trace: %v\n", serr)
@@ -776,7 +952,7 @@ func runTraceGateForVerify(dataDir, root string, timeout time.Duration, out, err
 		// 验收门保持 fail-open：用例判定为准，入库失败只留 stderr 提示
 		fmt.Fprintf(errOut, "WARN: trace 回归门入库失败（fail-open，本轮结果未入库）: %v\n", recErr)
 	}
-	if fp != "" && passN+failN > 0 {
+	if passN+failN > 0 {
 		status := "pass"
 		if failN > 0 {
 			status = "fail"
@@ -992,7 +1168,7 @@ func cmdTraceShow(args []string) int {
 		return 2
 	}
 	code := strings.ToUpper(strings.TrimSpace(fs.Arg(0)))
-	st, _, err := traceOpen(*dir, *data)
+	st, root, err := traceOpen(*dir, *data)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ERROR: %v\n", err)
 		return traceExit(err)
@@ -1014,8 +1190,9 @@ func cmdTraceShow(args []string) int {
 			fmt.Println(string(b))
 			return 0
 		}
-		fmt.Printf("用例 %s（%s）\n需求: %s\n标题: %s\n类型: %s\n状态: %s\n最近运行: %s @ %s\n命令: %s\n期望: %s\n",
-			t.ID, t.Kind, t.ReqID, t.Title, t.Kind, t.Status, traceShort(t.LastRun, 19), traceShort(t.LastCommit, 7), t.Cmd, t.Expect)
+		fmt.Printf("用例 %s（%s）\n需求: %s\n标题: %s\n类型: %s\n状态: %s\n最近运行: %s @ %s\n命令: %s\n期望: %s\n影响点: %s\n",
+			t.ID, t.Kind, t.ReqID, t.Title, t.Kind, t.Status, traceShort(t.LastRun, 19), traceShort(t.LastCommit, 7),
+			t.Cmd, t.Expect, traceImpactText(root, *t))
 		printTraceEvents(events)
 		return 0
 	}

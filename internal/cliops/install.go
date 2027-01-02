@@ -36,7 +36,11 @@ func PortFilePath(home string) string {
 
 // hookTimeoutMs 是单 hook 超时（inject 是短进程，fail-open 不阻会话；
 // 5000=冷缓存首次拉起 SQLite 的余量，官方缺省 60000 过宽）。
-const hookTimeoutMs = 5000
+// 2027-01-01 5s→8s：12-29~01-01 的 config hook 超时（Pre/Post/Stop/UP）
+// 失败时长中位 5.2~5.3s 紧贴 5s 被杀，且慢事件覆盖 Edit/Write/TodoWrite
+// 等无 DB 等待路径——机器卡顿几分钟内会把整链推迟数秒；8s 给卡顿留余量，
+// 内部预算由 HookTimeout() 自动推导（stopProbeBudget=7.2s）。
+const hookTimeoutMs = 8000
 
 // HookTimeout 单 hook 注册超时（hookTimeoutMs 的 Duration 形态），导出给
 // hook 进程壳推导链内预算（Stop 链 stopProbeBudget，2026-11-26）。实际
@@ -540,7 +544,10 @@ func upsertEventHook(events map[string]any, eventKey, exePath string, args []any
 // +**子命令（args[0]）**：命中即 "exists" 并保留用户追加的自定义参数；同子
 // 命令的重复条目丢弃（2026-11-24 实测教训：逐字比较 args 时，用户给条目追
 // 加参数即被判缺失，install 又补一条默认参数副本 → 同一挂点每轮双进程）。
-// 无匹配 → 追加新组。
+// timeoutMs 归工具：命中条目时同步为当前 hookTimeoutMs（用户 args 原样
+// 保留），否则默认超时升级后旧条目会继续按旧值计时（2027-01-01 5s→8s）；
+// 改写了 timeoutMs 或丢弃重复条目时返回 "updated" 如实反映改写（未改写
+// 才 "exists"）。无匹配 → 追加新组。
 func upsertEventHookArgs(events map[string]any, eventKey, exePath string, args []any) string {
 	hook := map[string]any{
 		"type": "process", "command": exePath, "args": args, "timeoutMs": float64(hookTimeoutMs),
@@ -548,6 +555,7 @@ func upsertEventHookArgs(events map[string]any, eventKey, exePath string, args [
 	groups, _ := events[eventKey].([]any)
 	kept := make([]any, 0, len(groups))
 	found := false
+	changed := false
 	for _, g := range groups {
 		gm, ok := g.(map[string]any)
 		if !ok {
@@ -568,9 +576,16 @@ func upsertEventHookArgs(events map[string]any, eventKey, exePath string, args [
 			}
 			if sameHookSubcommand(hm, args) {
 				if found {
+					changed = true
 					continue // 同子命令重复条目：丢弃（保留首条）
 				}
 				found = true
+				// timeoutMs 归工具（与 upsertEventHook/upsertMatcherEventHook
+				// 同口径）；args 归用户原样保留。
+				if v, ok := hm["timeoutMs"]; !ok || v != float64(hookTimeoutMs) {
+					hm["timeoutMs"] = float64(hookTimeoutMs)
+					changed = true
+				}
 				keptHooks = append(keptHooks, h)
 				continue
 			}
@@ -586,6 +601,9 @@ func upsertEventHookArgs(events map[string]any, eventKey, exePath string, args [
 		events[eventKey] = kept
 	}
 	if found {
+		if changed {
+			return "updated"
+		}
 		return "exists"
 	}
 	events[eventKey] = append(kept, map[string]any{"hooks": []any{hook}})

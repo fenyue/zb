@@ -507,8 +507,10 @@ func TestMigrateRoundtripIdempotent(t *testing.T) {
 	if bugs[1].Severity != "P3" {
 		t.Fatalf("p3 大小写归一失真: %+v", bugs[1])
 	}
-	if bugs[0].Found != "2026-11-16 审计" {
-		t.Fatalf("年份补全失真: %q", bugs[0].Found)
+	// completeYear 按 now.Year() 补当年——期望值必须动态取年，硬编码 2026
+	// 会在跨年后假失败（2027-01-01 实测：期望 2026-11-16 实得 2027-11-16）。
+	if want := time.Now().Format("2006") + "-11-16 审计"; bugs[0].Found != want {
+		t.Fatalf("年份补全失真: %q (want %q)", bugs[0].Found, want)
 	}
 	// 重跑零重复
 	res2, err := Migrate(st, MigrateOpts{SrcPath: src})

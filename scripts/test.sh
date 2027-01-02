@@ -163,8 +163,9 @@ finish_full() {
   echo 0 > "$COUNT_FILE"
 }
 
-# trace 回归门（2026-12-24）：测试通过后自动跑项目台账库的 auto 用例；
-# 无 zb/无台账库/无 auto 用例时 --if-exists 静默 exit 0，有失败则中止（rc 2）。
+# trace 回归门（2026-12-24）：测试通过后自动跑项目台账库的受影响 auto 用例
+# （zb trace run 默认受影响模式；无 zb/无台账库/无 auto 用例时 --if-exists 静默
+# exit 0，有失败则中止 rc 2）。
 run_trace_gate() {
   if ! command -v zb >/dev/null 2>&1; then
     return 0

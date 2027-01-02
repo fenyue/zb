@@ -719,11 +719,12 @@ func TestPortErrnoClassification(t *testing.T) {
 }
 
 // TestDoctorStopHookTimeout：Stop hook 注册超时核验——install 后 PASS；条目
-// timeoutMs 偏小 → FAIL（实际值+后果+修法）；重跑 install 修不好（upsert
-// 对已存在条目原样保留——修法文案据此写手改/卸载重装，本用例把该事实
-// 一并钉住：事实变了文案必须跟着改）；改回/更大 → PASS；条目缺
-// timeoutMs 时回落 hooks.timeoutMs（install 缺省 3000 → FAIL）；卸载后未
-// 注册 → SKIP；卸载重装 → PASS（修法闭环）；无 config.json → SKIP。
+// timeoutMs 偏小 → FAIL（实际值+后果+修法）；重跑 install 会把已存在条目的
+// timeoutMs 同步为当前默认（保留自定义 args）并 PASS（2027-01-01 起，本用
+// 例钉住该事实：若回退成「不改写」则修法文案须同步改回）；改回/更大 →
+// PASS；条目缺 timeoutMs 时回落 hooks.timeoutMs（install 缺省 3000 →
+// FAIL）；卸载后未注册 → SKIP；卸载重装 → PASS（修法闭环）；无
+// config.json → SKIP。
 func TestDoctorStopHookTimeout(t *testing.T) {
 	home, exe, data := installedFakeHome(t)
 	item := func() *CheckItem {
@@ -751,26 +752,28 @@ func TestDoctorStopHookTimeout(t *testing.T) {
 
 	// ② 手改偏小 → FAIL：实际值、后果（Stop 输出被超时丢弃）、修法。
 	setTimeout(float64(1000))
-	expectItem(t, item(), StatusFail, "1s", "丢弃", "5000", "zb uninstall")
+	expectItem(t, item(), StatusFail, "1s", "丢弃", "8000", "重跑 zb install")
 
-	// ③ 事实钉住：重跑 install 判 exists、不改写已存在条目的 timeoutMs。
+	// ③ 事实钉住：重跑 install 改写 timeoutMs 并判 updated（改写了就如实
+	// 报 updated，未改写才 exists），同步为当前默认（args 归用户不覆盖），
+	// doctor 转 PASS。
 	rep, err := Install(home, exe, data)
 	if err != nil {
 		t.Fatalf("重跑 install: %v", err)
 	}
-	if rep.HookStopState != "exists" {
-		t.Fatalf("重跑 install 的 Stop 状态应 exists，得 %q", rep.HookStopState)
+	if rep.HookStopState != "updated" {
+		t.Fatalf("重跑 install 改写了 timeoutMs 应报 updated，得 %q", rep.HookStopState)
 	}
 	stops := ownStops()
-	if len(stops) != 1 || stops[0]["timeoutMs"] != float64(1000) {
-		t.Fatalf("事实变化：install 重跑改写了已存在 Stop 条目的 timeoutMs=%v——修法文案须改为「重跑 zb install」", stops)
+	if len(stops) != 1 || stops[0]["timeoutMs"] != float64(hookTimeoutMs) {
+		t.Fatalf("事实变化：install 重跑应把已存在 Stop 条目 timeoutMs 同步为 %d，得 %v", hookTimeoutMs, stops)
 	}
-	expectItem(t, item(), StatusFail)
+	expectItem(t, item(), StatusPass)
 
-	// ④ 手动改回 5000 → PASS；更大值同样 PASS（只要求 ≥）。
+	// ④ 手动改回默认 → PASS；更大值同样 PASS（只要求 ≥）。
 	setTimeout(float64(hookTimeoutMs))
 	expectItem(t, item(), StatusPass)
-	setTimeout(8000)
+	setTimeout(float64(hookTimeoutMs + 1000))
 	expectItem(t, item(), StatusPass)
 
 	// ⑤ 条目缺 timeoutMs：回落 hooks.timeoutMs——install 的缺省总超时

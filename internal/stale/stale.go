@@ -44,6 +44,17 @@ import (
 	"zb/internal/paths"
 )
 
+// driftBusyTimeoutMs drift 只读查询锁等待上限（毫秒）。2027-01-01 2000→400：
+// posttool 每工具调用都会跑本查询，等满 2s 会与同进程其余源叠加越过 5s
+// 注册超时；WAL 下只读查询极少等锁，等满即放弃（drift 静默 fail-open）。
+const driftBusyTimeoutMs = 400
+
+// driftRoDSN drift 只读查询 DSN（路径转义沿用既有简式：hook 库路径不含
+// 特殊 URI 字符）。
+func driftRoDSN(dbPath string) string {
+	return fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(%d)", dbPath, driftBusyTimeoutMs)
+}
+
 const (
 	// dedupWindow 去重窗口：窗口内已提醒过不再重复（drift.go 同错漂移轨消费；
 	// 原缓存提醒轨同窗，2026-11-26 退役）。
@@ -152,7 +163,7 @@ func process(stdin io.Reader, stdout, stderr io.Writer, dbPath, statePath string
 	// 2026-11-26 退役删除。）
 	msg := ""
 	if event == eventPostTool {
-		if db, err := sql.Open("sqlite", fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(2000)", dbPath)); err != nil {
+		if db, err := sql.Open("sqlite", driftRoDSN(dbPath)); err != nil {
 			logf("open db: %v", err)
 		} else {
 			defer db.Close()

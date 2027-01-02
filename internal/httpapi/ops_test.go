@@ -6,6 +6,7 @@ package httpapi
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1287,6 +1289,183 @@ func TestOpsStatsSessionCache(t *testing.T) {
 	code, m4 := getJSON(t, tsErr.URL+"/api/ops/stats?scope=session")
 	if code != 200 || m4["total"] != float64(4) {
 		t.Fatalf("错误不应被缓存（落库后应成功 total=4）: code=%d total=%v", code, m4["total"])
+	}
+}
+
+// TestOpsStatsSessionSWR 锁定 stale-while-revalidate 契约（2027-01-01）：缓存
+// 过期后请求立即返回旧快照（不阻塞），并触发单飞后台刷新；刷新完成后下一
+// 次请求看到新数据。
+func TestOpsStatsSessionSWR(t *testing.T) {
+	oldTTL := statsSessCacheTTL
+	statsSessCacheTTL = 40 * time.Millisecond
+	t.Cleanup(func() { statsSessCacheTTL = oldTTL })
+
+	dbPath := buildStatsPagesFixture(t, 3)
+	a := newTestAPI(t, seedStore(t), WithZCodeDB(dbPath))
+	rows0, _, err := a.statsSessionRows()
+	if err != nil || len(rows0) != 3 {
+		t.Fatalf("首次 statsSessionRows: len=%d err=%v", len(rows0), err)
+	}
+	// 改库：新增一个会话
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO model_usage(id,logical_request_id,attempt_index,session_id,
+		model_id,started_at,input_tokens,output_tokens,cache_read_input_tokens,
+		cache_creation_input_tokens,reasoning_tokens,turn_id,status,error_type,error_message)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		"m_swr", "req_swr", 1, "s_swr", "GLM-5.3", fxDay(0).Add(time.Hour).UnixMilli(),
+		1000, 100, 0, 0, 0, "t_swr", "completed", nil, nil); err != nil {
+		db.Close()
+		t.Fatalf("插新会话: %v", err)
+	}
+	db.Close()
+	time.Sleep(60 * time.Millisecond) // 等缓存过期
+	rows1, _, err := a.statsSessionRows()
+	if err != nil || len(rows1) != 3 {
+		t.Fatalf("过期首请求应立刻返回旧快照 total=3: len=%d err=%v", len(rows1), err)
+	}
+	// 后台刷新应很快完成；轮询直到新数据可见（最多 5s）。
+	deadline := time.Now().Add(5 * time.Second)
+	got := 0
+	for time.Now().Before(deadline) {
+		r, _, e := a.statsSessionRows()
+		if e == nil {
+			got = len(r)
+			if got == 4 {
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got != 4 {
+		t.Fatalf("后台刷新后应见新会话 total=4，实得 %d", got)
+	}
+}
+
+// TestOpsStatsPrewarm 锁定 serve 启动预热：WithStatsPrewarm 后缓存自动就绪，
+// 首个请求复用同一次计算（不重算）；TTL 内后续请求命中缓存。
+func TestOpsStatsPrewarm(t *testing.T) {
+	dbPath := buildStatsPagesFixture(t, 2)
+	a := newTestAPI(t, seedStore(t), WithZCodeDB(dbPath), WithStatsPrewarm())
+	rows, win, err := a.statsSessionRows()
+	if err != nil || len(rows) != 2 || win != "full" {
+		t.Fatalf("预热/首请求 statsSessionRows: len=%d win=%q err=%v", len(rows), win, err)
+	}
+	a.statsSessMu.Lock()
+	at1 := a.statsSessAt
+	flight := a.statsSessFlight
+	a.statsSessMu.Unlock()
+	if at1.IsZero() || flight != nil {
+		t.Fatalf("预热后缓存应就绪且无在飞计算: at=%v flight=%v", at1, flight)
+	}
+	if _, _, err := a.statsSessionRows(); err != nil {
+		t.Fatalf("缓存命中: %v", err)
+	}
+	a.statsSessMu.Lock()
+	at2 := a.statsSessAt
+	a.statsSessMu.Unlock()
+	if !at2.Equal(at1) {
+		t.Fatalf("TTL 内请求不应触发重算: at %v -> %v", at1, at2)
+	}
+}
+
+// TestOpsStatsPrewarmFailureShared 锁住 2027-01-01 tester P2：预热在飞计算
+// 失败后，并发等待者必须共享同一次失败结果，而不是各自退出等待再串行重算
+// （旧实现 K 个等待者 = K 次失败聚合，延时放大 K 倍）。
+func TestOpsStatsPrewarmFailureShared(t *testing.T) {
+	dbPath := buildStatsPagesFixture(t, 2)
+	oldFn := statsSessComputeFn
+	t.Cleanup(func() { statsSessComputeFn = oldFn })
+	var calls int32
+	started := make(chan struct{}, 8)
+	release := make(chan struct{})
+	var mu sync.Mutex
+	fail := true
+	statsSessComputeFn = func(a *API) ([]statRowJSON, string, error) {
+		atomic.AddInt32(&calls, 1)
+		started <- struct{}{}
+		<-release
+		mu.Lock()
+		f := fail
+		mu.Unlock()
+		if f {
+			return nil, "", errors.New("db locked (simulated)")
+		}
+		return oldFn(a)
+	}
+	a := newTestAPI(t, seedStore(t), WithZCodeDB(dbPath), WithStatsPrewarm())
+	<-started // 预热已进入计算（flight 已登记）
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _, err := a.statsSessionRows()
+			errs <- err
+		}()
+	}
+	time.Sleep(60 * time.Millisecond) // 让两个首请求进入等待 flight
+	close(release)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err == nil {
+			t.Fatal("在飞计算失败时等待者应收到错误")
+		}
+	}
+	if n := atomic.LoadInt32(&calls); n != 1 {
+		t.Fatalf("两个等待者应共享同一次计算（calls=1），得 %d", n)
+	}
+	// 失败不缓存：新请求重试成功并写缓存
+	mu.Lock()
+	fail = false
+	mu.Unlock()
+	rows, win, err := a.statsSessionRows()
+	if err != nil || len(rows) != 2 || win != "full" {
+		t.Fatalf("失败后重试应成功: len=%d win=%q err=%v", len(rows), win, err)
+	}
+	if n := atomic.LoadInt32(&calls); n != 2 {
+		t.Fatalf("失败后新请求应再算一次（calls=2），得 %d", n)
+	}
+}
+
+// TestOpsStatsFlightPanicRecovered 锁住 tester P3：预热/首算 panic 必须兜成
+// error 并复位 flight（旧实现 prewarm panic 带崩进程、同步首算 panic 让
+// 后续请求永久阻塞在 wait 上）。
+func TestOpsStatsFlightPanicRecovered(t *testing.T) {
+	dbPath := buildStatsPagesFixture(t, 2)
+	oldFn := statsSessComputeFn
+	t.Cleanup(func() { statsSessComputeFn = oldFn })
+	var calls int32
+	started := make(chan struct{}, 1)
+	statsSessComputeFn = func(a *API) ([]statRowJSON, string, error) {
+		if atomic.AddInt32(&calls, 1) == 1 {
+			started <- struct{}{}
+			panic("boom")
+		}
+		return oldFn(a)
+	}
+	a := newTestAPI(t, seedStore(t), WithZCodeDB(dbPath), WithStatsPrewarm())
+	<-started
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		a.statsSessMu.Lock()
+		fl, at := a.statsSessFlight, a.statsSessAt
+		a.statsSessMu.Unlock()
+		if fl == nil && at.IsZero() {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("预热 panic 后 flight 未清空: flight=%v at=%v", fl, at)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	rows, win, err := a.statsSessionRows()
+	if err != nil || len(rows) != 2 || win != "full" {
+		t.Fatalf("panic 后下次请求应重试成功: len=%d win=%q err=%v", len(rows), win, err)
 	}
 }
 

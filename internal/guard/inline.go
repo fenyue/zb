@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"unicode"
 )
 
 // 语言内联载荷与 MCP 执行通道分析（2026-11-23 三版）。
@@ -280,15 +281,161 @@ var mcpWriteKeys = map[string]bool{
 	"filename": true, "filepath": true,
 }
 
-// mcpWritePaths 递归扫描 MCP tool_input，收集写型键名的字符串值。
-func mcpWritePaths(input map[string]any) []string {
+// mcpAmbiguousWriteKeys 歧义写型键名集合（normalize 后）：既可能作写目标
+// 也可能作读目标（zb 自有 grep/glob/log 用 path 传项目外读路径）。仅在非
+// 只读 MCP 工具上纳入 R-write 判定，读类工具跳过避免误伤（2027-01-01 批
+// 次，闭合第三方 MCP 用 path/target_dir/write_to 等键写项目外的绕过面）。
+var mcpAmbiguousWriteKeys = map[string]bool{
+	"path": true, "dir": true, "directory": true, "targetdir": true,
+	"savelocation": true, "writeto": true, "topath": true, "outputfilepath": true,
+	"to": true, "newpath": true, "destinationdir": true,
+}
+
+// mcpKnownReadTools 已知只读 MCP 工具短名（normalizeKey 后）：zb 自家读面
+// 工具。命中即跳过歧义键扫描与 R-secret 内容面（读类工具读到密钥内容不
+// 应被 deny）。
+var mcpKnownReadTools = map[string]bool{
+	"grep": true, "glob": true, "log": true, "lessonsquery": true,
+	"knowledgequery": true, "envquery": true, "listtags": true, "wait": true,
+}
+
+// mcpReadVerbs / mcpWriteVerbs 工具名动词表（小写，mcpToolWords 切词后匹
+// 配）。写动词优先于读动词（get_and_write 按写面判）；未知工具保守按写面。
+var mcpReadVerbs = map[string]bool{
+	"read": true, "get": true, "list": true, "search": true, "grep": true,
+	"glob": true, "find": true, "query": true, "view": true, "show": true,
+	"stat": true, "inspect": true, "head": true, "tail": true, "cat": true,
+	"describe": true, "lookup": true, "fetch": true, "ls": true,
+}
+
+var mcpWriteVerbs = map[string]bool{
+	"write": true, "create": true, "edit": true, "save": true, "delete": true,
+	"remove": true, "move": true, "copy": true, "export": true, "upload": true,
+	"put": true, "post": true, "append": true, "patch": true, "replace": true,
+	"mkdir": true, "rename": true, "set": true, "update": true, "add": true,
+	"insert": true, "apply": true, "download": true,
+}
+
+// mcpContentKeys 内容型键名集合（normalize 后）：非只读 MCP 工具上这些键
+// 下的字符串参与 R-secret 密钥面扫描（2027-01-01 补面，闭合第三方 MCP 用
+// content/new_string 等键写密钥内容的通道缺口）。
+var mcpContentKeys = map[string]bool{
+	"content": true, "contents": true, "text": true, "body": true, "data": true,
+	"newstring": true, "newtext": true, "code": true, "source": true,
+	"newsource": true, "filecontent": true, "filetext": true, "patch": true,
+	"value": true, "newvalue": true, "secret": true,
+}
+
+// mcpToolShort 取 MCP 工具短名（最后一个 "__" 之后；无 "__" 原样返回）。
+func mcpToolShort(toolName string) string {
+	if i := strings.LastIndex(toolName, "__"); i >= 0 {
+		return toolName[i+2:]
+	}
+	return toolName
+}
+
+// mcpToolWords 工具名切词（小写）：按非字母数字与 camelCase 边界（小写→
+// 大写）切分，供读写动词识别。
+func mcpToolWords(name string) []string {
+	var words []string
+	var b strings.Builder
+	flush := func() {
+		if b.Len() > 0 {
+			words = append(words, strings.ToLower(b.String()))
+			b.Reset()
+		}
+	}
+	rs := []rune(name)
+	for i, r := range rs {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			flush()
+			continue
+		}
+		if i > 0 && unicode.IsUpper(r) && unicode.IsLower(rs[i-1]) {
+			flush()
+		}
+		b.WriteRune(r)
+	}
+	flush()
+	return words
+}
+
+// mcpToolReadOnly 按工具短名判定是否只读：已知只读集合 → true；含任一写
+// 动词 → false（写动词优先于读动词）；否则含读动词 → true；未知工具保守
+// 按写面（false）。
+func mcpToolReadOnly(short string) bool {
+	if mcpKnownReadTools[normalizeKey(short)] {
+		return true
+	}
+	words := mcpToolWords(short)
+	for _, w := range words {
+		if mcpWriteVerbs[w] {
+			return false
+		}
+	}
+	for _, w := range words {
+		if mcpReadVerbs[w] {
+			return true
+		}
+	}
+	return false
+}
+
+// mcpSecretText 递归收集 MCP tool_input 中内容型键（mcpContentKeys）下的
+// 全部字符串（含嵌套 map/数组，如 edits[].new_string），以换行拼接供
+// FindSecretHits 扫描（换行保左边界，防相邻串粘连吞掉密钥前缀边界）。
+func mcpSecretText(input map[string]any) string {
+	var parts []string
+	var collectAll func(v any)
+	collectAll = func(v any) {
+		switch t := v.(type) {
+		case string:
+			parts = append(parts, t)
+		case map[string]any:
+			for _, val := range t {
+				collectAll(val)
+			}
+		case []any:
+			for _, it := range t {
+				collectAll(it)
+			}
+		}
+	}
+	var walk func(v any)
+	walk = func(v any) {
+		switch t := v.(type) {
+		case map[string]any:
+			for k, val := range t {
+				if mcpContentKeys[normalizeKey(k)] {
+					collectAll(val)
+					continue
+				}
+				walk(val)
+			}
+		case []any:
+			for _, it := range t {
+				walk(it)
+			}
+		}
+	}
+	walk(input)
+	return strings.Join(parts, "\n")
+}
+
+// mcpWritePaths 递归扫描 MCP tool_input，收集写型键名的字符串值：严格键
+// （mcpWriteKeys）对所有工具恒收集；歧义键（mcpAmbiguousWriteKeys）仅在
+// 非只读工具上收集（读类工具带 path 读项目外不误拦）。
+func mcpWritePaths(input map[string]any, short string) []string {
+	readOnly := mcpToolReadOnly(short)
 	var out []string
 	var walk func(v any)
 	walk = func(v any) {
 		switch t := v.(type) {
 		case map[string]any:
 			for k, val := range t {
-				if s, ok := val.(string); ok && looksLikePathValue(s) && mcpWriteKeys[normalizeKey(k)] {
+				nk := normalizeKey(k)
+				if s, ok := val.(string); ok && looksLikePathValue(s) &&
+					(mcpWriteKeys[nk] || (!readOnly && mcpAmbiguousWriteKeys[nk])) {
 					out = append(out, s)
 					continue
 				}
@@ -494,10 +641,7 @@ func analyzeBatchCommands(input map[string]any, cwd, projectRoot, session string
 // 不透明载荷已是 deny 面（R-inline-write），无 ask 需折。
 func AnalyzeMCP(toolName string, input map[string]any, cwd, projectRoot, session string,
 	tempDirs, protectDirs []string, rf RulesFile, offPeak bool) Verdict {
-	short := toolName
-	if i := strings.LastIndex(short, "__"); i >= 0 {
-		short = short[i+2:]
-	}
+	short := mcpToolShort(toolName)
 	switch short {
 	case "run_exec":
 		exe := inputStrFold(input, "exe")
@@ -539,8 +683,33 @@ func AnalyzeMCP(toolName string, input map[string]any, cwd, projectRoot, session
 			return v
 		}
 	}
+	// 通用面（2027-01-01 补齐）：写型键按工具读写语义收集（歧义键仅非只读
+	// 工具收），先查 R-secret 内容面再走写目标归属判定（次序同 analyzeFilePath：
+	// 密钥落盘项目内同样拦）。只读工具跳过 R-secret 避免读类误伤；写目标
+	// 全部位于 secret/ 段时豁免（无写目标不豁免）。
+	writePaths := mcpWritePaths(input, short)
+	if !mcpToolReadOnly(short) && !rf.builtinDisabled("R-secret") {
+		if txt := mcpSecretText(input); txt != "" && len(FindSecretHits(txt)) > 0 {
+			exempt := len(writePaths) > 0
+			for _, p := range writePaths {
+				if !pathInSecretDir(p) {
+					exempt = false
+					break
+				}
+			}
+			if !exempt {
+				targets := writePaths
+				if len(targets) == 0 {
+					targets = []string{"(MCP 工具输入内容，未提供文件路径)"}
+				}
+				h := &ruleHit{paths: targets, cwd: cwd}
+				return Verdict{Decision: DecisionDeny, Rule: "R-secret", Paths: h.paths,
+					Reason: truncateRunes(reasonSecret(h), reasonMaxRunes)}
+			}
+		}
+	}
 	// 通用写型键扫描：任一目标非放行即返回该判定（首个违规优先）。
-	for _, p := range mcpWritePaths(input) {
+	for _, p := range writePaths {
 		v := analyzeFilePath(p, RuleToolWrite, "", "", cwd, projectRoot, session, tempDirs, protectDirs, rf, offPeak)
 		if v.Decision != DecisionAllow {
 			return v

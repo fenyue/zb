@@ -74,28 +74,32 @@ func TestTraceRunTrigger(t *testing.T) {
 	if rc != 0 {
 		t.Fatalf("run --only --trigger regress rc=%d\n%s", rc, out)
 	}
-	// 验收重跑路径（task verify 门）→ trigger=verify
+	// 验收重跑路径（task verify 门）→ trigger=verify；TC-001 已通过且输入
+	// 未变（新鲜）→ 受影响 0，不产生新轮次
 	var vOut, vErr bytes.Buffer
 	if vrc := runTraceGateForVerify(data, repo, 30*time.Second, &vOut, &vErr); vrc != 0 {
 		t.Fatalf("runTraceGateForVerify rc=%d out=%s err=%s", vrc, vOut.String(), vErr.String())
+	}
+	if !strings.Contains(vOut.String(), "受影响 0 / 共 1") {
+		t.Fatalf("验收门应打印受影响 0: %s", vOut.String())
 	}
 
 	page, err := ledger.ReadTracePage(ledger.DBPath(data, repo))
 	if err != nil {
 		t.Fatalf("ReadTracePage: %v", err)
 	}
-	if len(page.Runs) != 4 {
-		t.Fatalf("轮次数=%d 期望 4: %+v", len(page.Runs), page.Runs)
+	if len(page.Runs) != 3 {
+		t.Fatalf("轮次数=%d 期望 3（verify 全部新鲜不产生新轮）: %+v", len(page.Runs), page.Runs)
 	}
 	want := []struct {
 		trigger, scope, scopeID string
 		total, pass, skipped    int
 	}{
-		{ledger.TriggerDeploy, ledger.RunScopeFull, "", 2, 1, 1},
+		// 默认受影响模式：只跑受影响 auto 用例（人工用例不进候选，不计 skipped）
+		{ledger.TriggerDeploy, ledger.RunScopeAffected, "", 1, 1, 0},
 		{ledger.TriggerTest, ledger.RunScopeReq, "REQ-001", 2, 1, 1},
 		// --only 筛掉的 TC-002（人工）计入 skipped：total = pass + fail + skipped
 		{ledger.TriggerRegress, ledger.RunScopeOnly, "TC-001", 2, 1, 1},
-		{ledger.TriggerVerify, ledger.RunScopeFull, "", 2, 1, 1},
 	}
 	for i, w := range want {
 		r := page.Runs[i]
@@ -104,7 +108,7 @@ func TestTraceRunTrigger(t *testing.T) {
 			t.Fatalf("第 %d 轮字段不对: %+v 期望 %+v", i+1, r, w)
 		}
 	}
-	if page.Runs[0].TriggerLabel != "部署前" || page.Runs[3].TriggerLabel != "验收重跑" {
-		t.Fatalf("trigger_label 不对: %s / %s", page.Runs[0].TriggerLabel, page.Runs[3].TriggerLabel)
+	if page.Runs[0].TriggerLabel != "部署前" {
+		t.Fatalf("trigger_label 不对: %s", page.Runs[0].TriggerLabel)
 	}
 }

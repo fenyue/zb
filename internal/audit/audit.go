@@ -179,6 +179,10 @@ func Run(db *sql.DB, opts Options) (*Report, error) {
 			rep.SkippedRows++ // fail-open：破损 JSON 跳过并计数
 			continue
 		}
+		if h.Type == "" && h.Tool == "" {
+			rep.SkippedRows++ // 缺 type/tool 的未知形态行：计数可见，fail-open 跳过
+			continue
+		}
 		if rn == 1 {
 			s.newestType = h.Type
 		}
@@ -331,11 +335,10 @@ type partHead struct {
 }
 
 // bgMarker 后台标记：Bash 类 part 的 run_in_background==true，或
-// TaskOutput 类 part（后台任务等待轮）。
+// TaskOutput 类 part（后台任务等待轮）。只看结构字段不看顶层 type：真实
+// 库中 tool part 的 data.type 可能缺失/变体，只认 type=="tool" 会让后台
+// 标记静默失明（tester 2026-12-18 H1）。
 func (p *partHead) bgMarker() bool {
-	if p.Type != "tool" {
-		return false
-	}
 	if p.Tool == "TaskOutput" {
 		return true
 	}
@@ -472,7 +475,9 @@ func RenderHuman(w io.Writer, r *Report, dbPath string) {
 		}
 	}
 	if r.SkippedRows > 0 {
-		fmt.Fprintf(w, "\n跳过破损 JSON 行: %d\n", r.SkippedRows)
+		// 构成：缺 type/tool 的未知行、run_in_background 非 bool 导致整行解析失败、
+		// 以及破损 JSON 行（tester 2027-01-02 P3-4：旧文案只写破损 JSON）。
+		fmt.Fprintf(w, "\n跳过无法识别/破损行: %d\n", r.SkippedRows)
 	}
 }
 

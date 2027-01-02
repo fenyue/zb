@@ -185,6 +185,20 @@ func defaultStatePath() string {
 	return filepath.Join(paths.DataRoot(), "zsteer-state.json")
 }
 
+// steerBusyTimeoutMs 读/写连接锁等待上限（毫秒）。2027-01-01 2000→400：steer
+// 跑在 PostToolUse 热路径（以及注入后 T7 标记逐行写），每条等满 2s 会与
+// posttool 其余源叠加越过注册超时；WAL 下极少等锁，等满即放弃（fail-open）。
+const steerBusyTimeoutMs = 400
+
+// steerRoDSN 只读连接 DSN；steerWriteDSN 注入标记写连接 DSN（无 mode=ro）。
+func steerRoDSN(dbPath string) string {
+	return fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(%d)", dbPath, steerBusyTimeoutMs)
+}
+
+func steerWriteDSN(dbPath string) string {
+	return fmt.Sprintf("file:%s?_pragma=busy_timeout(%d)", dbPath, steerBusyTimeoutMs)
+}
+
 // Run 是 zb steer 子命令入口（flag 解析 + process；仅 UserPromptSubmit 拦截
 // 命中返回 2，其余恒 0）。
 func Run(args []string, stdin io.Reader, stdout io.Writer) int {
@@ -272,7 +286,7 @@ func process(stdin io.Reader, stdout io.Writer, stderr io.Writer, dbPath, stateP
 		}
 	}
 
-	db, err := sql.Open("sqlite", fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(2000)", dbPath))
+	db, err := sql.Open("sqlite", steerRoDSN(dbPath))
 	if err != nil {
 		return fail("open db: %v", err)
 	}
@@ -400,7 +414,7 @@ func process(stdin io.Reader, stdout io.Writer, stderr io.Writer, dbPath, stateP
 	}
 
 	// T7：注入已送达（stdout 写出成功）→ 把实际注入的行标 cancelled，防客户端
-	// 二次派发。放在水位落盘之后：标记是增强，慢（busy_timeout 最坏 2s/行）或
+	// 二次派发。放在水位落盘之后：标记是增强，慢（busy_timeout 最坏 400ms/行）或
 	// 失败都不影响已落盘的水位与退出码（fail-open，安全依据见包注释）。
 	markInjected(dbPath, in.SessionID, injected, stderr)
 	return 0
@@ -440,9 +454,10 @@ func markInjected(dbPath, sessionID string, injected []queuedMsg, stderr io.Writ
 	if len(injected) == 0 {
 		return
 	}
-	// 写连接与读连接同库同模式，去 mode=ro；busy_timeout 2000ms 与项目惯例
-	// 对齐（internal/store、internal/analyze）。journal_mode 不设——归客户端管。
-	wdb, err := sql.Open("sqlite", fmt.Sprintf("file:%s?_pragma=busy_timeout(2000)", dbPath))
+	// 写连接与读连接同库同模式，去 mode=ro；busy_timeout 收紧到 400ms
+	// （2027-01-01，见 steerBusyTimeoutMs）：注入后 T7 标记逐行写，锁忙时
+	// 宁可放弃标记（fail-open，水位已落盘）也不能叠加击穿注册超时。
+	wdb, err := sql.Open("sqlite", steerWriteDSN(dbPath))
 	if err != nil {
 		fmt.Fprintf(stderr, "zb steer: open write db: %v\n", err)
 		return
@@ -509,8 +524,8 @@ func blockDuplicatePrompt(in *hookIn, stderr io.Writer, dbPath string, debug boo
 	}
 
 	// ZCode db 是客户端持有写锁的 SQLite：只读打开 + 查询出错一律 fail-open
-	// 放行（宁漏拦不误拦）。
-	db, err := sql.Open("sqlite", fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(2000)", dbPath))
+	// 放行（宁漏拦不误拦）；锁等待 400ms（见 steerBusyTimeoutMs）。
+	db, err := sql.Open("sqlite", steerRoDSN(dbPath))
 	if err != nil {
 		return fail("open db: %v", err)
 	}
@@ -622,7 +637,7 @@ func promptOrigin(dbPath, sessionID, prompt string) (scid, clientID string, foun
 	if norm == "" {
 		return "", "", false
 	}
-	db, err := sql.Open("sqlite", fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(2000)", dbPath))
+	db, err := sql.Open("sqlite", steerRoDSN(dbPath))
 	if err != nil {
 		return "", "", false
 	}

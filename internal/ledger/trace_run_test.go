@@ -179,8 +179,8 @@ func TestSchemaV6Migrate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open 迁移 v5→v6: %v", err)
 	}
-	if v, _ := st.MetaValue("schema_version"); v != "6" {
-		t.Fatalf("迁移后 schema_version=%q 期望 6", v)
+	if v, _ := st.MetaValue("schema_version"); v != "7" {
+		t.Fatalf("迁移后 schema_version=%q 期望 7", v)
 	}
 	req, err := st.GetReq("REQ-001")
 	if err != nil || req == nil || req.Title != "旧需求" || req.Status != "delivered" {
@@ -204,7 +204,7 @@ func TestSchemaV6Migrate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("二次 Open: %v", err)
 	}
-	if v, _ := st2.MetaValue("schema_version"); v != "6" {
+	if v, _ := st2.MetaValue("schema_version"); v != "7" {
 		t.Fatalf("二次 Open 版本=%q", v)
 	}
 	var reqCount int
@@ -543,9 +543,9 @@ func TestOpenExistingMigratesV5(t *testing.T) {
 		st.Close()
 		t.Fatalf("OpenExisting 迁移应成功，实得 MigrateErr=%v", st.MigrateErr())
 	}
-	if v, _ := st.MetaValue("schema_version"); v != "6" {
+	if v, _ := st.MetaValue("schema_version"); v != "7" {
 		st.Close()
-		t.Fatalf("OpenExisting 迁移后 schema_version=%q 期望 6", v)
+		t.Fatalf("OpenExisting 迁移后 schema_version=%q 期望 7", v)
 	}
 	for _, name := range []string{"test_runs", "test_results", "idx_test_results_req", "idx_events_item"} {
 		var n int
@@ -573,7 +573,7 @@ func TestOpenExistingMigratesV5(t *testing.T) {
 		st2.Close()
 		t.Fatalf("二次打开 MigrateErr=%v 期望 nil", st2.MigrateErr())
 	}
-	if v, _ := st2.MetaValue("schema_version"); v != "6" {
+	if v, _ := st2.MetaValue("schema_version"); v != "7" {
 		st2.Close()
 		t.Fatalf("二次打开 schema_version=%q", v)
 	}

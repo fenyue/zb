@@ -20,6 +20,22 @@ import (
 	"zb/internal/ledger"
 )
 
+// recordTracePass 以当前输入指纹记录一条用例通过结果（新门语义：按用例
+// 新鲜度判定，status=pass 且 input_fp==当前指纹才放行）。
+func recordTracePass(t *testing.T, st *ledger.Store, root string, tc ledger.TestCase, commit string) {
+	t.Helper()
+	fp, err := ledger.TestInputFingerprint(root, tc)
+	if err != nil {
+		t.Fatalf("TestInputFingerprint(%s): %v", tc.ID, err)
+	}
+	if err := st.RecordTestRun(&ledger.TestRun{
+		Commit: commit, Scope: ledger.RunScopeAffected, Trigger: ledger.TriggerCLI, Total: 1, Pass: 1,
+		Results: []ledger.TestResult{{TestID: tc.ID, ReqID: tc.ReqID, Status: ledger.TestStatusPass, RC: 0, InputFP: fp}},
+	}); err != nil {
+		t.Fatalf("RecordTestRun(%s): %v", tc.ID, err)
+	}
+}
+
 func TestTraceCommitGate(t *testing.T) {
 	repo := expNewRepo(t)
 	data := t.TempDir()
@@ -29,38 +45,56 @@ func TestTraceCommitGate(t *testing.T) {
 	}
 	defer st.Close()
 	rid, _ := st.AddReq("门", "", "", "", "")
-	if _, err := st.AddTest(rid, "用例", "auto", "echo ok", "rc=0"); err != nil {
-		t.Fatal(err)
-	}
-	// 未运行 → 拒绝
-	if reason, denied := traceCommitGateShell(data, repo, "git commit -m x"); !denied || !strings.Contains(reason, "尚未运行") {
-		t.Fatalf("未运行应拒绝: denied=%v reason=%q", denied, reason)
-	}
-	// 写通过门（当前树指纹）→ 放行
-	fp, err := st.TraceGateFingerprint(repo)
+	tid, err := st.AddTest(rid, "用例", "auto", "echo ok", "rc=0")
 	if err != nil {
-		t.Fatalf("TraceGateFingerprint: %v", err)
-	}
-	if err := st.SetTraceGate(fp, "pass", "abc", 1, 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, denied := traceCommitGateShell(data, repo, "git commit -m x"); denied {
-		t.Fatal("通过且树未变应放行")
+	if _, err := st.UpdateTest(tid, ledger.TestUpdate{Impact: "work.txt", HasImpact: true}); err != nil {
+		t.Fatal(err)
 	}
-	// 改工作树 → 拒绝
+	// 未跑（status=pending）→ 拒绝，文案列需重跑用例 + 提示 zb trace run
+	reason, denied := traceCommitGateShell(data, repo, "git commit -m x")
+	if !denied || !strings.Contains(reason, "需重跑") || !strings.Contains(reason, "TC-001") || !strings.Contains(reason, "zb trace run") {
+		t.Fatalf("未跑应拒绝: denied=%v reason=%q", denied, reason)
+	}
+	// 通过且输入未变 → 放行
+	tc, _ := st.GetTest(tid)
+	recordTracePass(t, st, repo, *tc, "abc1234")
+	if _, denied := traceCommitGateShell(data, repo, "git commit -m x"); denied {
+		t.Fatal("通过且影响输入未变应放行")
+	}
+	// 无关文件改动（不在影响点内）→ 仍放行
+	if err := os.WriteFile(filepath.Join(repo, "docs-unrelated.txt"), []byte("changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ledger.ResetImpactCache()
+	if _, denied := traceCommitGateShell(data, repo, "git commit -m x"); denied {
+		t.Fatal("无关文件改动应放行")
+	}
+	// 影响文件改动 → 拒绝（输入变化）
 	if err := os.WriteFile(filepath.Join(repo, "work.txt"), []byte("changed\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if reason, denied := traceCommitGateShell(data, repo, "git commit -m x"); !denied || !strings.Contains(reason, "已变化") {
-		t.Fatalf("树变化应拒绝: denied=%v reason=%q", denied, reason)
+	ledger.ResetImpactCache()
+	reason, denied = traceCommitGateShell(data, repo, "git commit -m x")
+	if !denied || !strings.Contains(reason, "TC-001") || !strings.Contains(reason, "输入变化") {
+		t.Fatalf("影响文件改动应拒绝: denied=%v reason=%q", denied, reason)
 	}
-	// 恢复树 + 失败门 → 拒绝
-	if err := os.WriteFile(filepath.Join(repo, "work.txt"), []byte("0\n"), 0o644); err != nil {
+	// 重跑通过后放行
+	recordTracePass(t, st, repo, *tc, "abc1235")
+	if _, denied := traceCommitGateShell(data, repo, "git commit -m x"); denied {
+		t.Fatal("重跑通过后应放行")
+	}
+	// 失败结果 → 拒绝（未通过）
+	if err := st.RecordTestRun(&ledger.TestRun{
+		Commit: "abc1235", Scope: ledger.RunScopeAffected, Trigger: ledger.TriggerCLI, Total: 1, Fail: 1,
+		Results: []ledger.TestResult{{TestID: tid, ReqID: rid, Status: ledger.TestStatusFail, RC: 1}},
+	}); err != nil {
 		t.Fatal(err)
 	}
-	_ = st.SetTraceGate(fp, "fail", "abc", 0, 1)
-	if reason, denied := traceCommitGateShell(data, repo, "git commit -m x"); !denied || !strings.Contains(reason, "未通过") {
-		t.Fatalf("失败门应拒绝: denied=%v reason=%q", denied, reason)
+	reason, denied = traceCommitGateShell(data, repo, "git commit -m x")
+	if !denied || !strings.Contains(reason, "未通过") {
+		t.Fatalf("失败结果应拒绝: denied=%v reason=%q", denied, reason)
 	}
 }
 
@@ -130,10 +164,18 @@ func TestTaskVerifyTraceGate(t *testing.T) {
 
 	var out, errOut bytes.Buffer
 	rc := cmdTaskVerify([]string{plan, "--dir", repo, "--data", data}, &out, &errOut)
-	if rc != 0 || !strings.Contains(out.String(), "trace 回归门") || !strings.Contains(out.String(), "PASS TC-001") {
+	if rc != 0 || !strings.Contains(out.String(), "trace 回归门") || !strings.Contains(out.String(), "受影响 1 / 共 1") ||
+		!strings.Contains(out.String(), "PASS TC-001") {
 		t.Fatalf("task verify 应附 trace 门并通过: rc=%d out=%s err=%s", rc, out.String(), errOut.String())
 	}
-	// 加一条失败用例 → 验收 rc=2
+	// 全部新鲜：验收门只打印受影响 0，不再重跑
+	out.Reset()
+	errOut.Reset()
+	rc = cmdTaskVerify([]string{plan, "--dir", repo, "--data", data}, &out, &errOut)
+	if rc != 0 || !strings.Contains(out.String(), "受影响 0 / 共 1") || strings.Contains(out.String(), "PASS TC-001") {
+		t.Fatalf("全部新鲜应跳过重跑: rc=%d out=%s err=%s", rc, out.String(), errOut.String())
+	}
+	// 加一条失败用例（新用例未通过→受影响）→ 只跑受影响用例，验收 rc=2
 	st2, _ := ledger.Open(data, repo)
 	_, _ = st2.AddTest(rid, "失败", "auto", "false", "rc=0")
 	st2.Close()
@@ -142,6 +184,10 @@ func TestTaskVerifyTraceGate(t *testing.T) {
 	rc = cmdTaskVerify([]string{plan, "--dir", repo, "--data", data}, &out, &errOut)
 	if rc != 2 {
 		t.Fatalf("失败用例应使 task verify rc=2，得 %d\n%s", rc, out.String())
+	}
+	if !strings.Contains(out.String(), "受影响 1 / 共 2") || !strings.Contains(out.String(), "FAIL TC-002") ||
+		strings.Contains(out.String(), "PASS TC-001") {
+		t.Fatalf("验收门应只跑受影响用例: out=%s", out.String())
 	}
 	// --no-trace 逃生：只跑计划条目不跑 trace 门
 	out.Reset()

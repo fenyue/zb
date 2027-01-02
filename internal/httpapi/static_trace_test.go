@@ -131,6 +131,8 @@ func TestStaticTracePage(t *testing.T) {
 			"filteredItems", "renderFilter", "applyFilter", "clearFilters",
 			"data-lgst", "data-lgtt", "data-lgty", "data-lgclear", "筛出 ",
 			"'q='", "'st='", "'tt='", "'ty='", "提交前检查", "待处理留言", "上次进度",
+			// 切页签后按当前搜索/筛选重渲染测试用例列表（2027-01-01 修复）
+			"if (name === 'tests' && trace && currentId) renderTestList();",
 		} {
 			if !strings.Contains(sec, w) {
 				t.Errorf("pages.projects 段缺页面结构接线 %q", w)

@@ -250,8 +250,50 @@ func (s *Store) migrateSchema() error {
 				return fmt.Errorf("v%d→v6 建测试轮次表: %w", cur, err)
 			}
 		}
+		if cur < 7 {
+			// v6→v7：既有表加列（新库经 cur<4/cur<6 建表已带新列，先查
+			// PRAGMA table_info 跳过；重复执行幂等）。
+			for _, c := range []struct{ table, col, def string }{
+				{"testcases", "impact", "TEXT NOT NULL DEFAULT ''"},
+				{"testcases", "input_fp", "TEXT NOT NULL DEFAULT ''"},
+				{"test_runs", "changed_files", "TEXT NOT NULL DEFAULT ''"},
+				{"test_results", "input_fp", "TEXT NOT NULL DEFAULT ''"},
+			} {
+				exists, cerr := columnExistsTx(tx, c.table, c.col)
+				if cerr != nil {
+					return fmt.Errorf("v%d→v7 检查列 %s.%s: %w", cur, c.table, c.col, cerr)
+				}
+				if exists {
+					continue
+				}
+				if _, err := tx.Exec(`ALTER TABLE ` + c.table + ` ADD COLUMN ` + c.col + ` ` + c.def); err != nil {
+					return fmt.Errorf("v%d→v7 加列 %s.%s: %w", cur, c.table, c.col, err)
+				}
+			}
+		}
 		return setMetaTx(tx, "schema_version", schemaVersion)
 	})
+}
+
+// columnExistsTx 事务内查表列是否存在（PRAGMA table_info；表不存在返回 false）。
+func columnExistsTx(tx *sql.Tx, table, col string) (bool, error) {
+	rows, err := tx.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, ctype string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if strings.EqualFold(name, col) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 // ---- M3 保留策略（integrate 6e 消费；设计「配套收敛」+工程规范 3）----

@@ -130,8 +130,8 @@ func TestTraceRunIfExistsMigratesV5(t *testing.T) {
 	}
 	defer db.Close()
 	var ver string
-	if err := db.QueryRow(`SELECT value FROM meta WHERE key='schema_version'`).Scan(&ver); err != nil || ver != "6" {
-		t.Fatalf("schema_version=%q err=%v 期望 6", ver, err)
+	if err := db.QueryRow(`SELECT value FROM meta WHERE key='schema_version'`).Scan(&ver); err != nil || ver != "7" {
+		t.Fatalf("schema_version=%q err=%v 期望 7", ver, err)
 	}
 	var runs int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM test_runs`).Scan(&runs); err != nil || runs != 1 {

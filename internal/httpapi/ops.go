@@ -1003,10 +1003,12 @@ func (a *API) statsFullWindow(now time.Time) ([]string, string) {
 	return out, "full"
 }
 
-// statsSessCacheTTL 是 session 视图短 TTL 缓存窗口（前端分段读 4 段顺序
-// 请求在毫秒级到达，10s 足够复用同一次聚合；写操作后最迟 10s 可见）。
+// statsSessCacheTTL 是 session 视图缓存新鲜期。2027-01-01 10s→60s：全库
+// 聚合（125K model_usage / 167K tool_usage）冷算 1.4~6s，10s TTL 下几乎每
+// 次打开页面都在过期边沿重算；配合下方 stale-while-revalidate（过期先返
+// 旧值+后台刷新），60s 降低重算频率，数据最多滞后 ~TTL+一次刷新耗时。
 // 包级 var（非 const）供测试临时调大/恢复，消除墙钟依赖。
-var statsSessCacheTTL = 10 * time.Second
+var statsSessCacheTTL = 60 * time.Second
 
 // cloneStatRows 深拷行切片及行内 Models/Notes 切片（防调用方原地写
 // Models[0]/Notes[0] 污染缓存；Models 保持非 nil 契约）。
@@ -1030,23 +1032,112 @@ func cloneStatRows(rows []statRowJSON) []statRowJSON {
 // last_ts 取最近活跃日本地零点毫秒（排序键保持既有日粒度稳定不漂移；
 // v15 first_ts 已带真 started_at 时刻，仅作日期列展示小字不作排序）。
 // notes 从 anomalies 派生（问题/亮点，结构化非 LLM）。
-// 批量聚合（DaySessionsBulk 单次全库扫描）后按 dates 旧→新顺序合并；短
-// TTL 缓存供前端 limit/offset 分段复用（错误不缓存，返回切片副本防调用方
-// 原地改元素污染缓存；行内 Models/Notes 切片只读，Models 恒非 nil）。
+// 批量聚合（DaySessionsBulk 单次全库扫描）后按 dates 旧→新顺序合并；
+// 缓存策略（2027-01-01）：TTL 内直接复用；过期先返旧值副本并单飞触发后台
+// 刷新（stale-while-revalidate——高负载下冷算 2~6s 不再阻塞页面）；无缓存
+// （serve 刚起）时等待在飞计算（预热/其他首请求）并共享其结果与错误（同一
+// 批等待者只算一次、只失败一次，不各自串行重算）；否则自己同步算并返真实
+// 错误（首次错误不缓存）。返回始终是深拷贝，行内 Models 恒非 nil。
 func (a *API) statsSessionRows() ([]statRowJSON, string, error) {
 	a.statsSessMu.Lock()
-	defer a.statsSessMu.Unlock()
-	if !a.statsSessAt.IsZero() && time.Since(a.statsSessAt) < statsSessCacheTTL {
-		return cloneStatRows(a.statsSessRows), a.statsSessWindow, nil
+	// ① 已有缓存：新鲜直接返回；过期先返旧值并触发后台刷新（单飞）。
+	if !a.statsSessAt.IsZero() {
+		if time.Since(a.statsSessAt) >= statsSessCacheTTL && a.statsSessFlight == nil {
+			fl := &statsSessFlight{done: make(chan struct{})}
+			a.statsSessFlight = fl
+			go a.runStatsSessFlight(fl)
+		}
+		rows, window := cloneStatRows(a.statsSessRows), a.statsSessWindow
+		a.statsSessMu.Unlock()
+		return rows, window, nil
 	}
-	rows, window, err := a.computeStatsSessionRows()
-	if err != nil {
-		return nil, "", err
+	// ② 无缓存：已在飞（预热或并发首请求）→ 等同一个完成信号并共享结果/错误。
+	if fl := a.statsSessFlight; fl != nil {
+		a.statsSessMu.Unlock()
+		<-fl.done
+		if fl.err != nil {
+			return nil, "", fl.err
+		}
+		return cloneStatRows(fl.rows), fl.window, nil
 	}
-	a.statsSessRows = rows
-	a.statsSessWindow = window
-	a.statsSessAt = time.Now()
-	return cloneStatRows(rows), window, nil
+	// ③ 无缓存且无在飞：自己同步算（登记 flight 供并发请求共享）。
+	fl := &statsSessFlight{done: make(chan struct{})}
+	a.statsSessFlight = fl
+	a.statsSessMu.Unlock()
+	a.runStatsSessFlight(fl)
+	if fl.err != nil {
+		return nil, "", fl.err
+	}
+	return cloneStatRows(fl.rows), fl.window, nil
+}
+
+// statsSessFlight 一次在飞的会话统计聚合（启动预热/无缓存首算/过期后台刷新
+// 共用同一形态）：done 在结果落定（成功、失败或 panic 兜底）后关闭；成功时
+// rows/window 同写入 API 缓存；失败时 err 供同一批等待者共享。
+type statsSessFlight struct {
+	done   chan struct{}
+	rows   []statRowJSON
+	window string
+	err    error
+}
+
+// statsSessComputeFn 聚合计算间接层（测试注入计数/阻塞/失败/panic；生产恒
+// 指向 computeStatsSessionRows）。
+var statsSessComputeFn = func(a *API) ([]statRowJSON, string, error) {
+	return a.computeStatsSessionRows()
+}
+
+// runStatsSessFlight 同步执行一次在飞聚合并落定结果（调用方同步进入或
+// goroutine 进入均可）：panic 兜底归成 error（不带走 serve 进程）；成功写
+// 缓存 rows/window/At；失败时已有旧缓存（SWR 刷新失败）保留旧值并把
+// statsSessAt 后移（避免每请求重试），无缓存不写 At（首次失败不缓存，下次
+// 请求重试）；最后清 flight 并关闭 done 唤醒全部等待者。
+func (a *API) runStatsSessFlight(fl *statsSessFlight) {
+	var rows []statRowJSON
+	var window string
+	var err error
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("stats session 计算 panic: %v", r)
+			}
+		}()
+		rows, window, err = statsSessComputeFn(a)
+	}()
+	a.statsSessMu.Lock()
+	if err == nil {
+		a.statsSessRows = rows
+		a.statsSessWindow = window
+		a.statsSessAt = time.Now()
+	} else if !a.statsSessAt.IsZero() {
+		a.statsSessAt = time.Now() // 刷新失败：保留旧缓存，避免每请求重试
+		log.Printf("httpapi: 会话统计后台刷新失败（保留旧缓存）: %v", err)
+	} else {
+		log.Printf("httpapi: 会话统计计算失败（未缓存）: %v", err)
+	}
+	fl.rows, fl.window, fl.err = rows, window, err
+	if a.statsSessFlight == fl {
+		a.statsSessFlight = nil
+	}
+	close(fl.done)
+	a.statsSessMu.Unlock()
+}
+
+// prewarmStatsSession serve 启动预热（WithStatsPrewarm）：无缓存且无在飞时
+// 起一次与请求路径同形态的计算（早到请求等同一个 flight 复用其结果）；
+// 已有缓存或在飞则直接返回。
+func (a *API) prewarmStatsSession() {
+	go func() {
+		a.statsSessMu.Lock()
+		if !a.statsSessAt.IsZero() || a.statsSessFlight != nil {
+			a.statsSessMu.Unlock()
+			return
+		}
+		fl := &statsSessFlight{done: make(chan struct{})}
+		a.statsSessFlight = fl
+		a.statsSessMu.Unlock()
+		a.runStatsSessFlight(fl)
+	}()
 }
 
 // computeStatsSessionRows 是无缓存的 session 视图聚合内核（单次 DaySessionsBulk）。

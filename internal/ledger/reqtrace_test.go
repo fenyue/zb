@@ -252,19 +252,34 @@ func TestTraceIntake(t *testing.T) {
 	}
 }
 
-// TestTraceGateState：无门状态判未通过；通过门在 git 指纹失败时 fail-open。
+// TestTraceGateState：回归门按用例新鲜度判定（REQ-036）：未跑/未记录指纹
+// 拒绝；git 异常 fail-open 放行；门状态 meta 仅作展示不参与判定。
 func TestTraceGateState(t *testing.T) {
 	st, _, root := newTestStore(t)
 	rid, _ := st.AddReq("门", "", "", "", "")
-	_, _ = st.AddTest(rid, "用例", "auto", "true", "rc=0")
-	enforced, ok, _ := st.TraceGateVerdict(root)
-	if !enforced || ok {
-		t.Fatalf("无门状态应 enforced 且未通过: enforced=%v ok=%v", enforced, ok)
+	tid, _ := st.AddTest(rid, "用例", "auto", "true", "rc=0")
+	enforced, ok, reason := st.TraceGateVerdict(root)
+	if !enforced || ok || !strings.Contains(reason, "未通过") {
+		t.Fatalf("未跑用例应 enforced 且未通过: enforced=%v ok=%v reason=%q", enforced, ok, reason)
 	}
+	// 写通过门展示态不改变新鲜度判定（用例仍 pending）
 	if err := st.SetTraceGate("fp", "pass", "", 1, 0); err != nil {
 		t.Fatal(err)
 	}
-	// 非 git 目录取指纹失败 → fail-open（不拦）
+	enforced, ok, _ = st.TraceGateVerdict(root)
+	if !enforced || ok {
+		t.Fatalf("门展示态不应让未跑用例放行: enforced=%v ok=%v", enforced, ok)
+	}
+	// 用例标 pass 且记了指纹，但非 git 目录算不出当前指纹 → fail-open（不拦）
+	if err := st.RecordTestRun(&TestRun{
+		Scope: RunScopeAffected, Trigger: TriggerCLI, Total: 1, Pass: 1,
+		Results: []TestResult{{TestID: tid, ReqID: rid, Status: TestStatusPass, InputFP: "fp-x"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, uerr := st.UpdateTest(tid, TestUpdate{Impact: "work.txt", HasImpact: true}); uerr != nil {
+		t.Fatal(uerr)
+	}
 	enforced, ok, _ = st.TraceGateVerdict(root)
 	if enforced && !ok {
 		t.Fatal("git 指纹失败时应 fail-open 放行")

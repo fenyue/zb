@@ -146,7 +146,7 @@ func TestTracePageEndpoint(t *testing.T) {
 	if err := json.Unmarshal(body, &page); err != nil {
 		t.Fatalf("decode page: %v", err)
 	}
-	if page.ID != seed.id || page.SchemaVersion != "6" || page.Error != "" || page.Root == "" {
+	if page.ID != seed.id || page.SchemaVersion != "7" || page.Error != "" || page.Root == "" {
 		t.Fatalf("顶层字段不对: id=%s schema=%s err=%q root=%q", page.ID, page.SchemaVersion, page.Error, page.Root)
 	}
 	if len(page.Reqs) != 2 || len(page.Bugs) != 0 {
@@ -651,8 +651,8 @@ func TestTraceOldVersionHint(t *testing.T) {
 		if page.Runs == nil || page.Tests == nil {
 			t.Fatalf("升级后空值应为空数组非 null: %+v", page)
 		}
-		if ver := traceSchemaVersion(t, dbPath); ver != "6" {
-			t.Fatalf("页面请求后 schema_version=%s 期望 6", ver)
+		if ver := traceSchemaVersion(t, dbPath); ver != "7" {
+			t.Fatalf("页面请求后 schema_version=%s 期望 7", ver)
 		}
 	})
 	t.Run("只读则给升级提示", func(t *testing.T) {

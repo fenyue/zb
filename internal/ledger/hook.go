@@ -302,6 +302,32 @@ func OpenExisting(dataDir, root string) (*Store, error) {
 	return s, nil
 }
 
+// openExistingHookBounded hook 限时路径打开已存在库：不触发 schema 自动迁移
+// （迁移写锁窗 cliLockTimeout 4s 会击穿 hook 预算；旧 schema 无新表由调用方
+// 按缺表降级），SQLite busy_timeout 由调用方给定（与 .lock 等待窗同源）。
+func openExistingHookBounded(dataDir, root string, busyMs int) (*Store, error) {
+	dbPath := DBPath(dataDir, root)
+	if !fileExists(dbPath) {
+		return nil, os.ErrNotExist
+	}
+	db, err := sql.Open("sqlite", dsnRWBusy(dbPath, busyMs))
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(2)
+	s := &Store{dbPath: dbPath, root: CanonicalRoot(root), db: db}
+	var got string
+	if err := db.QueryRow(`SELECT value FROM meta WHERE key='project_root'`).Scan(&got); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("读 meta.project_root: %w", err)
+	}
+	if got != s.root {
+		db.Close()
+		return nil, fmt.Errorf("%w: 库内 %s != 请求 %s", ErrProjectMismatch, got, s.root)
+	}
+	return s, nil
+}
+
 // RecordHookEvent hook 自动入库（commit 或 deploy 二选一）：项目无台账库
 // 返回 nil（静默——台账未建不产生副作用）；锁排队超时上抛 ErrLockTimeout
 // 由进程壳 stderr 一行放弃（fail-open）。

@@ -82,16 +82,28 @@ type API struct {
 	latMu         sync.Mutex          // latStore 懒打开互斥（handler 并发）
 	latStore      *store.LatencyStore // 耗时明细库句柄（懒打开，见 latency.go latencyStore）
 	statusbarAsar string              // 状态条 asar 路径覆盖（状态条 state 端点；空=每请求 DefaultAsarPath 现探测）
-	// statsSessionRows 短 TTL 缓存（/sessions 前端按 limit/offset 分段顺序
-	// 拉取复用同一次聚合；错误不缓存；返回切片副本防调用方原地修改污染缓存）。
+	// statsSessionRows 短 TTL 缓存 + stale-while-revalidate（/sessions 前端按
+	// limit/offset 分段顺序拉取复用同一次聚合；错误不缓存；返回切片副本防
+	// 调用方原地修改污染缓存）。statsSessFlight=在飞计算（过期后台刷新、
+	// 无缓存首算、启动预热共用同一次计算：完成信号与结果/错误都在 flight
+	// 上，同一批等待者共享结果或同一次失败，不各自串行重算）；statsPrewarm=
+	// New 末尾触发一次后台预热（serve 启动用）。
 	statsSessMu     sync.Mutex
 	statsSessAt     time.Time
 	statsSessRows   []statRowJSON
 	statsSessWindow string
+	statsSessFlight *statsSessFlight
+	statsPrewarm    bool
 }
 
 // Option 是 New 的可选配置。
 type Option func(*API)
+
+// WithStatsPrewarm 让 New 在解析完 ZCode db 路径后异步预热一次会话统计缓存
+// （serve 启动时传；测试不传=零额外 goroutine）。
+func WithStatsPrewarm() Option {
+	return func(a *API) { a.statsPrewarm = true }
+}
 
 // WithZCodeDB 覆盖 ZCode db 缺省路径（测试注入 fixture 用）；显式空串
 // 保留空（直查端点恒 500），New 不再回落 UserHomeDir 缺省。
@@ -150,6 +162,9 @@ func New(s *store.Store, version, tokenFile string, opts ...Option) *API {
 		if home, err := os.UserHomeDir(); err == nil {
 			a.zcodeDB = filepath.Join(home, ".zcode", "cli", "db", "db.sqlite")
 		}
+	}
+	if a.statsPrewarm && strings.TrimSpace(a.zcodeDB) != "" {
+		a.prewarmStatsSession()
 	}
 	return a
 }

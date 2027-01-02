@@ -11,11 +11,15 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"sort"
 	"time"
+
+	"zb/internal/guard"
 )
 
 const (
@@ -134,12 +138,27 @@ func saveHintSeen(path string, st hintSeenState) error {
 	return nil
 }
 
+// hintDedupKey 单条 hint 的去重身份键：ID + 规则指纹（Signature/Context/
+// On/Tool 短哈希）。同 ID 的两条不同规则（种子/用户自定义撞 ID）各有独立
+// 发射额度，不再互相吞掉计数（tester 2026-12-18 F4：A 发 2 次后 B 永静默）。
+// 各字段先各自 sha256 再喂外层哈希（定长分帧）：字段内嵌分隔符时不同
+// 组合不会拼出同一串（tester 2027-01-02 P3-2）。
+func hintDedupKey(h guard.Hint) string {
+	hsh := sha256.New()
+	for _, f := range []string{h.Signature, h.Context, h.On, h.Tool} {
+		s := sha256.Sum256([]byte(f))
+		hsh.Write(s[:])
+	}
+	return h.ID + hintSeenKeySep + hex.EncodeToString(hsh.Sum(nil)[:4])
+}
+
 // hintAllowEmit 去重门：true=本次应发射（状态计数+1 落盘）；false=已达
-// 上限应静默。读侧任何错误按空状态（发射）；写侧失败不回滚已放行的发射
-// 决策（fail-open：宁可多发射，禁漏注入）。
-func hintAllowEmit(path, sessionID, hintID string) bool {
+// 上限应静默。hintKey 传 hintDedupKey(h)（含规则指纹，同 ID 双规则不互吞）。
+// 读侧任何错误按空状态（发射）；写侧失败不回滚已放行的发射决策
+// （fail-open：宁可多发射，禁漏注入）。
+func hintAllowEmit(path, sessionID, hintKey string) bool {
 	st := loadHintSeen(path)
-	key := sessionID + hintSeenKeySep + hintID
+	key := sessionID + hintSeenKeySep + hintKey
 	// 未过期且已达上限→抑制；过期条目不抑制（重置计数，落盘时顺带清理）。
 	if e, ok := st.Entries[key]; ok && !hintSeenExpired(e) && e.Count >= hintSeenMaxEmit {
 		return false

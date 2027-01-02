@@ -117,7 +117,7 @@ func TestInstallFakeHomeMergeAndIdempotent(t *testing.T) {
 	}
 	// 本 exe hook 形态：type/process 三字段 + 模板变量。
 	mine := groups[1].(map[string]any)["hooks"].([]any)[0].(map[string]any)
-	if mine["command"] != exe || mine["type"] != "process" || mine["timeoutMs"] != float64(5000) {
+	if mine["command"] != exe || mine["type"] != "process" || mine["timeoutMs"] != float64(hookTimeoutMs) {
 		t.Fatalf("本 exe hook 形态不符: %v", mine)
 	}
 	args := mine["args"].([]any)
@@ -613,7 +613,7 @@ func TestInstallPreToolUseGuard(t *testing.T) {
 		t.Fatalf("matcher 必须等于 guardMatcher 常量（2026-11-26 批次 E 负向排除只读工具），得 %v", g["matcher"])
 	}
 	hm := g["hooks"].([]any)[0].(map[string]any)
-	if hm["command"] != exe || hm["type"] != "process" || hm["timeoutMs"] != float64(5000) {
+	if hm["command"] != exe || hm["type"] != "process" || hm["timeoutMs"] != float64(hookTimeoutMs) {
 		t.Fatalf("PreToolUse hook 形态不符: %v", hm)
 	}
 	args := hm["args"].([]any)
@@ -941,7 +941,7 @@ func writeJSON(t *testing.T, path string, m map[string]any) {
 }
 
 // assertUserPromptSubmitSteerOnly 断言 UserPromptSubmit 上本 exe 恰 steer
-// 一条（他人条目不计）、形态正确（同 exe、process、timeoutMs 5000；args 恰
+// 一条（他人条目不计）、形态正确（同 exe、process、timeoutMs=hookTimeoutMs；args 恰
 // [steer] 无 --data；无 matcher 组形态）——2026-11-26 缓存提醒 stale／上下
 // 文守卫 ctxguard 退役后本 exe 在该事件仅此一个挂点。
 func assertUserPromptSubmitSteerOnly(t *testing.T, cfg map[string]any, exe string) {
@@ -962,7 +962,7 @@ func assertUserPromptSubmitSteerOnly(t *testing.T, cfg map[string]any, exe strin
 		t.Fatalf("UserPromptSubmit 组不应有 matcher（SessionStart 同款无 matcher 形态），得 %v", g["matcher"])
 	}
 	hm := g["hooks"].([]any)[0].(map[string]any)
-	if hm["command"] != exe || hm["type"] != "process" || hm["timeoutMs"] != float64(5000) {
+	if hm["command"] != exe || hm["type"] != "process" || hm["timeoutMs"] != float64(hookTimeoutMs) {
 		t.Fatalf("steer hook 形态不符: %v", hm)
 	}
 	if args := hm["args"].([]any); len(args) != 1 || args[0] != "steer" {
@@ -1157,7 +1157,7 @@ func TestInstallPreToolUseMixedGroupKeepsMatcher(t *testing.T) {
 		t.Fatalf("他人 hook 应逐字保留: %v", other)
 	}
 	mine := hs[1].(map[string]any)
-	if mine["command"] != exe || mine["timeoutMs"] != float64(5000) {
+	if mine["command"] != exe || mine["timeoutMs"] != float64(hookTimeoutMs) {
 		t.Fatalf("自家 hook 应原位更新: %v", mine)
 	}
 	if args := mine["args"].([]any); args[2] != data {

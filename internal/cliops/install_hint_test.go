@@ -52,7 +52,7 @@ func TestInstallPostToolUseMerged(t *testing.T) {
 		t.Fatalf("posttool 条目应无 matcher（全工具触发，内部自判命中），得 %v", g["matcher"])
 	}
 	hm := g["hooks"].([]any)[0].(map[string]any)
-	if hm["command"] != exe || hm["type"] != "process" || hm["timeoutMs"] != float64(5000) {
+	if hm["command"] != exe || hm["type"] != "process" || hm["timeoutMs"] != float64(hookTimeoutMs) {
 		t.Fatalf("PostToolUse hook 形态不符: %v", hm)
 	}
 	args := hm["args"].([]any)

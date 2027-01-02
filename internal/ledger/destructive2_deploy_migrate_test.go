@@ -357,11 +357,11 @@ func d2AssertMigratedRealCopy(t *testing.T, dataDir, root, dbPath, wantVersion s
 	}
 	if st.MigrateErr() != nil {
 		st.Close()
-		t.Fatalf("OpenExisting 迁移 %s→6 失败: %v", wantVersion, st.MigrateErr())
+		t.Fatalf("OpenExisting 迁移 %s→7 失败: %v", wantVersion, st.MigrateErr())
 	}
-	if v, _ := st.MetaValue("schema_version"); v != "6" {
+	if v, _ := st.MetaValue("schema_version"); v != "7" {
 		st.Close()
-		t.Fatalf("迁移后 schema_version=%q 期望 6", v)
+		t.Fatalf("迁移后 schema_version=%q 期望 7", v)
 	}
 	d2CheckTables(t, st, "test_runs", "test_results", "idx_test_results_req", "idx_events_item")
 	if err := st.Close(); err != nil {
@@ -390,7 +390,7 @@ func d2AssertMigratedRealCopy(t *testing.T, dataDir, root, dbPath, wantVersion s
 		st2.Close()
 		t.Fatalf("二次打开 MigrateErr=%v 期望 nil", st2.MigrateErr())
 	}
-	if v, _ := st2.MetaValue("schema_version"); v != "6" {
+	if v, _ := st2.MetaValue("schema_version"); v != "7" {
 		st2.Close()
 		t.Fatalf("二次打开版本=%q", v)
 	}
@@ -570,8 +570,8 @@ func TestDestructive2MigrateConcurrentReaders(t *testing.T) {
 		t.Log("[OBS-P3] 并发读 goroutine 未完成任何一轮读（迁移过快未重叠），结束态仍已校验")
 	}
 	for i, c := range list {
-		if v := d2MetaValue(t, c.dbPath, "schema_version"); v != "6" {
-			t.Errorf("拷贝[%d] 迁移后版本=%q 期望 6", i, v)
+		if v := d2MetaValue(t, c.dbPath, "schema_version"); v != "7" {
+			t.Errorf("拷贝[%d] 迁移后版本=%q 期望 7", i, v)
 		}
 		counts := d2TableCounts(t, c.dbPath)
 		if counts["events"] != 2 || counts["trace_intakes"] != 1 {

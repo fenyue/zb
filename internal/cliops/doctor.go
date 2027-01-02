@@ -966,12 +966,12 @@ func (r *DoctorReport) addCheckStopHookTimeout(cfg map[string]any, existed bool,
 	r.add(stopHookItemName, StatusPass, fmt.Sprintf("生效超时 ≥%v（%d 条）", need, len(entries)))
 }
 
-// stopHookTimeoutFix 是超时偏小的修法，按 install 的事实写：Stop 走
-// upsertEventHookArgs，对已存在的条目原样保留、不改写 timeoutMs——重跑
-// zb install 修不好（TestDoctorStopHookTimeout 钉住该事实）。
+// stopHookTimeoutFix 是超时偏小的修法：Stop 走 upsertEventHookArgs，2027-01-01
+// 起命中已存在条目时会把 timeoutMs 同步为当前 hookTimeoutMs（用户追加
+// args 保留），重跑 zb install 即可修复（TestDoctorStopHookTimeout 钉住）。
 func stopHookTimeoutFix(need time.Duration) string {
-	return fmt.Sprintf("把该条 timeoutMs 手动改回 %d，或 zb uninstall 后重新 zb install"+
-		"（install 重跑不修此项；卸载重装会把本 exe 各 hook 条目的自定义参数重置为默认）", need.Milliseconds())
+	return fmt.Sprintf("重跑 zb install（会把本 exe Stop 条目的 timeoutMs 同步为当前默认 %d，保留自定义 args）；"+
+		"也可手动把该条 timeoutMs 改回 %d", need.Milliseconds(), need.Milliseconds())
 }
 
 // ---- 默认端口 7900 占用态检查 ----

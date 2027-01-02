@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // syncOpenLib 独立假根库（每调用全新 dataDir+root）。
@@ -287,7 +288,7 @@ func TestSyncLWW(t *testing.T) {
 	if _, err := c.AddReq("C 新版", "", "void", "", ""); err != nil {
 		t.Fatalf("C AddReq: %v", err)
 	}
-	fixUpdatedAt(t, c, "REQ-001", "2027-01-01T00:00:00.000000000Z")
+	fixUpdatedAt(t, c, "REQ-001", time.Now().UTC().Add(24*time.Hour).Format("2006-01-02T15:04:05.000000000Z07:00"))
 	stats2, err := ApplySync(c, strings.NewReader(payload))
 	if err != nil {
 		t.Fatalf("ApplySync(轻): %v", err)

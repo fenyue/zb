@@ -49,8 +49,12 @@ func TestHookStopProbeBudgetSlowGit(t *testing.T) {
 		t.Fatalf("假 git 未生效（两探测各受 %v 单步硬限应 ≥%v），实耗 %v——夹具失效",
 			cpHookPlanTimeout, floor, el)
 	}
-	if el >= stopProbeBudget {
-		t.Fatalf("链内总耗时应 < 内部总预算 %v，实耗 %v", stopProbeBudget, el)
+	if el >= stopProbeBudget+stopOutputReserve {
+		// 内部预算 7.2s 由 hookStopRun 内 t0 起表；本断言 t0 在壳外（stdin 解析
+		// 与调度抖动计入），紧贴 stopProbeBudget 的边沿在负载下会假红（实测
+		// 7.228s vs 7.2s）。按注册超时 8s（内部预算+输出余量）作红线。
+		t.Fatalf("链总耗时应 < 注册超时 %v（内部预算 %v + 输出余量），实耗 %v",
+			stopProbeBudget+stopOutputReserve, stopProbeBudget, el)
 	}
 	// 机械态是否落库取决于进入时的剩余预算（开库耗时随机器负载浮动）：
 	// 预算不足=设计内降级（零新增）；落库则字段必须零值（探测被硬限收口）。

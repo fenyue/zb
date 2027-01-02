@@ -373,7 +373,7 @@ func RunApproval(dbPath, sessionID, stdinFinal string, stderr io.Writer) (blocke
 // reason（任一先拦都会触发熔断，后面的就再没机会说）。queryTurnFn 失败时
 // 双门/拍板无结论：非锁错误（如缺 session_input）空响应独立探测照跑；库锁
 // 错误直接放行（锁住时空响应探测也读不到，再等一轮 busy_timeout 会越过
-// Stop 链 4.2s 内部预算逼近 5s 注册超时）。空响应探测自身失败/panic 只丢
+// Stop 链 7.2s 内部预算逼近 8s 注册超时）。空响应探测自身失败/panic 只丢
 // 该段，不影响已命中的双门/拍板。返回空=放行；任何异常/panic fail-open。
 func RunGates(dbPath, sessionID, stdinFinal string, stderr io.Writer) (reason string) {
 	defer func() {
@@ -415,7 +415,8 @@ func isLockError(err error) bool {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "database is locked") || strings.Contains(msg, "sqlite_busy")
+	return strings.Contains(msg, "database is locked") || strings.Contains(msg, "database table is locked") ||
+		strings.Contains(msg, "sqlite_busy") || strings.Contains(msg, "sqlite_locked")
 }
 
 // gateEmptyReply 空响应守卫的隔离调用壳：探测自身任何失败/panic 只归成空段

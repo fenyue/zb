@@ -36,7 +36,9 @@ CREATE TABLE IF NOT EXISTS testcases (
   last_run    TEXT NOT NULL DEFAULT '',
   last_commit TEXT NOT NULL DEFAULT '',
   created_at  TEXT NOT NULL,
-  updated_at  TEXT NOT NULL
+  updated_at  TEXT NOT NULL,
+  impact      TEXT NOT NULL DEFAULT '',
+  input_fp    TEXT NOT NULL DEFAULT ''
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS idx_testcases_req ON testcases(req_id);
 CREATE TABLE IF NOT EXISTS snapshots (
@@ -100,12 +102,16 @@ type TestCase struct {
 	LastCommit string `json:"last_commit"`
 	CreatedAt  string `json:"created_at"`
 	UpdatedAt  string `json:"updated_at"`
+	// Impact 影响点（逗号/换行分隔：相对路径/glob 或 Go 包）；空=从 cmd 推导。
+	Impact string `json:"impact"`
+	// InputFP 最近一次运行通过时的输入指纹（新鲜度判定用；空=未记录）。
+	InputFP string `json:"input_fp"`
 }
 
 // TestUpdate 用例更新字段子集（零值=不改）。
 type TestUpdate struct {
-	Title, Kind, Cmd, Expect             string
-	HasTitle, HasKind, HasCmd, HasExpect bool
+	Title, Kind, Cmd, Expect, Impact                string
+	HasTitle, HasKind, HasCmd, HasExpect, HasImpact bool
 }
 
 // TraceReq 状态快照里的需求行（带用例统计）。
@@ -251,9 +257,9 @@ func (s *Store) UpdateTest(id string, u TestUpdate) (bool, error) {
 	changed := false
 	err := s.writeTx(cliLockTimeout, "", func(tx *sql.Tx) error {
 		var cur TestCase
-		err := tx.QueryRow(`SELECT id,req_id,title,kind,cmd,expect,status,last_run,last_commit,created_at,updated_at
+		err := tx.QueryRow(`SELECT id,req_id,title,kind,cmd,expect,status,last_run,last_commit,created_at,updated_at,impact,input_fp
 			FROM testcases WHERE id=?`, id).Scan(&cur.ID, &cur.ReqID, &cur.Title, &cur.Kind, &cur.Cmd,
-			&cur.Expect, &cur.Status, &cur.LastRun, &cur.LastCommit, &cur.CreatedAt, &cur.UpdatedAt)
+			&cur.Expect, &cur.Status, &cur.LastRun, &cur.LastCommit, &cur.CreatedAt, &cur.UpdatedAt, &cur.Impact, &cur.InputFP)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: 用例 %s 不存在", os.ErrInvalid, id)
 		}
@@ -275,6 +281,9 @@ func (s *Store) UpdateTest(id string, u TestUpdate) (bool, error) {
 				cur.Expect = "rc=0"
 			}
 		}
+		if u.HasImpact {
+			cur.Impact = strings.TrimSpace(u.Impact)
+		}
 		if cur.Title == "" {
 			return fmt.Errorf("%w: title 不得为空", os.ErrInvalid)
 		}
@@ -282,13 +291,13 @@ func (s *Store) UpdateTest(id string, u TestUpdate) (bool, error) {
 			return fmt.Errorf("%w: auto 用例必须给 cmd", os.ErrInvalid)
 		}
 		now := nowRFC3339()
-		if _, err := tx.Exec(`UPDATE testcases SET title=?,kind=?,cmd=?,expect=?,updated_at=? WHERE id=?`,
-			cur.Title, cur.Kind, cur.Cmd, cur.Expect, now, id); err != nil {
+		if _, err := tx.Exec(`UPDATE testcases SET title=?,kind=?,cmd=?,expect=?,impact=?,updated_at=? WHERE id=?`,
+			cur.Title, cur.Kind, cur.Cmd, cur.Expect, cur.Impact, now, id); err != nil {
 			return err
 		}
 		changed = true
 		payload, _ := json.Marshal(map[string]any{
-			"op": "update", "title": cur.Title, "kind": cur.Kind, "cmd": cur.Cmd, "expect": cur.Expect,
+			"op": "update", "title": cur.Title, "kind": cur.Kind, "cmd": cur.Cmd, "expect": cur.Expect, "impact": cur.Impact,
 		})
 		_, err = insertEventTx(tx, now, "test_update", id, "", "cli", id,
 			fmt.Sprintf("testupdate:%s:%d", id, time.Now().UnixNano()), string(payload))
@@ -300,11 +309,11 @@ func (s *Store) UpdateTest(id string, u TestUpdate) (bool, error) {
 // GetTest 单条用例（不存在返回 nil,nil）。
 func (s *Store) GetTest(id string) (*TestCase, error) {
 	id = strings.ToUpper(strings.TrimSpace(id))
-	row := s.db.QueryRow(`SELECT id,req_id,title,kind,cmd,expect,status,last_run,last_commit,created_at,updated_at
+	row := s.db.QueryRow(`SELECT id,req_id,title,kind,cmd,expect,status,last_run,last_commit,created_at,updated_at,impact,input_fp
 		FROM testcases WHERE id=?`, id)
 	var t TestCase
 	err := row.Scan(&t.ID, &t.ReqID, &t.Title, &t.Kind, &t.Cmd, &t.Expect, &t.Status,
-		&t.LastRun, &t.LastCommit, &t.CreatedAt, &t.UpdatedAt)
+		&t.LastRun, &t.LastCommit, &t.CreatedAt, &t.UpdatedAt, &t.Impact, &t.InputFP)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -316,7 +325,7 @@ func (s *Store) GetTest(id string) (*TestCase, error) {
 
 // ListTests 用例清单：reqID 空=全量；按 id 升序。
 func (s *Store) ListTests(reqID string) ([]TestCase, error) {
-	q := `SELECT id,req_id,title,kind,cmd,expect,status,last_run,last_commit,created_at,updated_at FROM testcases`
+	q := `SELECT id,req_id,title,kind,cmd,expect,status,last_run,last_commit,created_at,updated_at,impact,input_fp FROM testcases`
 	args := []any{}
 	if rid := strings.ToUpper(strings.TrimSpace(reqID)); rid != "" {
 		q += ` WHERE req_id=?`
@@ -332,7 +341,7 @@ func (s *Store) ListTests(reqID string) ([]TestCase, error) {
 	for rows.Next() {
 		var t TestCase
 		if err := rows.Scan(&t.ID, &t.ReqID, &t.Title, &t.Kind, &t.Cmd, &t.Expect, &t.Status,
-			&t.LastRun, &t.LastCommit, &t.CreatedAt, &t.UpdatedAt); err != nil {
+			&t.LastRun, &t.LastCommit, &t.CreatedAt, &t.UpdatedAt, &t.Impact, &t.InputFP); err != nil {
 			return nil, err
 		}
 		out = append(out, t)

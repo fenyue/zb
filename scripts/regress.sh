@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# scripts/regress.sh — 验收前回归门：执行台账库中全部 auto 用例（zb trace run）。
-# 数据在项目台账库 <data>/ledger/<pid>.db；任一 auto 用例失败 exit 2。
+# scripts/regress.sh — 验收前回归门：执行台账库中受影响的 auto 用例（zb trace run
+# 默认只跑受影响用例，--full 显式全量）。任一 auto 用例失败 exit 2。
 #
-# 用法: bash scripts/regress.sh [--only TC-001,TC-002] [--req REQ-001] [--timeout 120s]
+# 用法: bash scripts/regress.sh [--only TC-001,TC-002] [--req REQ-001] [--full] [--timeout 120s]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
