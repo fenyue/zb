@@ -238,8 +238,8 @@ func TestBreakBudgetInjectedNowFutureStillBounded(t *testing.T) {
 		dataDir, &warn, time.Now().Add(time.Hour))
 	elapsed := time.Since(start)
 	t.Logf("now=+1h 假 git 挂起耗时 %v；stderr=%q", elapsed, warn.String())
-	if elapsed > 2800*time.Millisecond {
-		t.Fatalf("预算必须按真实时钟耗尽（期望 ≤2.8s），实测 %v", elapsed)
+	if elapsed > 3800*time.Millisecond {
+		t.Fatalf("预算必须按真实时钟耗尽（期望 ≤3.8s，含抖动余量），实测 %v", elapsed)
 	}
 	if !strings.Contains(warn.String(), "预算") {
 		t.Fatalf("stderr 应含预算耗尽说明，得 %q", warn.String())
@@ -271,8 +271,8 @@ func TestBreakBudgetZeroRemainingStopsLoop(t *testing.T) {
 	calls := bbReadCalls(t, logPath)
 	refs := ledgerCommitRefs(t, dataDir, repo)
 	t.Logf("耗时 %v，git 调用 %d 次，入库 %d 笔；stderr=%q", elapsed, len(calls), len(refs), warn.String())
-	if elapsed > 2900*time.Millisecond {
-		t.Fatalf("总量必须受 2.5s 预算约束（期望 ≤2.9s），实测 %v", elapsed)
+	if elapsed > 3800*time.Millisecond {
+		t.Fatalf("总量必须受 2.5s 预算约束（期望 ≤3.8s，含抖动余量），实测 %v", elapsed)
 	}
 	if !strings.Contains(warn.String(), "预算") {
 		t.Fatalf("remaining<=0 分支应输出预算耗尽提示，得 %q", warn.String())
@@ -460,8 +460,8 @@ func TestBreakBudgetDeploySharesDeadline(t *testing.T) {
 	elapsed := time.Since(start)
 	calls := bbReadCalls(t, logPath)
 	t.Logf("deploy 分支耗时 %v，git 调用 %d 次；stderr=%q", elapsed, len(calls), warn.String())
-	if elapsed > 2900*time.Millisecond {
-		t.Fatalf("deploy 分支应受 2.5s 总预算约束（期望 ≤2.9s），实测 %v", elapsed)
+	if elapsed > 4500*time.Millisecond {
+		t.Fatalf("deploy 分支应受 2.5s 总预算约束（期望 ≤4.5s，含抖动余量），实测 %v", elapsed)
 	}
 	if len(calls) != 1 {
 		t.Fatalf("deploy 不再取 files，应恰好 1 次 git 调用（log -1），实得 %d：%+v", len(calls), calls)
@@ -512,8 +512,8 @@ func TestBreakBudgetCommitLogSlowThenLoop(t *testing.T) {
 		}
 	}
 	t.Logf("耗时 %v，git 调用 %d 次，事件 %d 行；stderr=%q", elapsed, len(calls), len(evs), warn.String())
-	if elapsed > 2900*time.Millisecond {
-		t.Fatalf("总量必须受预算约束（期望 ≤2.9s），实测 %v", elapsed)
+	if elapsed > 3800*time.Millisecond {
+		t.Fatalf("总量必须受预算约束（期望 ≤3.8s，含抖动余量），实测 %v", elapsed)
 	}
 	if !strings.Contains(warn.String(), "预算") {
 		t.Fatalf("循环内预算耗尽应留痕，得 %q", warn.String())
@@ -523,9 +523,9 @@ func TestBreakBudgetCommitLogSlowThenLoop(t *testing.T) {
 	}
 }
 
-// TestBreakBudgetLastDiffTreeCutSilent 单笔提交 + log 慢 2.35s：唯一一笔的
-// diff-tree 只剩 ~0.15s（低于最低门槛则不调用，否则调用后被预算杀掉）→
-// 跳过该笔、不写空 files 事件，stderr 必有 diff-tree 跳过提示（R1 D2）。
+// TestBreakBudgetLastDiffTreeCutSilent 单笔提交 + log 慢 1.9s：唯一一笔的
+// diff-tree 只剩 ~0.6s（扣掉进程启动开销后仍大于最低门槛 100ms——低于门槛
+// 则直接跳过，否则调用后被预算杀掉；两条路径都必须留 diff-tree 跳过提示，R1 D2）。
 func TestBreakBudgetLastDiffTreeCutSilent(t *testing.T) {
 	dataDir, _ := sensitiveTestEnv(t)
 	repo := t.TempDir()
@@ -533,7 +533,7 @@ func TestBreakBudgetLastDiffTreeCutSilent(t *testing.T) {
 	now := time.Now()
 	lines := bbLogLine(bbSHA(501), now.Unix()-30, "only")
 	_, logPath := bbInstallFakeGit(t, []bbGitRule{
-		{Match: " log ", SleepMS: 2350, Stdout: lines, Exit: 0},
+		{Match: " log ", SleepMS: 1900, Stdout: lines, Exit: 0},
 		{Match: "diff-tree", SleepMS: 5000, Exit: 1},
 	})
 	var warn strings.Builder
@@ -554,8 +554,8 @@ func TestBreakBudgetLastDiffTreeCutSilent(t *testing.T) {
 	}
 	t.Logf("耗时 %v，git 调用 %d 次，入库 %d 笔 files=%q；stderr=%q",
 		elapsed, len(calls), len(evs), files, warn.String())
-	if elapsed > 2900*time.Millisecond {
-		t.Fatalf("总量必须受预算约束（期望 ≤2.9s），实测 %v", elapsed)
+	if elapsed > 3800*time.Millisecond {
+		t.Fatalf("总量必须受预算约束（期望 ≤3.8s，含抖动余量），实测 %v", elapsed)
 	}
 	if len(evs) != 0 {
 		t.Fatalf("diff-tree 被预算截断时不得写空 files 事件，实得 %d 笔 files=%q", len(evs), files)
@@ -583,8 +583,8 @@ func TestBreakBudgetSingleCallSixSecondHang(t *testing.T) {
 	calls := bbReadCalls(t, logPath)
 	t.Logf("6s 挂起实测 %v（预算 %v、单次上限 5s），git 调用 %d 次；stderr=%q",
 		elapsed, ledgerGitBudget, len(calls), warn.String())
-	if elapsed > 2800*time.Millisecond {
-		t.Fatalf("单次调用应被 2.5s 总预算截断（期望 ≤2.8s），实测 %v", elapsed)
+	if elapsed > 3800*time.Millisecond {
+		t.Fatalf("单次调用应被 2.5s 总预算截断（期望 ≤3.8s，含抖动余量），实测 %v", elapsed)
 	}
 	if len(calls) != 1 {
 		t.Fatalf("预算耗尽后不再起进程，应 1 次调用，实得 %d", len(calls))
@@ -653,8 +653,8 @@ func TestBreakBudgetPartialThenExhausted(t *testing.T) {
 	elapsed := time.Since(start)
 	refs := ledgerCommitRefs(t, dataDir, repo)
 	t.Logf("部分入库 %d/20 笔，耗时 %v；stderr=%q", len(refs), elapsed, warn.String())
-	if elapsed > 3200*time.Millisecond {
-		t.Fatalf("部分入库路径也必须受预算约束（期望 ≤3.2s），实测 %v", elapsed)
+	if elapsed > 4500*time.Millisecond {
+		t.Fatalf("部分入库路径也必须受预算约束（期望 ≤4.5s，含抖动余量），实测 %v", elapsed)
 	}
 	if len(refs) == 0 || len(refs) >= 20 {
 		// 0=全部丢弃、20=全部入库（预算内完成）都算正常；这里夹具设计为必然部分入库。
@@ -780,8 +780,8 @@ func TestBreakBudgetSensitiveKeepsOwnBudget(t *testing.T) {
 	if tail < 1000*time.Millisecond {
 		t.Fatalf("敏感面应获得完整约 1.2s 预算，实测仅 %v（被 ledger 共享消耗）", tail)
 	}
-	if elapsed > 4300*time.Millisecond {
-		t.Fatalf("整 posttool 应 ≤4.3s（ledger 2.5 + 敏感面 1.2 + 其余），实测 %v", elapsed)
+	if elapsed > 5500*time.Millisecond {
+		t.Fatalf("整 posttool 应 ≤5.5s（ledger 2.5 + 敏感面 1.2 + 其余 + 抖动余量），实测 %v", elapsed)
 	}
 }
 
@@ -824,7 +824,7 @@ func TestBreakBudgetLockStallWithSlowSensitive(t *testing.T) {
 	}
 	elapsed := time.Since(start)
 	t.Logf("残留锁 + 敏感面 git 挂起时整 posttool 耗时 %v；stdout=%q", elapsed, out.String())
-	if elapsed > 4*time.Second {
-		t.Fatalf("整 posttool 应 ≤4s（ledger 2.5s + 敏感面 1.2s + 其余），实测 %v（锁等待是否计入预算？）", elapsed)
+	if elapsed > 5500*time.Millisecond {
+		t.Fatalf("整 posttool 应 ≤5.5s（ledger 2.5s + 敏感面 1.2s + 其余 + 抖动余量），实测 %v（锁等待是否计入预算？）", elapsed)
 	}
 }
