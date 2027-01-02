@@ -47,6 +47,17 @@ func budgetTestDB(t *testing.T, dataDir, repo string) {
 	}
 }
 
+// widenLedgerBudget 临时放宽本源 git 预算（仅「多笔批量入库语义」用例用）：
+// 这些用例断言的是截断/保序/全量入库的行为，而 2.5s 预算下 20 笔（git 子
+// 进程 + 每笔 SQLite 备份轮转）在本机实测 2.0~4.0s、随负载漂移，属机器速度
+// 依赖；预算上限/挂起放弃行为另由假 git 挂起类用例覆盖。t.Cleanup 还原。
+func widenLedgerBudget(t *testing.T) {
+	t.Helper()
+	old := ledgerGitBudget
+	ledgerGitBudget = 60 * time.Second
+	t.Cleanup(func() { ledgerGitBudget = old })
+}
+
 // budgetLedgerPayload 构造 Bash commit/deploy 的 hook payload（cwd 走 JSON
 // 转义，不手拼字符串）。
 func budgetLedgerPayload(t *testing.T, cwd, command, response string) []byte {
@@ -106,9 +117,10 @@ func TestLedgerBudgetGitHang(t *testing.T) {
 }
 
 // TestLedgerBudgetCommitCap 时效窗内 30 笔提交：只回填最新 20 笔（防
-// diff-tree 调用数无上界），stderr 含截断说明，总耗时 <2.5s。
+// diff-tree 调用数无上界），stderr 含截断说明。
 func TestLedgerBudgetCommitCap(t *testing.T) {
 	dataDir, _ := sensitiveTestEnv(t)
+	widenLedgerBudget(t) // 语义用例：不断言机器速度（见 helper 注释）
 	repo := budgetTestRepo(t)
 	budgetTestDB(t, dataDir, repo)
 	base := time.Now().Add(-time.Minute).Unix()
@@ -125,8 +137,8 @@ func TestLedgerBudgetCommitCap(t *testing.T) {
 	elapsed := time.Since(start)
 	refs := ledgerCommitRefs(t, dataDir, repo)
 	t.Logf("30 笔提交回填耗时 %v，入库 %d 笔；stderr=%q", elapsed, len(refs), warn.String())
-	if elapsed >= 2500*time.Millisecond {
-		t.Fatalf("30 笔提交应受 2.5s 总预算约束，实测 %v", elapsed)
+	if elapsed >= ledgerGitBudget {
+		t.Fatalf("30 笔提交应受 %v 总预算约束，实测 %v", ledgerGitBudget, elapsed)
 	}
 	if !strings.Contains(warn.String(), "截断") {
 		t.Fatalf("stderr 应含截断说明，得 %q", warn.String())

@@ -614,12 +614,15 @@ func firstLineRunes(s string, n int) string {
 
 // ---- 台账第四源（2026-11-16 REQ-001 db 化，裁决 6/7）----
 
+// ledgerGitBudget 本源所有 git 调用共享的单一总预算（2026-12-10 hook
+// 总预算任务）：hook 注册上限 5000ms，敏感面源另有 1.2s；2.5s + 1.2s +
+// 其余源与进程开销 ≈ 4.0s < 5000ms。git 变慢时主动放弃后续调用而不是
+// 被 ZCode 杀掉——被杀=本批次所有注入与台账全部丢失。
+// 变量而非常量：多笔批量入库语义类测试可临时放宽（不依赖机器速度），
+// 生产恒为 2500ms。
+var ledgerGitBudget = 2500 * time.Millisecond
+
 const (
-	// ledgerGitBudget 本源所有 git 调用共享的单一总预算（2026-12-10 hook
-	// 总预算任务）：hook 注册上限 5000ms，敏感面源另有 1.2s；2.5s + 1.2s +
-	// 其余源与进程开销 ≈ 4.0s < 5000ms。git 变慢时主动放弃后续调用而不是
-	// 被 ZCode 杀掉——被杀=本批次所有注入与台账全部丢失。
-	ledgerGitBudget = 2500 * time.Millisecond
 	// ledgerMaxCommits 时效窗内最多回填的提交笔数：每笔一次 git diff-tree，
 	// 批量提交/rebase 时笔数无上限会让正常路径也累积到秒级；超出只取最新
 	// 20 笔（更早的漏记，fail-open，可人工补记）。
